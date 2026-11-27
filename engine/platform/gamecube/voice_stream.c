@@ -262,6 +262,8 @@ void GC_VoiceStreamMix( int *paint, int count, int gain )
 		gc_vs_next.f = FS_Open( gc_vs_next.path, "rb", false );
 		gc_iso9660_small_reads = 0;
 		gc_vs_next.stage = gc_vs_next.f ? 2 : 0;
+		if( !gc_vs_next.f )
+			Con_Reportf( S_WARN "Xash3D GameCube: voice line %s did not open\n", gc_vs_next.path );
 	}
 	else if( gc_vs_next.stage == 2 )
 	{

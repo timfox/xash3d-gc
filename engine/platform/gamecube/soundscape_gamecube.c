@@ -12,6 +12,10 @@
  * Waves are 22.05 kHz mono IMA ADPCM kept in ARAM (the heap has none to
  * spare). Voices decode straight out of ARAM through one 1 KB window and
  * are added to the mixer's paint buffer, so they share its volume and clip.
+ *
+ * The same pack carries the few sounds the game code plays itself (a Combine
+ * soldier's SMG shot): GC_SoundscapeGameSound plays one by its sample path
+ * from where its entity stands, on the same voices.
  */
 #include "platform/platform.h"
 
@@ -26,7 +30,9 @@
 #define GC_SS_MAX_RULES		48
 #define GC_SS_MAX_REFS		256
 #define GC_SS_MAX_WAVES		48
-#define GC_SS_VOICES		6
+#define GC_SS_VOICES		10	/* the soundscape's rules take the first GC_SS_RULE_VOICES, game sounds the rest */
+#define GC_SS_RULE_VOICES	6
+#define GC_SS_MAX_NAMED		8
 #define GC_SS_WINDOW		1024
 #define GC_SS_RING		36.0f	/* DEFAULT_SOUND_RADIUS */
 
@@ -71,6 +77,8 @@ static int gc_ss_state;		/* 0 untried, 1 ready, -1 absent */
 static int gc_ss_cur = -1;	/* active env_soundscape */
 static uint32_t gc_ss_aram;
 static unsigned gc_ss_played;
+static uint32_t gc_ss_named[GC_SS_MAX_NAMED];	/* FNV-1a of the sample path */
+static int gc_ss_n_named;
 
 static qboolean GC_SoundscapeLoad( void )
 {
@@ -98,6 +106,7 @@ static qboolean GC_SoundscapeLoad( void )
 		gc_ss_rate = (int)( hdr[3] & 0xffffu );
 		data_ofs = hdr[4];
 		data_bytes = hdr[5];
+		gc_ss_n_named = Q_min( (int)( hdr[6] >> 16 ), GC_SS_MAX_NAMED );
 		step = 1;
 		if( gc_ss_n_ent <= GC_SS_MAX_ENTS && gc_ss_n_rule <= GC_SS_MAX_RULES
 			&& gc_ss_n_wave <= GC_SS_MAX_WAVES && gc_ss_n_ref <= GC_SS_MAX_REFS
@@ -106,6 +115,8 @@ static qboolean GC_SoundscapeLoad( void )
 			&& FS_Read( f, gc_ss_rules, gc_ss_n_rule * 24 ) == gc_ss_n_rule * 24
 			&& FS_Read( f, gc_ss_refs, (( gc_ss_n_ref * 2 ) + 31 ) & ~31 ) > 0
 			&& FS_Read( f, gc_ss_waves, gc_ss_n_wave * 12 ) == gc_ss_n_wave * 12 && ( step = 3 )
+			&& ( !gc_ss_n_named || ( FS_Seek( f, (fs_offset_t)((( gc_ss_n_wave * 12 + 31 ) & ~31 ) - gc_ss_n_wave * 12 ), SEEK_CUR ) == 0
+				&& FS_Read( f, gc_ss_named, gc_ss_n_named * 4 ) == gc_ss_n_named * 4 ))
 			&& FS_Seek( f, (fs_offset_t)data_ofs, SEEK_SET ) == 0 && ( step = 4 )
 			&& ( gc_ss_aram = GC_AramReserveTagged( data_bytes + GC_SS_WINDOW, "soundscape" )) != 0 )
 		{
@@ -122,9 +133,9 @@ static qboolean GC_SoundscapeLoad( void )
 		}
 	}
 	FS_Close( f );
-	Con_Reportf( "Xash3D GameCube: soundscape pack %s %s (step %d, refs %d, %u Kb): %d entities, %d rules, %d waves, %d Hz\n",
+	Con_Reportf( "Xash3D GameCube: soundscape pack %s %s (step %d, refs %d, %u Kb): %d entities, %d rules, %d waves (%d game sounds), %d Hz\n",
 		path, gc_ss_state > 0 ? "ready" : "FAILED", step, gc_ss_n_ref, data_bytes / 1024u,
-		gc_ss_n_ent, gc_ss_n_rule, gc_ss_n_wave, gc_ss_rate );
+		gc_ss_n_ent, gc_ss_n_rule, gc_ss_n_wave, gc_ss_n_named, gc_ss_rate );
 	if( gc_ss_state <= 0 )
 		GC_AramReport( "soundscape" );
 	return gc_ss_state > 0;
@@ -147,7 +158,7 @@ static void GC_SoundscapePlay( const gc_ss_rule_t *r )
 	w = &gc_ss_waves[gc_ss_refs[r->first_ref + COM_RandomLong( 0, r->n_ref - 1 )] % GC_SS_MAX_WAVES];
 	if( !w->samples )
 		return;
-	for( i = 0; i < GC_SS_VOICES; i++ )
+	for( i = 0; i < GC_SS_RULE_VOICES; i++ )
 	{
 		if( !gc_ss_voice[i].samples )
 		{
@@ -181,6 +192,74 @@ static void GC_SoundscapePlay( const gc_ss_rule_t *r )
 	gc_ss_played++;
 }
 
+/* A sound the game code plays (pfnEmitSound on the world-render route, where
+ * no client reads svc_sound): one of the pack's named waves, from `org`,
+ * spatialized once as S_SpatializeChannel does (the camera is the listener
+ * on this route), on a free game-sound voice or the one nearest its end.
+ * pitch 100 = as recorded. False when the pack has no such wave. */
+qboolean GC_SoundscapeGameSound( const char *sample, const float *org, float vol, float attn, int pitch )
+{
+	uint32_t h = 0x811c9dc5u;
+	const char *c;
+	gc_ss_voice_t *v = NULL;
+	vec3_t dir, right;
+	float dist, dot = 0.0f, l, r;
+	int i, w = -1;
+
+	/* (not before the map's client is up: a load then would name no map) */
+	if( !sample || cls.state != ca_active || !GC_SoundscapeLoad( ))
+	{
+		static int miss;
+		if( miss++ < 3 )
+			Con_Reportf( "Xash3D GameCube: game sound %s: no pack (state %d)\n", sample ? sample : "-", (int)cls.state );
+		return false;
+	}
+	while( *sample == '*' || *sample == '!' || *sample == '^' || *sample == ')' || *sample == '#' )
+		sample++;
+	for( c = sample; *c; c++ )
+		h = ( h ^ (uint32_t)Q_tolower( *c )) * 0x01000193u;
+	for( i = 0; i < gc_ss_n_named; i++ )
+		if( gc_ss_named[i] == h )
+			w = gc_ss_n_wave - gc_ss_n_named + i;
+	if( w < 0 || !gc_ss_waves[w].samples )
+	{
+		static int miss2;
+		if( miss2++ < 3 )
+			Con_Reportf( "Xash3D GameCube: game sound %s not in the pack (%08x, %d named)\n", sample, h, gc_ss_n_named );
+		return false;
+	}
+	for( i = GC_SS_RULE_VOICES; i < GC_SS_VOICES; i++ )
+	{
+		gc_ss_voice_t *t = &gc_ss_voice[i];
+
+		if( !t->samples )
+		{
+			v = t;
+			break;
+		}
+		if( !v || t->samples - t->pos < v->samples - v->pos )
+			v = t;
+	}
+	VectorSubtract( org, refState.vieworg, dir );
+	dist = VectorNormalizeLength( dir ) * attn / 1000.0f;	/* SND_CLIP_DISTANCE */
+	if( attn > 0.0f )
+	{
+		AngleVectors( refState.viewangles, NULL, right, NULL );
+		dot = DotProduct( right, dir );
+	}
+	l = bound( 0.0f, ( 1.0f - dist ) * ( 1.0f - dot ), 1.0f ) * vol;
+	r = bound( 0.0f, ( 1.0f - dist ) * ( 1.0f + dot ), 1.0f ) * vol;
+	if( l <= 0.0f && r <= 0.0f )
+		return true;	/* out of earshot */
+	memset( v, 0, sizeof( *v ));
+	v->base = gc_ss_aram + gc_ss_waves[w].ofs;
+	v->step = (uint32_t)( 65536.0f * (float)pitch * 0.01f * (float)gc_ss_rate / (float)SOUND_DMA_SPEED );
+	v->vol_l = (int)( 256.0f * l );
+	v->vol_r = (int)( 256.0f * r );
+	v->samples = gc_ss_waves[w].samples;
+	return true;
+}
+
 /* Add the playing voices to `count` stereo frames of the paint buffer. */
 void GC_SoundscapeMix( int *paint, int count, int gain )
 {
@@ -210,7 +289,10 @@ void GC_SoundscapeMix( int *paint, int count, int gain )
 					const uint32_t byte_i = v->pos >> 1;
 					int code, st, d;
 
-					if( byte_i - win0 >= GC_SS_WINDOW )
+					/* (win0 starts at ~0: byte_i - win0 wraps to byte_i + 1, so
+					 * without the first test a voice decoded the previous
+					 * voice's window until its own byte 1023) */
+					if( win0 == 0xffffffffu || byte_i - win0 >= GC_SS_WINDOW )
 					{
 						win0 = byte_i & ~31u;
 						GC_AramTransfer( v->base + win0, gc_ss_win, GC_SS_WINDOW, false );

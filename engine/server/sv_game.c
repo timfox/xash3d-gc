@@ -3335,6 +3335,19 @@ void GAME_EXPORT SV_StartSound( edict_t *ent, int chan, const char *sample, floa
 
 			GC_VoiceStreamStart( NUM_FOR_EDICT( ent ), sample, vol, attn );
 		}
+		/* Any other channel: the few game sounds the Lost Coast soundscape
+		 * pack carries (a soldier's SMG shot), from where the entity stands.
+		 * Other games' packs name none, so nothing changes for them. */
+		else if( chan != CHAN_VOICE && sample && Sys_CheckParm( "-gcworldrender" )
+			&& !FBitSet( flags, SND_STOP|SND_CHANGE_VOL|SND_CHANGE_PITCH ))
+		{
+			extern qboolean GC_SoundscapeGameSound( const char *sample, const float *org, float vol, float attn, int pitch );
+			vec3_t at;
+
+			VectorAverage( ent->v.mins, ent->v.maxs, at );
+			VectorAdd( at, ent->v.origin, at );
+			GC_SoundscapeGameSound( sample, at, vol, attn, pitch > 0 ? pitch : PITCH_NORM );
+		}
 #endif
 		SV_Multicast( msg_dest, origin, NULL, false, filter );
 	}
