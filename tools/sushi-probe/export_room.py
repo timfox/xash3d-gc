@@ -26,6 +26,9 @@ OUT_LITE = ROOT / "demos/mesh-frame/data/lights.bin"
 # The center shells around the aisle. The far-left and upper copies are the
 # same pipes again and they dropped the frame under 60 Hz.
 KEEP_G1 = {0, 1, 2, 3, 4}
+# Left half of the same stage. Only the triangles around the marimba ring
+# are kept; the rest of these chunks repeats the pipes off the opening shot.
+RING_VBS = {6, 7, 8}
 WANT_TEX = {
     0: "pipes",
     7: "emitter",
@@ -112,7 +115,7 @@ def main() -> None:
         for draw, _a, vb, start, count in g.items:
             d = scene.draws[draw]
             gi = d.geometry()
-            if gi == 1 and vb not in KEEP_G1:
+            if gi == 1 and vb not in KEEP_G1 and vb not in RING_VBS:
                 continue
             if gi not in (1, 3):
                 continue
@@ -124,7 +127,23 @@ def main() -> None:
             if ib is None:
                 continue
             idx = scene.geometry[gi].chunk.indices[ib]
-            buckets.setdefault((gi, vb, tex), []).extend(idx[start:start + count])
+            chunk = idx[start:start + count]
+            if gi == 1 and vb in RING_VBS:
+                raw = st.buffers[0][vb][1]
+                stride = st.stride()
+                kept = []
+                for t in range(0, len(chunk) - 2, 3):
+                    x = y = z = 0.0
+                    for k in range(3):
+                        px, py, pz = struct.unpack_from("<3f", raw, chunk[t + k] * stride)
+                        x += px
+                        y += py
+                        z += pz
+                    if -175.0 < x / 3 < -55.0 and 8.0 < y / 3 < 55.0 and 28.0 < z / 3 < 135.0:
+                        kept.extend(chunk[t:t + 3])
+                chunk = kept
+            if len(chunk) >= 3:
+                buckets.setdefault((gi, vb, tex), []).extend(chunk)
 
     parts = []
     uv_peak = 0.0

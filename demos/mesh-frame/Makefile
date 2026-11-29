@@ -46,7 +46,7 @@ export LIBPATHS	:=	-L$(LIBOGC_LIB)
 
 .PHONY: all clean $(BUILD)
 
-all: data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin $(BUILD)
+all: data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin data/surface.bin $(BUILD)
 
 data/marimba_mesh.bin: $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
 	@mkdir -p data
@@ -66,19 +66,23 @@ data/room.bin data/lights.bin: $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/
 	@mkdir -p data
 	python3 $(ROOT)/tools/sushi-probe/export_room.py
 
-$(BUILD): data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin
+data/surface.bin: $(ROOT)/tools/sushi-probe/export_surface.py $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
+	@mkdir -p data
+	python3 $(ROOT)/tools/sushi-probe/export_surface.py
+
+$(BUILD): data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin data/surface.bin
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(OUTPUT).elf $(OUTPUT).dol data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin
+	@rm -fr $(BUILD) $(OUTPUT).elf $(OUTPUT).dol data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin data/surface.bin
 
 else
 
 # The parent snapshots BINFILES before the export recipe runs. Recompute here.
 PARENT		:=	$(abspath $(CURDIR)/..)
-BINFILES	:=	$(filter-out room.bin lights.bin,$(notdir $(wildcard $(PARENT)/data/*.bin)))
+BINFILES	:=	$(filter-out room.bin lights.bin surface.bin,$(notdir $(wildcard $(PARENT)/data/*.bin)))
 CFILES		:=	$(notdir $(wildcard $(PARENT)/source/*.c))
 OFILES_BIN	:=	$(addsuffix .o,$(BINFILES))
 OFILES_SOURCES	:=	$(CFILES:.c=.o)
@@ -93,7 +97,7 @@ $(OFILES_SOURCES) : $(HFILES)
 	@echo $(notdir $<)
 	@$(bin2o)
 
-room_blob.o: $(PARENT)/source/room_blob.S $(PARENT)/data/room.bin $(PARENT)/data/lights.bin
+room_blob.o: $(PARENT)/source/room_blob.S $(PARENT)/data/room.bin $(PARENT)/data/lights.bin $(PARENT)/data/surface.bin
 	@echo room_blob.S
 	@$(CC) $(MACHDEP) -c $< -o $@
 

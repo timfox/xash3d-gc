@@ -15,3 +15,10 @@ room_bin_end:
 lights_bin:
 	.incbin "../data/lights.bin"
 lights_bin_end:
+
+	.balign 32
+	.global surface_bin
+	.global surface_bin_end
+surface_bin:
+	.incbin "../data/surface.bin"
+surface_bin_end:

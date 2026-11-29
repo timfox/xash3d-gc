@@ -34,6 +34,8 @@ extern const u8 room_bin[];
 extern const u8 room_bin_end[];
 extern const u8 lights_bin[];
 extern const u8 lights_bin_end[];
+extern const u8 surface_bin[];
+extern const u8 surface_bin_end[];
 
 #define AMSC_MAGIC 0x414D5343u
 #define AMSC_VERSION 2u
@@ -617,8 +619,11 @@ static int camera_now(f32 song, guVector *eye, guVector *at, guVector *upv)
 	f32 qx, qy, qz, qw, fx, fy, fz, ux, uy, uz, len;
 
 	if (fly_n < 2 || song < MOVIE_FIRST_CUT) {
-		*eye = (guVector){-116.0f, 47.5f, 16.0f};
-		*at = (guVector){-116.0f, 46.2f, 112.0f};
+		/* The bars are a ring centered at (-116, 34, 80). Stage pipes fill
+		 * the south approach, so the lens sits east of the ring and looks
+		 * west through both banks. */
+		*eye = (guVector){-30.0f, 48.0f, 40.0f};
+		*at = (guVector){-140.0f, 32.0f, 95.0f};
 		*upv = (guVector){0.0f, 1.0f, 0.0f};
 		return 0;
 	}
@@ -809,14 +814,23 @@ static void draw_balls(const Mtx view, f32 song, f32 fade)
 #define ROOM_MAX_TEX 8
 #define ROOM_MAX_PARTS 32
 
-static GXTexObj room_tex[ROOM_MAX_TEX] ATTRIBUTE_ALIGN(32);
-static u32 room_ntex, room_nparts;
-static struct {
+struct mesh_part {
 	u32 slot;
 	const s16 *xyz;
 	const void *dl;
 	u32 dl_bytes;
-} room_parts[ROOM_MAX_PARTS];
+};
+
+static GXTexObj room_tex[ROOM_MAX_TEX] ATTRIBUTE_ALIGN(32);
+static u32 room_ntex, room_nparts;
+static struct mesh_part room_parts[ROOM_MAX_PARTS];
+
+/* Drum heads, cymbal color, and the pipe map on the instrument shells. */
+#define SURF_MAX_TEX 8
+#define SURF_MAX_PARTS 16
+static GXTexObj surf_tex[SURF_MAX_TEX] ATTRIBUTE_ALIGN(32);
+static u32 surf_ntex, surf_nparts;
+static struct mesh_part surf_parts[SURF_MAX_PARTS];
 
 static const u8 *align32(const u8 *p)
 {
@@ -867,10 +881,11 @@ fail:
 	SYS_Report("mesh-frame: light keys rejected\n");
 }
 
-static void load_room(void)
+static int load_bank(const u8 *bin, const u8 *end, GXTexObj *tex, u32 max_tex,
+	struct mesh_part *parts, u32 max_parts, u32 *ntex_out, u32 *nparts_out,
+	u8 wrap, const char *label)
 {
-	const u8 *p = room_bin;
-	const u8 *end = room_bin_end;
+	const u8 *p = bin;
 	u32 magic, ntex, nparts, i, bytes;
 	u16 pos_scale, uv_scale;
 	u8 pos_frac, uv_frac;
@@ -889,7 +904,7 @@ static void load_room(void)
 		uv_scale >>= 1;
 		uv_frac++;
 	}
-	if (magic != ROOM_MAGIC || ntex == 0 || ntex > ROOM_MAX_TEX || pos_frac == 0)
+	if (magic != ROOM_MAGIC || ntex == 0 || ntex > max_tex || pos_frac == 0)
 		goto fail;
 	for (i = 0; i < ntex; i++) {
 		u16 w = rd_u16(&p, end);
@@ -902,13 +917,11 @@ static void load_room(void)
 			goto fail;
 		texels = p;
 		p += bytes;
-		GX_InitTexObj(&room_tex[i], (void *)texels, w, h, GX_TF_CMPR,
-			GX_REPEAT, GX_REPEAT, GX_FALSE);
-		GX_InitTexObjFilterMode(&room_tex[i], GX_LINEAR, GX_LINEAR);
+		GX_InitTexObj(&tex[i], (void *)texels, w, h, GX_TF_CMPR, wrap, wrap, GX_FALSE);
+		GX_InitTexObjFilterMode(&tex[i], GX_LINEAR, GX_LINEAR);
 	}
-	room_ntex = ntex;
 	nparts = rd_u32(&p, end);
-	if (nparts == 0 || nparts > ROOM_MAX_PARTS)
+	if (nparts == 0 || nparts > max_parts)
 		goto fail;
 	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_S16, pos_frac);
 	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_NRM, GX_NRM_XYZ, GX_S16, NRM_FRAC);
@@ -922,27 +935,43 @@ static void load_room(void)
 		if (slot < 0 || (u32)slot >= ntex || vcount == 0 || dl_bytes < 32 ||
 		    (size_t)(end - p) < vcount * 16u)
 			goto fail;
-		room_parts[i].slot = (u32)slot;
-		room_parts[i].xyz = (const s16 *)p;
+		parts[i].slot = (u32)slot;
+		parts[i].xyz = (const s16 *)p;
 		p += vcount * 16u;
 		p = align32(p);
 		if ((size_t)(end - p) < dl_bytes)
 			goto fail;
-		room_parts[i].dl = p;
-		room_parts[i].dl_bytes = dl_bytes;
+		parts[i].dl = p;
+		parts[i].dl_bytes = dl_bytes;
 		p += dl_bytes;
 	}
-	room_nparts = nparts;
-	bytes = (u32)(room_bin_end - room_bin);
-	DCFlushRange((void *)room_bin, (bytes + 31u) & ~31u);
+	*ntex_out = ntex;
+	*nparts_out = nparts;
+	bytes = (u32)(end - bin);
+	DCFlushRange((void *)bin, (bytes + 31u) & ~31u);
 	GX_InvalidateTexAll();
-	SYS_Report("mesh-frame: room %u textures, %u parts, pos frac %u uv frac %u\n",
-		ntex, nparts, pos_frac, uv_frac);
-	return;
+	SYS_Report("mesh-frame: %s %u textures, %u parts, pos frac %u uv frac %u\n",
+		label, ntex, nparts, pos_frac, uv_frac);
+	return 1;
 fail:
-	room_ntex = 0;
-	room_nparts = 0;
-	SYS_Report("mesh-frame: room rejected\n");
+	*ntex_out = 0;
+	*nparts_out = 0;
+	SYS_Report("mesh-frame: %s rejected\n", label);
+	return 0;
+}
+
+static void load_room(void)
+{
+	load_bank(room_bin, room_bin_end, room_tex, ROOM_MAX_TEX, room_parts, ROOM_MAX_PARTS,
+		&room_ntex, &room_nparts, GX_REPEAT, "room");
+}
+
+static void load_surface(void)
+{
+	/* The shaders clamp the base map. Repeating a drum head across a shell
+	 * would tile the radial gradient. */
+	load_bank(surface_bin, surface_bin_end, surf_tex, SURF_MAX_TEX, surf_parts,
+		SURF_MAX_PARTS, &surf_ntex, &surf_nparts, GX_CLAMP, "surface");
 }
 
 /* Walls stay in GX CMPR. With extended lighting the texture is multiplied
@@ -954,7 +983,7 @@ static void draw_room(Mtx view, f32 song, f32 fade)
 	s32 last_slot = -1;
 	u8 scale = cv_gl_overbright >= 1.0f ? GX_CS_SCALE_2 : GX_CS_SCALE_1;
 
-	if (!room_nparts)
+	if (!room_nparts && !surf_nparts)
 		return;
 	GX_LoadPosMtxImm(view, GX_PNMTX0);
 	GX_ClearVtxDesc();
@@ -1005,6 +1034,18 @@ static void draw_room(Mtx view, f32 song, f32 fade)
 		GX_SetArray(GX_VA_NRM, (void *)((const u8 *)room_parts[i].xyz + 6), 16);
 		GX_SetArray(GX_VA_TEX0, (void *)((const u8 *)room_parts[i].xyz + 12), 16);
 		GX_CallDispList((void *)room_parts[i].dl, room_parts[i].dl_bytes);
+	}
+	/* Heads and cymbals use the same light, with their own clamped maps. */
+	last_slot = -1;
+	for (i = 0; i < surf_nparts; i++) {
+		if ((s32)surf_parts[i].slot != last_slot) {
+			last_slot = (s32)surf_parts[i].slot;
+			GX_LoadTexObj(&surf_tex[last_slot], GX_TEXMAP0);
+		}
+		GX_SetArray(GX_VA_POS, (void *)surf_parts[i].xyz, 16);
+		GX_SetArray(GX_VA_NRM, (void *)((const u8 *)surf_parts[i].xyz + 6), 16);
+		GX_SetArray(GX_VA_TEX0, (void *)((const u8 *)surf_parts[i].xyz + 12), 16);
+		GX_CallDispList((void *)surf_parts[i].dl, surf_parts[i].dl_bytes);
 	}
 }
 
@@ -1265,6 +1306,7 @@ int main(void)
 	load_balls();
 	load_lights();
 	load_room();
+	load_surface();
 
 	{
 		/* Sushi2.ini fov is horizontal. guPerspective wants the vertical angle. */

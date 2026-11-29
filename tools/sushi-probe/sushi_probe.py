@@ -289,6 +289,15 @@ def _positions(data: bytes, offset: int, stride: int, count: int) -> list[tuple[
     return out
 
 
+def _uvs(data: bytes, offset: int, stride: int, count: int) -> list[tuple[float, float]]:
+    out = []
+    for i in range(count):
+        u, v = struct.unpack_from("<2f", data, i * stride + offset)
+        require(math.isfinite(u) and math.isfinite(v), "uv is not finite")
+        out.append((u, v))
+    return out
+
+
 def _normals(data: bytes, offset: int, stride: int, count: int) -> list[tuple[float, float, float]]:
     out = []
     for i in range(count):
@@ -431,7 +440,12 @@ def parse_object(buf: bytes, keep_geom: bool = False) -> dict:
                     require(len(positions) == len(normals), "position and normal counts differ")
                 else:
                     normals = _face_normals(positions, fit_stream0)
-                geom = {"positions": positions, "normals": normals, "indices": fit_stream0}
+                uv_e = next((e for e in decl["elements"] if e["source"].startswith("UV")), None)
+                uvs = None
+                if uv_e is not None:
+                    uvs = _uvs(frame["data"], uv_e["offset"], frame["stride"], frame["count"])
+                    require(len(uvs) == len(positions), "position and uv counts differ")
+                geom = {"positions": positions, "normals": normals, "uvs": uvs, "indices": fit_stream0}
         _walk_tail(r, raw)
         meshes.append(
             {
@@ -692,6 +706,18 @@ def _sols(path: Path, data: bytes, mesh_filters: list[str], bars: bool, scene: b
         archive.close()
 
 
+# These shaders sample a DXT base map. They are drawn from surface.bin,
+# not as a flat material color.
+_SURFACE_SHADERS = {"obase_am.ssh", "obasespec_am.ssh", "ocymbols_am.ssh"}
+
+
+def is_textured_surface(mesh: dict) -> bool:
+    name = mesh["shader"].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name not in _SURFACE_SHADERS:
+        return False
+    return any(e["source"].startswith("UV") for stream in mesh["streams"] for e in stream["elements"])
+
+
 def _material_id(shader: str, filename: str = "") -> int:
     name = shader.replace("\\", "/").rsplit("/", 1)[-1].lower()
     fn = filename.lower()
@@ -746,6 +772,8 @@ def export_gx(path: Path, data: bytes, mesh_filters: list[str], mesh_index: int,
             positions = geom["positions"]
             normals = geom["normals"]
             if not positions or not normals or len(positions) != len(normals):
+                continue
+            if is_textured_surface(mesh):
                 continue
             mat = _material_id(mesh["shader"], name)
             if mat < 0:
