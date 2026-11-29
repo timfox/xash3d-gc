@@ -19,6 +19,7 @@
 #include <gccore.h>
 #include <malloc.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,12 +29,38 @@
 #include "marimba_mesh_bin.h"
 #include "marimba_pose.h"
 
+/* room_blob.S keeps these 32-byte aligned so GX can read them in place. */
+extern const u8 room_bin[];
+extern const u8 room_bin_end[];
+extern const u8 lights_bin[];
+extern const u8 lights_bin_end[];
+
 #define AMSC_MAGIC 0x414D5343u
 #define AMSC_VERSION 2u
 #define AMSC_MAX_GROUPS 8u
 
-static void *xfb;
+/* Same names the GameCube host uses. fps_max 60 and gl_vsync 0 are the G284
+ * lock: the retrace is the clock, and the host does not also sleep.
+ * r_lighting_extended 1 keeps the room on the hardware lights.
+ * gl_overbright stays 0 here. The engine turns it on for half-bright
+ * lightmaps. These walls are full-range CMPR color maps, and ×2 clips them. */
+static const f32 cv_fps_max = 60.0f;
+static const f32 cv_gl_vsync = 0.0f;
+static const f32 cv_gl_overbright = 0.0f;
+static const f32 cv_r_lighting_extended = 1.0f;
+
+static void *xfbs[2];
+static int which_fb;
+static int flip_pending;
+static u32 flip_retrace;
+static volatile u32 gc_retraces;
 static GXRModeObj *rmode;
+
+static void gc_post_retrace(u32 retrace_cnt)
+{
+	(void)retrace_cnt;
+	gc_retraces++;
+}
 
 static u32 rd_u32(const u8 **p, const u8 *end)
 {
@@ -70,16 +97,27 @@ static u16 rd_u16(const u8 **p, const u8 *end)
 
 static void init_video(void)
 {
+	void *fb;
+
 	VIDEO_Init();
 	rmode = VIDEO_GetPreferredMode(NULL);
-	xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+	fb = SYS_AllocateFramebuffer(rmode);
+	xfbs[0] = MEM_K0_TO_K1(fb);
+	fb = SYS_AllocateFramebuffer(rmode);
+	xfbs[1] = fb ? MEM_K0_TO_K1(fb) : NULL;
+	/* The first picture is already in buffer 0. Draw the next one into the
+	 * other buffer so the scanout is not overwritten mid-field. */
+	which_fb = xfbs[1] ? 1 : 0;
 	VIDEO_Configure(rmode);
-	VIDEO_SetNextFramebuffer(xfb);
+	VIDEO_SetNextFramebuffer(xfbs[0]);
 	VIDEO_SetBlack(FALSE);
 	VIDEO_Flush();
 	VIDEO_WaitVSync();
 	if (rmode->viTVMode & VI_NON_INTERLACE)
 		VIDEO_WaitVSync();
+	VIDEO_SetPostRetraceCallback(gc_post_retrace);
+	SYS_Report("mesh-frame: xfb %u  fps_max %.0f gl_vsync %.0f overbright %.0f lighting %.0f\n",
+		xfbs[1] ? 2u : 1u, cv_fps_max, cv_gl_vsync, cv_gl_overbright, cv_r_lighting_extended);
 }
 
 static void init_gx(void)
@@ -104,7 +142,7 @@ static void init_gx(void)
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 	GX_SetColorUpdate(GX_TRUE);
 	GX_SetAlphaUpdate(GX_FALSE);
-	GX_CopyDisp(xfb, GX_TRUE);
+	GX_CopyDisp(xfbs[0], GX_TRUE);
 	GX_SetDispCopyGamma(GX_GM_1_0);
 }
 
@@ -132,40 +170,97 @@ static GXColor scale_rgb(u8 r, u8 g, u8 b, f32 fade)
 	return c;
 }
 
-static void setup_warm_tev(const Mtx view, f32 tx, f32 ty, f32 tz, f32 fade)
+/* FastRT color keys from Scenes/Animusic.ati, then the two static washes.
+ * Indices 0..6 pulse. 7 is the purple light over the marimba, 8 the blue fill. */
+#define LITE_MAX 12
+static struct {
+	f32 x, y, z;
+	u8 animated, r, g, b;
+	const u8 *keys;
+} lites[LITE_MAX];
+static u32 lite_n, lite_keys;
+static f32 lite_step;
+
+static void light_rgb(u32 i, f32 song, u8 *r, u8 *g, u8 *b)
+{
+	f32 f, u;
+	u32 i0, i1;
+	const u8 *a, *c;
+
+	if (i >= lite_n || !lites[i].animated || lite_keys < 2 || lite_step <= 0.0f) {
+		*r = i < lite_n ? lites[i].r : 255;
+		*g = i < lite_n ? lites[i].g : 228;
+		*b = i < lite_n ? lites[i].b : 196;
+		return;
+	}
+	f = song / lite_step;
+	f = f - (f32)lite_keys * floorf(f / (f32)lite_keys);
+	if (f < 0.0f)
+		f = 0.0f;
+	i0 = (u32)f;
+	if (i0 >= lite_keys)
+		i0 = lite_keys - 1;
+	i1 = i0 + 1;
+	if (i1 >= lite_keys)
+		i1 = 0;
+	u = f - (f32)i0;
+	a = lites[i].keys + i0 * 3;
+	c = lites[i].keys + i1 * 3;
+	*r = (u8)((f32)a[0] + ((f32)c[0] - (f32)a[0]) * u);
+	*g = (u8)((f32)a[1] + ((f32)c[1] - (f32)a[1]) * u);
+	*b = (u8)((f32)a[2] + ((f32)c[2] - (f32)a[2]) * u);
+}
+
+static void put_point(GXLightObj *obj, u32 index, f32 song, const Mtx view,
+	f32 fx, f32 fy, f32 fz, u8 cr, u8 cg, u8 cb, f32 fade, u32 lightid)
+{
+	guVector p;
+	u8 r, g, b;
+
+	if (index < lite_n) {
+		p.x = lites[index].x;
+		p.y = lites[index].y;
+		p.z = lites[index].z;
+		light_rgb(index, song, &r, &g, &b);
+	} else {
+		p.x = fx;
+		p.y = fy;
+		p.z = fz;
+		r = cr;
+		g = cg;
+		b = cb;
+	}
+	guVecMultiply(view, &p, &p);
+	GX_InitLightPos(obj, p.x, p.y, p.z);
+	GX_InitLightColor(obj, scale_rgb(r, g, b, fade));
+	GX_InitLightAttn(obj, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+	GX_LoadLightObj(obj, (u8)lightid);
+}
+
+static void setup_warm_tev(const Mtx view, f32 song, f32 fade)
 {
 	static GXLightObj key ATTRIBUTE_ALIGN(32);
 	static GXLightObj fill ATTRIBUTE_ALIGN(32);
+	static GXLightObj warm ATTRIBUTE_ALIGN(32);
+	static GXLightObj green ATTRIBUTE_ALIGN(32);
 	static GXLightObj spec ATTRIBUTE_ALIGN(32);
 	static int chans_ready;
-	(void)tx;
-	(void)ty;
-	(void)tz;
-	guVector key_pos = {-114.9f, 186.0f, 311.7f};
-	guVector fill_pos = {-310.2f, 43.0f, 3.3f};
 	guVector spec_dir = {1.1f, 140.0f, 231.7f};
 	f32 len = sqrtf(spec_dir.x * spec_dir.x + spec_dir.y * spec_dir.y + spec_dir.z * spec_dir.z);
 	Mtx rot;
 
-	guVecMultiply(view, &key_pos, &key_pos);
-	guVecMultiply(view, &fill_pos, &fill_pos);
+	/* 7 purple over the marimba, 8 blue fill, 2 warm FastRT, 3 green FastRT. */
+	put_point(&key, 7, song, view, -114.9f, 186.0f, 311.7f, 158, 105, 219, fade, GX_LIGHT0);
+	put_point(&fill, 8, song, view, -310.2f, 43.0f, 3.3f, 135, 110, 255, fade, GX_LIGHT2);
+	put_point(&warm, 2, song, view, 53.5f, 96.4f, 298.0f, 255, 240, 156, fade, GX_LIGHT4);
+	put_point(&green, 3, song, view, 3.6f, 204.3f, 205.1f, 199, 255, 122, fade, GX_LIGHT5);
+
 	guMtxCopy(view, rot);
 	rot[0][3] = rot[1][3] = rot[2][3] = 0.0f;
 	spec_dir.x /= len;
 	spec_dir.y /= len;
 	spec_dir.z /= len;
 	guVecMultiply(rot, &spec_dir, &spec_dir);
-
-	GX_InitLightPos(&key, key_pos.x, key_pos.y, key_pos.z);
-	GX_InitLightColor(&key, scale_rgb(255, 228, 196, fade));
-	GX_InitLightAttn(&key, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
-	GX_LoadLightObj(&key, GX_LIGHT0);
-
-	GX_InitLightPos(&fill, fill_pos.x, fill_pos.y, fill_pos.z);
-	GX_InitLightColor(&fill, scale_rgb(70, 60, 160, fade));
-	GX_InitLightAttn(&fill, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
-	GX_LoadLightObj(&fill, GX_LIGHT2);
-
 	GX_InitSpecularDir(&spec, spec_dir.x, spec_dir.y, spec_dir.z);
 	GX_InitLightShininess(&spec, 12.0f);
 	GX_InitLightColor(&spec, scale_rgb(255, 236, 220, fade));
@@ -177,7 +272,7 @@ static void setup_warm_tev(const Mtx view, f32 tx, f32 ty, f32 tz, f32 fade)
 	chans_ready = 1;
 	GX_SetNumChans(2);
 	GX_SetChanCtrl(GX_COLOR0A0, GX_ENABLE, GX_SRC_REG, GX_SRC_REG,
-		GX_LIGHT0 | GX_LIGHT2, GX_DF_CLAMP, GX_AF_NONE);
+		GX_LIGHT0 | GX_LIGHT2 | GX_LIGHT4 | GX_LIGHT5, GX_DF_CLAMP, GX_AF_NONE);
 	GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(36, 24, 48, fade));
 	GX_SetChanMatColor(GX_COLOR0A0, (GXColor){230, 170, 80, 255});
 	GX_SetChanCtrl(GX_COLOR1A1, GX_ENABLE, GX_SRC_REG, GX_SRC_REG,
@@ -709,6 +804,266 @@ static void draw_balls(const Mtx view, f32 song, f32 fade)
 	}
 }
 
+#define ROOM_MAGIC 0x524F4F4Du
+#define LITE_MAGIC 0x4C495445u
+#define ROOM_MAX_TEX 8
+#define ROOM_MAX_PARTS 32
+
+static GXTexObj room_tex[ROOM_MAX_TEX] ATTRIBUTE_ALIGN(32);
+static u32 room_ntex, room_nparts;
+static struct {
+	u32 slot;
+	const s16 *xyz;
+	const void *dl;
+	u32 dl_bytes;
+} room_parts[ROOM_MAX_PARTS];
+
+static const u8 *align32(const u8 *p)
+{
+	uintptr_t a = (uintptr_t)p;
+
+	return p + ((32u - (a & 31u)) & 31u);
+}
+
+static void load_lights(void)
+{
+	const u8 *p = lights_bin;
+	const u8 *end = lights_bin_end;
+	u32 magic, i, k;
+
+	magic = rd_u32(&p, end);
+	lite_n = rd_u32(&p, end);
+	lite_keys = rd_u32(&p, end);
+	lite_step = rd_f32(&p, end);
+	if (magic != LITE_MAGIC || lite_n == 0 || lite_n > LITE_MAX || lite_keys < 2)
+		goto fail;
+	for (i = 0; i < lite_n; i++) {
+		lites[i].x = rd_f32(&p, end);
+		lites[i].y = rd_f32(&p, end);
+		lites[i].z = rd_f32(&p, end);
+		if ((size_t)(end - p) < 4)
+			goto fail;
+		lites[i].animated = p[0];
+		lites[i].r = p[1];
+		lites[i].g = p[2];
+		lites[i].b = p[3];
+		p += 4;
+		lites[i].keys = NULL;
+		if (lites[i].animated) {
+			if ((size_t)(end - p) < lite_keys * 3u)
+				goto fail;
+			lites[i].keys = p;
+			p += lite_keys * 3u;
+		}
+	}
+	SYS_Report("mesh-frame: %u lights, %u keys, step %.3f\n", lite_n, lite_keys, lite_step);
+	for (k = 0; k < lite_n && k < 4; k++)
+		SYS_Report("mesh-frame: light %u pos %.1f %.1f %.1f rgb %u %u %u anim %u\n",
+			k, lites[k].x, lites[k].y, lites[k].z, lites[k].r, lites[k].g, lites[k].b,
+			lites[k].animated);
+	return;
+fail:
+	lite_n = 0;
+	SYS_Report("mesh-frame: light keys rejected\n");
+}
+
+static void load_room(void)
+{
+	const u8 *p = room_bin;
+	const u8 *end = room_bin_end;
+	u32 magic, ntex, nparts, i, bytes;
+	u16 pos_scale, uv_scale;
+	u8 pos_frac, uv_frac;
+
+	magic = rd_u32(&p, end);
+	pos_scale = rd_u16(&p, end);
+	uv_scale = rd_u16(&p, end);
+	ntex = rd_u32(&p, end);
+	pos_frac = 0;
+	uv_frac = 0;
+	while (pos_scale > 1) {
+		pos_scale >>= 1;
+		pos_frac++;
+	}
+	while (uv_scale > 1) {
+		uv_scale >>= 1;
+		uv_frac++;
+	}
+	if (magic != ROOM_MAGIC || ntex == 0 || ntex > ROOM_MAX_TEX || pos_frac == 0)
+		goto fail;
+	for (i = 0; i < ntex; i++) {
+		u16 w = rd_u16(&p, end);
+		u16 h = rd_u16(&p, end);
+		const u8 *texels;
+
+		bytes = rd_u32(&p, end);
+		p = align32(p);
+		if (w < 8 || h < 8 || bytes < 32 || (size_t)(end - p) < bytes)
+			goto fail;
+		texels = p;
+		p += bytes;
+		GX_InitTexObj(&room_tex[i], (void *)texels, w, h, GX_TF_CMPR,
+			GX_REPEAT, GX_REPEAT, GX_FALSE);
+		GX_InitTexObjFilterMode(&room_tex[i], GX_LINEAR, GX_LINEAR);
+	}
+	room_ntex = ntex;
+	nparts = rd_u32(&p, end);
+	if (nparts == 0 || nparts > ROOM_MAX_PARTS)
+		goto fail;
+	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_S16, pos_frac);
+	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_NRM, GX_NRM_XYZ, GX_S16, NRM_FRAC);
+	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX0, GX_TEX_ST, GX_S16, uv_frac);
+	for (i = 0; i < nparts; i++) {
+		s32 slot = (s32)rd_u32(&p, end);
+		u32 vcount = rd_u32(&p, end);
+		u32 dl_bytes = rd_u32(&p, end);
+
+		p = align32(p);
+		if (slot < 0 || (u32)slot >= ntex || vcount == 0 || dl_bytes < 32 ||
+		    (size_t)(end - p) < vcount * 16u)
+			goto fail;
+		room_parts[i].slot = (u32)slot;
+		room_parts[i].xyz = (const s16 *)p;
+		p += vcount * 16u;
+		p = align32(p);
+		if ((size_t)(end - p) < dl_bytes)
+			goto fail;
+		room_parts[i].dl = p;
+		room_parts[i].dl_bytes = dl_bytes;
+		p += dl_bytes;
+	}
+	room_nparts = nparts;
+	bytes = (u32)(room_bin_end - room_bin);
+	DCFlushRange((void *)room_bin, (bytes + 31u) & ~31u);
+	GX_InvalidateTexAll();
+	SYS_Report("mesh-frame: room %u textures, %u parts, pos frac %u uv frac %u\n",
+		ntex, nparts, pos_frac, uv_frac);
+	return;
+fail:
+	room_ntex = 0;
+	room_nparts = 0;
+	SYS_Report("mesh-frame: room rejected\n");
+}
+
+/* Walls stay in GX CMPR. With extended lighting the texture is multiplied
+ * by the hardware N·L (the same four lights as the instruments) and the
+ * world's overbright scale. Otherwise the old flat tint is the fallback. */
+static void draw_room(Mtx view, f32 song, f32 fade)
+{
+	u32 i;
+	s32 last_slot = -1;
+	u8 scale = cv_gl_overbright >= 1.0f ? GX_CS_SCALE_2 : GX_CS_SCALE_1;
+
+	if (!room_nparts)
+		return;
+	GX_LoadPosMtxImm(view, GX_PNMTX0);
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc(GX_VA_POS, GX_INDEX16);
+	GX_SetVtxDesc(GX_VA_NRM, GX_INDEX16);
+	GX_SetVtxDesc(GX_VA_TEX0, GX_INDEX16);
+	GX_SetNumTexGens(1);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	GX_SetNumTevStages(1);
+	GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_KONST);
+	GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetTevKAlphaSel(GX_TEVSTAGE0, GX_TEV_KASEL_1);
+	if (cv_r_lighting_extended >= 1.0f) {
+		/* Reflectance, not a tint. 140 keeps one full spotlight near the
+		 * brightness of the retail wall instead of clipping the CMPR texel. */
+		GX_SetChanMatColor(GX_COLOR0A0, (GXColor){140, 140, 140, 255});
+		GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+		GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_RASC, GX_CC_ZERO);
+		GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, scale, GX_TRUE, GX_TEVPREV);
+	} else {
+		u8 pr, pg, pb, wr, wg, wb, gr, gg, gb;
+		u32 r, g, b;
+
+		light_rgb(7, song, &pr, &pg, &pb);
+		light_rgb(2, song, &wr, &wg, &wb);
+		light_rgb(3, song, &gr, &gg, &gb);
+		r = (u32)pr / 2u + wr + (u32)gr / 2u;
+		g = (u32)pg / 2u + wg + (u32)gg / 2u;
+		b = (u32)pb / 2u + wb + (u32)gb / 2u;
+		if (r > 255)
+			r = 255;
+		if (g > 255)
+			g = 255;
+		if (b > 255)
+			b = 255;
+		GX_SetTevKColor(GX_KCOLOR1, scale_rgb((u8)r, (u8)g, (u8)b, fade));
+		GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL);
+		GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K1);
+		GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_KONST, GX_CC_ZERO);
+		GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	}
+	for (i = 0; i < room_nparts; i++) {
+		if ((s32)room_parts[i].slot != last_slot) {
+			last_slot = (s32)room_parts[i].slot;
+			GX_LoadTexObj(&room_tex[last_slot], GX_TEXMAP0);
+		}
+		GX_SetArray(GX_VA_POS, (void *)room_parts[i].xyz, 16);
+		GX_SetArray(GX_VA_NRM, (void *)((const u8 *)room_parts[i].xyz + 6), 16);
+		GX_SetArray(GX_VA_TEX0, (void *)((const u8 *)room_parts[i].xyz + 12), 16);
+		GX_CallDispList((void *)room_parts[i].dl, room_parts[i].dl_bytes);
+	}
+}
+
+/* gl_vsync 0 presents the way the engine does: queue the finished buffer
+ * and wait only if the next copy would overwrite a buffer VI is still
+ * scanning. gl_vsync 1 waits out the retrace after every present. */
+static void present_frame(void)
+{
+	void *dst;
+
+	if (cv_gl_vsync >= 1.0f || !xfbs[1]) {
+		dst = xfbs[which_fb];
+		GX_DrawDone();
+		GX_CopyDisp(dst, GX_TRUE);
+		GX_Flush();
+		VIDEO_SetNextFramebuffer(dst);
+		VIDEO_Flush();
+		VIDEO_WaitVSync();
+		if (xfbs[1])
+			which_fb ^= 1;
+		return;
+	}
+	if (flip_pending && gc_retraces == flip_retrace) {
+		while (gc_retraces == flip_retrace)
+			VIDEO_WaitVSync();
+	}
+	flip_pending = 0;
+	dst = xfbs[which_fb];
+	GX_CopyDisp(dst, GX_TRUE);
+	GX_Flush();
+	VIDEO_SetNextFramebuffer(dst);
+	VIDEO_Flush();
+	which_fb ^= 1;
+	flip_pending = 1;
+	flip_retrace = gc_retraces;
+}
+
+static void restore_mesh_tev(void)
+{
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc(GX_VA_POS, GX_INDEX16);
+	GX_SetVtxDesc(GX_VA_NRM, GX_INDEX16);
+	GX_SetNumTexGens(0);
+	GX_SetNumTevStages(2);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+	GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K0);
+	GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_KONST, GX_CC_RASC, GX_CC_ZERO);
+	GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_KONST);
+	GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetTevKAlphaSel(GX_TEVSTAGE0, GX_TEV_KASEL_1);
+	GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR1A1);
+	GX_SetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_ONE, GX_CC_RASC, GX_CC_CPREV);
+	GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_KONST);
+	GX_SetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetTevKAlphaSel(GX_TEVSTAGE1, GX_TEV_KASEL_1);
+}
+
 static f32 clampf(f32 v, f32 lo, f32 hi)
 {
 	if (v < lo)
@@ -760,7 +1115,7 @@ static void bad_blob(u32 magic, u32 version, u32 ngroups)
 		magic, version, ngroups);
 	GX_SetCopyClear((GXColor){96, 16, 16, 255}, 0x00FFFFFF);
 	while (1) {
-		GX_CopyDisp(xfb, GX_TRUE);
+		GX_CopyDisp(xfbs[0], GX_TRUE);
 		GX_Flush();
 		VIDEO_WaitVSync();
 	}
@@ -908,6 +1263,8 @@ int main(void)
 	}
 	load_fly();
 	load_balls();
+	load_lights();
+	load_room();
 
 	{
 		/* Sushi2.ini fov is horizontal. guPerspective wants the vertical angle. */
@@ -930,37 +1287,53 @@ int main(void)
 	intro_audio_pump();
 
 	{
-		/* VSync is the retail clock (Sushi.ini vsync = T). The track is
-		 * pumped on the same loop, so the picture and the song stay together.
-		 * Counting queued PCM ran ahead of the voice. */
-		u32 vbl = 0;
+		/* VSync is the retail clock (Sushi.ini vsync = T). A present that
+		 * lands one or two retraces late advances the song with the music.
+		 * A long stall, such as a frame dump, keeps one song step per
+		 * picture so the captured frames stay one tick apart. */
+		u32 song_vbl = 0;
+		u32 presents = 0;
+		u32 last_retrace = gc_retraces;
 		const f32 hz = (rmode->viTVMode & VI_PAL) ? 50.0f : 60.0f;
+		const u32 catchup = (u32)(cv_fps_max / 20.0f);
 
 	while (1) {
 #ifndef SONG_ORIGIN
 #define SONG_ORIGIN 0.0f
 #endif
-		f32 song = (f32)vbl / hz + SONG_ORIGIN;
-		f32 fade, px, py, pz;
+		u32 step = 1;
+		f32 song, fade, px, py, pz;
 
+		if (cv_gl_vsync < 1.0f) {
+			u32 now = gc_retraces;
+			u32 d = now - last_retrace;
+
+			last_retrace = now;
+			if (d >= 1 && d <= catchup)
+				step = d;
+		}
+		song = (f32)song_vbl / hz + SONG_ORIGIN;
 		if (song >= INTRO_SONG_SEC) {
 			intro_audio_restart();
 			intro_audio_pump();
-			vbl = 0;
+			song_vbl = 0;
+			last_retrace = gc_retraces;
 			song = 0.0f;
 		}
-		if ((vbl % 60u) == 0u)
-			SYS_Report("mesh-frame: t %.2f\n", song);
-		vbl++;
+		if ((song_vbl % 60u) == 0u)
+			SYS_Report("mesh-frame: t %.2f presents %u\n", song, presents);
+		song_vbl += step;
 		fade = fade_at(song);
 		camera_now(song, &cam, &at, &up);
 		pose_at(song, &px, &py, &pz);
 		guLookAt(view, &cam, &up, &at);
 		guMtxInvXpose(view, nrm);
-		setup_warm_tev(view, at.x, at.y, at.z, fade);
+		setup_warm_tev(view, song, fade);
 		GX_LoadNrmMtxImm(nrm, GX_PNMTX0);
 		GX_SetCopyClear(scale_rgb(46, 16, 42, fade), 0x00FFFFFF);
 		GX_SetViewport(0.0f, 0.0f, rmode->fbWidth, rmode->efbHeight, 0.0f, 1.0f);
+		draw_room(view, song, fade);
+		restore_mesh_tev();
 		for (g = 0; g < ngroups; g++) {
 			Mtx draw;
 
@@ -978,12 +1351,8 @@ int main(void)
 			GX_CallDispList(groups[g].dl, groups[g].dl_bytes);
 		}
 		draw_balls(view, song, fade);
-		GX_DrawDone();
-		GX_CopyDisp(xfb, GX_TRUE);
-		GX_Flush();
-		VIDEO_SetNextFramebuffer(xfb);
-		VIDEO_Flush();
-		VIDEO_WaitVSync();
+		present_frame();
+		presents++;
 		intro_audio_pump();
 	}
 	}

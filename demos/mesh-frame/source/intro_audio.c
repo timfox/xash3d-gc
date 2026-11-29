@@ -93,16 +93,16 @@ static int fill_slot(int n)
 
 void intro_audio_start(void)
 {
-	src_size = (u32)animusic_intro_bin_size + MAD_BUFFER_GUARD;
-	src = memalign(32, src_size);
+	/* The blob already ends with MAD_BUFFER_GUARD zero bytes, so libmad can
+	 * read it in place. Copying the 5 MB file again blew the 24 MB heap. */
+	src = (u8 *)animusic_intro_bin;
+	src_size = (u32)animusic_intro_bin_size;
 	pcm[0] = memalign(32, PCM_BYTES + 32);
 	pcm[1] = memalign(32, PCM_BYTES + 32);
-	if (!src || !pcm[0] || !pcm[1]) {
+	if (!pcm[0] || !pcm[1] || src_size <= MAD_BUFFER_GUARD) {
 		SYS_Report("mesh-frame: intro audio alloc failed\n");
 		return;
 	}
-	memcpy(src, animusic_intro_bin, animusic_intro_bin_size);
-	memset(src + animusic_intro_bin_size, 0, MAD_BUFFER_GUARD);
 
 	mad_stream_init(&stream);
 	mad_frame_init(&frame);
