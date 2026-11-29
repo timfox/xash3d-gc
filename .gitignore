@@ -414,8 +414,25 @@ GEMINI.md
 captures/
 recordings/
 games_data/
-# Local RE4 / retail GameCube discs (not part of the HL port)
-/games/
+# ATI Pipe Dream demo download (local use only). Never commit the archive,
+# the extracted Sushi.ati tree, or the probe inventory.
+/assets/pipedream/
+# Generated Marimba AMSH (from the gitignored demo) and the mesh-frame build.
+/demos/mesh-frame/data/
+/demos/mesh-frame/build/
+/demos/mesh-frame/*.elf
+/demos/mesh-frame/*.map
+!/demos/mesh-frame/Makefile
+# Local RE4 / retail GameCube discs (not part of the HL port).
+# games/* stays ignored; the text-only animusic scaffold is the exception.
+/games/*
+!/games/animusic/
+/games/animusic/*
+!/games/animusic/liblist.gam
+!/games/animusic/gameinfo.txt
+!/games/animusic/maps/
+/games/animusic/maps/*
+!/games/animusic/maps/.gitkeep
 /RE4gc
 .ai/dolphin-user-re4/
 hl/

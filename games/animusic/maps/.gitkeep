@@ -1,0 +1,2 @@
+# maps/ must exist so GCube_HasGameAssets accepts this gamedir.
+# Pipe Dream meshes are not GoldSrc BSPs; do not drop Sushi geometry here.

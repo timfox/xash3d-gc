@@ -1,0 +1,26 @@
+// Animusic Pipe Dream gamedir marker for Xash3D-GC.
+// Same key style as a GoldSrc liblist.gam (see Documentation/gameinfo.md).
+// Engine detection: liblist.gam or gfx.wad, then a maps/ directory
+// (engine/platform/gamecube/sys_gamecube.c, GCube_HasGameAssets).
+//
+// Disc / SD staging (game data normally lives outside the repo; this folder
+// is the template the disc script can point at):
+//   python3 scripts/build-gamecube-disc.py --data games/animusic --gamedir animusic
+// Linked DOL (scripts/build-gamecube.sh names unknown profiles <gamedir>gc.dol):
+//   HLSDK_GAMECUBE_GAMEDIR=animusic scripts/build-gamecube.sh
+//   -> OUT/bin/animusicgc.dol
+// Boot roots stay gcdisc:/xash3d and sd:/xash3d. Assets are read with FS_LoadFile.
+//
+// The ATI demo download stays in assets/pipedream/ (gitignored). Do not copy
+// Sushi.ati, textures, or music into this gamedir.
+game "Animusic Pipe Dream"
+gamedir "animusic"
+startmap "pipedream"
+trainmap "pipedream"
+version "1.1"
+type "singleplayer_only"
+url_info "http://web.archive.org/web/20071012230637/http://ati.amd.com/developer/demos/r9700.html"
+gamedll "dlls\animusic.dll"
+gamedll_linux "dlls/animusic.so"
+gamedll_osx "dlls/animusic.dylib"
+secure "0"

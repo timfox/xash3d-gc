@@ -1,0 +1,22 @@
+// Xash3D gameinfo for gamedir animusic.
+// Keys follow Documentation/gameinfo.md. liblist.gam is the GoldSrc-style twin
+// the GameCube boot scan looks for. Keep this file's mtime newer than
+// liblist.gam so FWGS prefers these keys.
+//
+// Stage: python3 scripts/build-gamecube-disc.py --data games/animusic --gamedir animusic
+// DOL:   HLSDK_GAMECUBE_GAMEDIR=animusic scripts/build-gamecube.sh
+//        -> OUT/bin/animusicgc.dol under gcdisc:/xash3d or sd:/xash3d
+title "Animusic Pipe Dream"
+gamedir "animusic"
+startmap "pipedream"
+trainmap "pipedream"
+type "Single"
+gamemode "singleplayer_only"
+version 1.1
+url_info "http://web.archive.org/web/20071012230637/http://ati.amd.com/developer/demos/r9700.html"
+gamedll "dlls/animusic.dll"
+gamedll_linux "dlls/animusic.so"
+gamedll_osx "dlls/animusic.dylib"
+secure 0
+nomodels 1
+noskills 1

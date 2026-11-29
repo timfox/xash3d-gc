@@ -72,3 +72,15 @@ supported play path.
 Launcher: `scripts/play-day-of-defeat-gamecube.sh` requires `dodgc.dol` and
 `dod/` assets; it no longer silently builds an HL1 disc. For Half-Life use
 `scripts/play-dolphin.sh`.
+
+## Animusic Pipe Dream scaffold
+
+`games/animusic/` is a text-only gamedir template (`liblist.gam`,
+`gameinfo.txt`, empty `maps/`). It is not a GoldSrc mod and it does not contain
+the ATI demo. Stage it with
+`python3 scripts/build-gamecube-disc.py --data games/animusic --gamedir animusic`.
+`HLSDK_GAMECUBE_GAMEDIR=animusic scripts/build-gamecube.sh` names the DOL
+`OUT/bin/animusicgc.dol`. The local demo download belongs in `assets/pipedream/`
+(gitignored). A host reader lives in `tools/sushi-probe/`. The first draw is
+`demos/mesh-frame/`: one Marimba bar, baked as a 16-bit indexed GX display list
+and lit with hardware diffuse plus specular. It is not the xash title DOL.
