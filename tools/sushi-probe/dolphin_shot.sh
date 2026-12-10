@@ -3,6 +3,7 @@
 # and save full-window PNG screenshots at given demo seconds.
 # usage: dolphin_shot.sh OUT_DIR SECONDS [SECONDS...]   (e.g. out 30 50)
 # The flatpak sandbox cannot see the repo, so the dol folder is granted read-only per run.
+# Only this run's Dolphin is stopped at the end; other Dolphin windows on the machine are left alone.
 set -e
 OUT=$1; shift
 DIR=$(cd "$(dirname "$0")/../../demos/mesh-frame" && pwd)
@@ -11,10 +12,15 @@ export OUT DIR
 export SHOTS="$*"
 exec xvfb-run -a -s "-screen 0 800x600x24" sh -c '
 flatpak run --filesystem="$DIR:ro" org.DolphinEmu.dolphin-emu -b -v OGL -C Core.Core.DSPHLE=True -e "$DIR/mesh-frame.dol" >"$OUT/dolphin.log" 2>&1 &
+FPID=$!
 t0=$(date +%s)
 for s in $SHOTS; do
   while [ $(( $(date +%s) - t0 )) -lt "$s" ]; do sleep 1; done
   import -display "$DISPLAY" -window root "$OUT/shot_${s}s.png"
 done
-flatpak kill org.DolphinEmu.dolphin-emu
+# flatpak run is the parent of this run only; stopping it ends this sandbox
+kill $FPID 2>/dev/null
+for p in $(pgrep -P $FPID 2>/dev/null); do kill $p 2>/dev/null; done
+wait 2>/dev/null
+true
 '
