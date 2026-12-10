@@ -360,7 +360,8 @@ probe_collect_exit_status "$child"
 		fn = vid.split("void GC_RunGcmapSmokeFrames", 1)[1].split("void GC_EnableGxWorldLive", 1)[0]
 		stub = fn.split("#else", 1)[0]
 		self.assertIn("GC_PaintTramFrame", stub)
-		self.assertIn("gcmap tram frame faces=%d drawn=%d", stub)
+		self.assertIn("gcmap tram frame faces=%d drawn=%d paint=%.2fms", stub)
+		self.assertIn("for( sample = 0; sample < samples; sample++ )", stub)
 		self.assertIn("GC_SampleBufferNonBlack", stub)
 		self.assertIn("GC_BlitSoftwareBufferScaled", stub)
 		self.assertIn("VIDEO_SetNextFramebuffer( xfb[0] )", stub)
@@ -368,6 +369,15 @@ probe_collect_exit_status "$child"
 		self.assertIn("sampled_nonblack=%u", stub)
 		self.assertNotIn("Mem_Alloc", stub)
 		self.assertNotIn("calloc", stub)
+		self.assertLess(
+			stub.find("frame time=%.2fms"),
+			stub.find("VIDEO_WaitVSync()"),
+		)
+		fill = vid.split("Each row fills the span that covers the pixel center.", 1)[1].split(
+			"static int GC_PaintTramFrame", 1)[0]
+		self.assertNotIn("w0 >= 0.0f", fill)
+		self.assertIn("GC_CeilF( xmin - 0.5f )", fill)
+		self.assertIn("rowdst[x] = color", fill)
 		self.assertIn('GC_DrawLoadingStatus( "MAP LOADED", details )', fn)
 		paint = vid.split("Side view of the baked intro car", 1)[1].split("return drawn;\n}", 1)[0]
 		self.assertNotIn("Mem_Alloc", paint)

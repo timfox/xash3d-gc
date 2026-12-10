@@ -12632,43 +12632,88 @@ void GC_DrawLoadingStatus( const char *message, const char *details )
 #endif
 }
 
-/* One filled triangle. Both windings count; a zero-area sliver is skipped. */
+/* ceil/floor without libm. Pixel centers use these. */
+static int GC_CeilF( float v )
+{
+	int i = (int)v;
+
+	if( (float)i < v )
+		i++;
+	return i;
+}
+
+static int GC_FloorF( float v )
+{
+	int i = (int)v;
+
+	if( (float)i > v )
+		i--;
+	return i;
+}
+
+/*
+ * One filled triangle. Both windings count; a zero-area sliver is skipped.
+ * Each row fills the span that covers the pixel center.
+ */
 static void GC_FillTri565( unsigned short *dst, int width, int height, int stride,
 	float x0, float y0, float x1, float y1, float x2, float y2, unsigned short color )
 {
-	int minx, maxx, miny, maxy;
-	int x, y;
-	float area;
+	float ax[3], ay[3];
+	float ymin, ymax, area;
+	int miny, maxy, y;
 
-	minx = (int)( x0 < x1 ? ( x0 < x2 ? x0 : x2 ) : ( x1 < x2 ? x1 : x2 ));
-	maxx = (int)( x0 > x1 ? ( x0 > x2 ? x0 : x2 ) : ( x1 > x2 ? x1 : x2 ));
-	miny = (int)( y0 < y1 ? ( y0 < y2 ? y0 : y2 ) : ( y1 < y2 ? y1 : y2 ));
-	maxy = (int)( y0 > y1 ? ( y0 > y2 ? y0 : y2 ) : ( y1 > y2 ? y1 : y2 ));
-	if( minx < 0 ) minx = 0;
-	if( miny < 0 ) miny = 0;
-	if( maxx >= width ) maxx = width - 1;
-	if( maxy >= height ) maxy = height - 1;
-	if( minx > maxx || miny > maxy )
-		return;
 	area = ( x1 - x0 ) * ( y2 - y0 ) - ( x2 - x0 ) * ( y1 - y0 );
 	if( area > -0.5f && area < 0.5f )
 		return;
+	ax[0] = x0; ax[1] = x1; ax[2] = x2;
+	ay[0] = y0; ay[1] = y1; ay[2] = y2;
+	ymin = ay[0] < ay[1] ? ( ay[0] < ay[2] ? ay[0] : ay[2] ) : ( ay[1] < ay[2] ? ay[1] : ay[2] );
+	ymax = ay[0] > ay[1] ? ( ay[0] > ay[2] ? ay[0] : ay[2] ) : ( ay[1] > ay[2] ? ay[1] : ay[2] );
+	miny = GC_CeilF( ymin - 0.5f );
+	maxy = GC_FloorF( ymax - 0.5f );
+	if( miny < 0 ) miny = 0;
+	if( maxy >= height ) maxy = height - 1;
+	if( miny > maxy )
+		return;
+
 	for( y = miny; y <= maxy; y++ )
 	{
 		float py = (float)y + 0.5f;
-		unsigned short *rowdst = dst + y * stride;
+		float xs[3];
+		float xmin, xmax;
+		int nxs = 0;
+		int e, left, right, x;
+		unsigned short *rowdst;
 
-		for( x = minx; x <= maxx; x++ )
+		for( e = 0; e < 3; e++ )
 		{
-			float px = (float)x + 0.5f;
-			float w0 = ( x1 - px ) * ( y2 - py ) - ( x2 - px ) * ( y1 - py );
-			float w1 = ( x2 - px ) * ( y0 - py ) - ( x0 - px ) * ( y2 - py );
-			float w2 = ( x0 - px ) * ( y1 - py ) - ( x1 - px ) * ( y0 - py );
+			int e2 = ( e + 1 ) % 3;
+			float ay0 = ay[e], ay1 = ay[e2];
+			float t, xhit;
 
-			if(( w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f )
-				|| ( w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f ))
-				rowdst[x] = color;
+			if( !(( ay0 <= py && ay1 > py ) || ( ay1 <= py && ay0 > py )))
+				continue;
+			t = ( py - ay0 ) / ( ay1 - ay0 );
+			xhit = ax[e] + t * ( ax[e2] - ax[e] );
+			xs[nxs++] = xhit;
 		}
+		if( nxs < 2 )
+			continue;
+		xmin = xmax = xs[0];
+		for( e = 1; e < nxs; e++ )
+		{
+			if( xs[e] < xmin ) xmin = xs[e];
+			if( xs[e] > xmax ) xmax = xs[e];
+		}
+		left = GC_CeilF( xmin - 0.5f );
+		right = GC_FloorF( xmax - 0.5f );
+		if( left < 0 ) left = 0;
+		if( right >= width ) right = width - 1;
+		if( left > right )
+			continue;
+		rowdst = dst + y * stride;
+		for( x = left; x <= right; x++ )
+			rowdst[x] = color;
 	}
 }
 
@@ -12686,70 +12731,83 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 		const int stage_h = GC_EARLY_XFB_STAGE_H;
 		const char *map = ( mapname && mapname[0] ) ? mapname : "READY";
 		char details[64];
-		int presents;
-		int drawn;
+		int sample, samples;
+		int drawn = 0;
 		qboolean nonblack = false;
-		double t0, ms;
+		double paint_ms = 0.0;
 
 		if( count < 1 )
 			count = 1;
-		presents = count > 2 ? 2 : count;
+		/* Four CPU samples. The harness drops the first, so three remain.
+		 * Each sample is the paint plus the blit. The retrace is after. */
+		samples = 4;
 		Q_snprintf( details, sizeof( details ), "GCMAP %s", map );
-		drawn = GC_PaintTramFrame( gc_early_xfb_stage, stage_w, stage_h, stage_w );
-		if( drawn < 1 )
+		for( sample = 0; sample < samples; sample++ )
 		{
-			unsigned short fill = GC_RGB8To565( 12, 28, 36 );
-			int row, col;
+			double t0, t1, ms;
+			qboolean shown = false;
 
-			for( row = 0; row < stage_h; row++ )
+			t0 = Sys_FloatTime();
+			drawn = GC_PaintTramFrame( gc_early_xfb_stage, stage_w, stage_h, stage_w );
+			if( drawn < 1 )
 			{
-				unsigned short *rowdst = gc_early_xfb_stage + ( row * stage_w );
+				unsigned short fill = GC_RGB8To565( 12, 28, 36 );
+				int row, col;
 
-				for( col = 0; col < stage_w; col++ )
-					rowdst[col] = fill;
-			}
-			gc_loading_progress = 1.0f;
-			GC_DrawStatusPanelToBufferEx( gc_early_xfb_stage, stage_w, stage_h, stage_w,
-				"MAP READY", details, true );
-		}
-		else
-		{
-			GC_StatusDrawLine( gc_early_xfb_stage, stage_w, stage_w, stage_h,
-				8, 6, "MAP READY", GC_RGB8To565( 255, 220, 160 ), 1, 16 );
-			GC_StatusDrawLine( gc_early_xfb_stage, stage_w, stage_w, stage_h,
-				8, 16, details, GC_RGB8To565( 220, 220, 210 ), 1, 24 );
-		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d\n",
-			gc_tram_face_count, drawn );
-		GC_SampleBufferNonBlack( gc_early_xfb_stage, stage_w, stage_h, stage_w, &nonblack );
-		t0 = Sys_FloatTime();
-		if( nonblack && rmode && xfb[0] && rmode->fbWidth > 0 && rmode->xfbHeight > 0 )
-		{
-			unsigned int *xfb_dst = (unsigned int *)MEM_K1_TO_K0( xfb[0] );
-			int row_pairs = rmode->fbWidth / 2;
+				for( row = 0; row < stage_h; row++ )
+				{
+					unsigned short *rowdst = gc_early_xfb_stage + ( row * stage_w );
 
-			if( row_pairs > 0 )
-			{
-				size_t xfb_size;
-
-				GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
-					xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
-				xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
-				DCFlushRange( MEM_K1_TO_K0( xfb[0] ), (u32)xfb_size );
-				VIDEO_SetNextFramebuffer( xfb[0] );
-				VIDEO_SetBlack( false );
-				VIDEO_Flush();
-				while( presents-- > 0 )
-					VIDEO_WaitVSync();
+					for( col = 0; col < stage_w; col++ )
+						rowdst[col] = fill;
+				}
+				gc_loading_progress = 1.0f;
+				GC_DrawStatusPanelToBufferEx( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+					"MAP READY", details, true );
 			}
 			else
-				nonblack = false;
-		}
-		else
+			{
+				GC_StatusDrawLine( gc_early_xfb_stage, stage_w, stage_w, stage_h,
+					8, 6, "MAP READY", GC_RGB8To565( 255, 220, 160 ), 1, 16 );
+				GC_StatusDrawLine( gc_early_xfb_stage, stage_w, stage_w, stage_h,
+					8, 16, details, GC_RGB8To565( 220, 220, 210 ), 1, 24 );
+			}
+			t1 = Sys_FloatTime();
+			if( sample == 0 )
+				paint_ms = ( t1 - t0 ) * 1000.0;
 			nonblack = false;
-		ms = ( Sys_FloatTime() - t0 ) * 1000.0;
-		SYS_Report( "Xash3D GameCube: present frame=1 sampled_nonblack=%u frame time=%.2fms\n",
-			nonblack ? 1u : 0u, ms );
+			GC_SampleBufferNonBlack( gc_early_xfb_stage, stage_w, stage_h, stage_w, &nonblack );
+			if( nonblack && rmode && xfb[0] && rmode->fbWidth > 0 && rmode->xfbHeight > 0 )
+			{
+				unsigned int *xfb_dst = (unsigned int *)MEM_K1_TO_K0( xfb[0] );
+				int row_pairs = rmode->fbWidth / 2;
+
+				if( row_pairs > 0 )
+				{
+					size_t xfb_size;
+
+					GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+						xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
+					xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
+					DCFlushRange( MEM_K1_TO_K0( xfb[0] ), (u32)xfb_size );
+					shown = true;
+				}
+			}
+			if( !shown )
+				nonblack = false;
+			ms = ( Sys_FloatTime() - t0 ) * 1000.0;
+			SYS_Report( "Xash3D GameCube: present frame=%u sampled_nonblack=%u frame time=%.2fms\n",
+				(unsigned int)( sample + 1 ), nonblack ? 1u : 0u, ms );
+		}
+		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d paint=%.2fms\n",
+			gc_tram_face_count, drawn, paint_ms );
+		if( nonblack && rmode && xfb[0] )
+		{
+			VIDEO_SetNextFramebuffer( xfb[0] );
+			VIDEO_SetBlack( false );
+			VIDEO_Flush();
+			VIDEO_WaitVSync();
+		}
 		Con_Reportf( "Xash3D GameCube: gcmap smoke panel map=%s nonblack=%d\n",
 			map, nonblack ? 1 : 0 );
 	}
