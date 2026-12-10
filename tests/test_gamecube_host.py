@@ -823,6 +823,8 @@ probe_collect_exit_status "$child"
 		self.assertIn("libdvm", docs)
 		self.assertIn("resolve_ogc_stack", xcompile)
 		self.assertIn("loader=swiss", build)
+		self.assertIn("libvcs_info.a", build)
+		self.assertIn("g_VCSInfo_Commit", build)
 
 	def test_swiss_libdvm_volume_probe_contract(self) -> None:
 		sys_gc = (ROOT / "engine/platform/gamecube/sys_gamecube.c").read_text(encoding="utf-8")
@@ -2033,14 +2035,126 @@ probe_collect_exit_status "$child"
 		self.assertEqual(bank.read("config.cfg"), b"unbindall\nhost_framerate \"0\"\n")
 		self.assertNotIn("config.cfg.new", bank.files)
 
-	def test_loading_plaque_is_dod_titled_title_and_bar_only(self) -> None:
+	def test_loading_plaque_and_crash_panel_use_the_linked_game(self) -> None:
+		import shutil
+		import subprocess
+		import tempfile
+
 		vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text(encoding="utf-8")
-		self.assertIn('#define GC_LOADING_PLAQUE_TITLE "DAY OF DEFEAT"', vid)
-		self.assertNotIn('"HALF-LIFE", text', vid)
+		self.assertNotIn("GC_LOADING_PLAQUE_TITLE", vid)
+		self.assertNotIn('"DAY OF DEFEAT - ERROR"', vid)
 		body = vid.split("static void GC_DrawStatusPanelToBufferEx", 1)[1].split("static void GC_DrawStatusPanelToBuffer(", 1)[0]
-		self.assertIn("GC_LOADING_PLAQUE_TITLE", body)
+		self.assertIn("GC_LinkedGameTitle()", body)
 		# Message/detail lines are no longer drawn into the plaque.
 		self.assertEqual(body.count("GC_StatusDrawLine("), 1)
+		fatal = vid.split("void GC_DrawFatalBreadcrumb", 1)[1].split("void GC_", 1)[0]
+		self.assertIn("GC_LinkedGameTitle()", fatal)
+		compiler = shutil.which("cc")
+		if not compiler:
+			self.skipTest("host C compiler unavailable")
+		title = vid.split("/* gc_linked_title_begin */", 1)[1].split("/* gc_linked_title_end */", 1)[0]
+		glyph_at = vid.index("static unsigned char GC_FatalGlyphRow( char ch, int row )\n{")
+		glyph = vid[glyph_at:vid.index("\nstatic void GC_CapFacesDrawText", glyph_at)]
+		fixture = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int Q_stricmp(const char *a, const char *b) {
+	while (*a && *b) {
+		unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+		if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+		if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+		if (ca != cb) return (int)ca - (int)cb;
+		a++; b++;
+	}
+	return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+static size_t Q_strlen(const char *s) { return strlen(s); }
+''' + title + glyph + r'''
+static void draw_title(const char *text, const char *path) {
+	const int scale = 4;
+	const int cols = 22;
+	const int w = cols * 6 * scale + 16;
+	const int h = 7 * scale + 16;
+	unsigned char *img = calloc((size_t)w * (size_t)h * 3, 1);
+	int i, row, col, sy, sx, x, y;
+	FILE *fp;
+	assert(img);
+	for (i = 0; i < w * h; i++) {
+		img[i * 3 + 0] = 55;
+		img[i * 3 + 1] = 43;
+		img[i * 3 + 2] = 29;
+	}
+	for (i = 0; text[i] && i < cols; i++) {
+		for (row = 0; row < 7; row++) {
+			unsigned char bits = GC_FatalGlyphRow(text[i], row);
+			for (col = 0; col < 5; col++) {
+				if (!(bits & (1 << (4 - col)))) continue;
+				for (sy = 0; sy < scale; sy++)
+					for (sx = 0; sx < scale; sx++) {
+						x = 8 + i * 6 * scale + col * scale + sx;
+						y = 8 + row * scale + sy;
+						img[(y * w + x) * 3 + 0] = 253;
+						img[(y * w + x) * 3 + 1] = 176;
+						img[(y * w + x) * 3 + 2] = 0;
+					}
+			}
+		}
+	}
+	fp = fopen(path, "wb");
+	assert(fp);
+	fprintf(fp, "P6\n%d %d\n255\n", w, h);
+	fwrite(img, 1, (size_t)w * (size_t)h * 3, fp);
+	fclose(fp);
+	free(img);
+}
+int main(int argc, char **argv) {
+	char buf[23];
+	char loading[25];
+	assert(strcmp(GC_LinkedGameTitle(), EXPECT_TITLE) == 0);
+	GC_CopyStatusTitle(buf, (int)sizeof(buf), GC_LinkedGameTitle(), " - ERROR");
+	assert(strcmp(buf, EXPECT_FATAL) == 0);
+	assert(strlen(buf) <= 22);
+	GC_CopyStatusTitle(loading, (int)sizeof(loading), "Half-Life", "");
+	assert(strcmp(loading, "HALF-LIFE") == 0);
+	GC_CopyStatusTitle(buf, (int)sizeof(buf), "Half-Life", " - ERROR");
+	assert(strcmp(buf, "HALF-LIFE - ERROR") == 0);
+	GC_CopyStatusTitle(buf, (int)sizeof(buf), "A VERY LONG GAME TITLE INDEED", " - ERROR");
+	assert(strlen(buf) == 22);
+	assert(strcmp(buf + 14, " - ERROR") == 0);
+	if (argc == 3)
+		draw_title(argv[1], argv[2]);
+	return 0;
+}
+'''
+		cases = (
+			("valve", "HALF-LIFE", "HALF-LIFE - ERROR"),
+			("dod", "DAY OF DEFEAT", "DAY OF DEFEAT - ERROR"),
+			("lostcoast", "LOST COAST", "LOST COAST - ERROR"),
+			("mohaa", "MEDAL OF HONOR", "MEDAL OF HONOR - ERROR"),
+		)
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp)
+			(path / "fixture.c").write_text(fixture)
+			for gamedir, title_text, fatal_text in cases:
+				binary = path / f"title-{gamedir}"
+				subprocess.run(
+					[compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
+					 "-DXASH_GAMEDIR=\"" + gamedir + "\"",
+					 "-DEXPECT_TITLE=\"" + title_text + "\"",
+					 "-DEXPECT_FATAL=\"" + fatal_text + "\"",
+					 str(path / "fixture.c"), "-o", str(binary)],
+					check=True,
+				)
+				subprocess.run([str(binary)], check=True)
+			capture = os.environ.get("GC_TITLE_CAPTURE")
+			if capture:
+				out = Path(capture)
+				out.mkdir(parents=True, exist_ok=True)
+				valve = path / "title-valve"
+				subprocess.run([str(valve), "DAY OF DEFEAT - ERROR", str(out / "before.ppm")], check=True)
+				subprocess.run([str(valve), "HALF-LIFE - ERROR", str(out / "after.ppm")], check=True)
 
 
 	def test_heavy_viewmodel_split_writes_pack_and_returns_core(self) -> None:

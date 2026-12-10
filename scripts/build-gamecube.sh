@@ -134,6 +134,21 @@ for gc_exp in dlls/gamecube_server_exports.inc cl_dlls/gamecube_client_exports.i
 	fi
 done
 
+# Game archives reference g_VCSInfo_Commit and g_VCSInfo_Branch. Those
+# symbols live in libvcs_info.a, which hlsdk-gamecube-build.sh installs
+# under lib/. Stage that archive when a previous HLSDK build left it
+# behind and this dest dir only has the game libraries.
+HLSDK_VCS="$HLSDK_DESTDIR/lib/libvcs_info.a"
+HLSDK_VCS_SRC="$HLSDK_DIR/build/game_shared/libvcs_info.a"
+if [ ! -s "$HLSDK_VCS" ] && [ -s "$HLSDK_VCS_SRC" ]; then
+	mkdir -p "$HLSDK_DESTDIR/lib"
+	cp -f "$HLSDK_VCS_SRC" "$HLSDK_VCS"
+	echo "Staged HLSDK version strings: $HLSDK_VCS"
+elif [ -s "$HLSDK_SERVER_ARCHIVE" ] && [ ! -s "$HLSDK_VCS" ]; then
+	echo "warning: $HLSDK_VCS is missing; link will not resolve g_VCSInfo_Commit / g_VCSInfo_Branch" >&2
+	echo "  build it with scripts/hlsdk-gamecube-build.sh (build/game_shared/libvcs_info.a)" >&2
+fi
+
 if [ -s "$HLSDK_SERVER_ARCHIVE" ] && [ -d "$HLSDK_DIR/dlls" ] && [ -x "$NM" ]; then
 	python3 "$ROOT/scripts/generate-hlsdk-gamecube-exports.py" \
 		--hlsdk-dir "$HLSDK_DIR" \

@@ -112,7 +112,7 @@ Host test `tests/test_gamecube_hitext_buttons.py` checks the glyph table. Not se
   `tests/test_gamecube_osk_notice.py` (stays inside 32 x 24 px margins). Memory: none (soft FillRGBA + the keyboard's
   bitmap glyphs, or hi-res glyphs when the atlas is up).
 - **Fatal / Host_Error panel:** the magenta 160x120 panel is now ViewportBG with a ClassMenuLight border on the safe area
-  (x 8..151, y 6..113 of the panel), title "DAY OF DEFEAT - ERROR". It still uses a static 38 KiB panel buffer (unchanged).
+  (x 8..151, y 6..113 of the panel), title from the linked game (`HALF-LIFE - ERROR` on the Half-Life DOL, `DAY OF DEFEAT - ERROR` on the Day of Defeat DOL, or gameinfo.txt once that file is read). It still uses a static 38 KiB panel buffer (unchanged).
 - Not seen in Dolphin: needs a pad-less run to show the notice.
 
 ## Progressive scan prompt at boot (cost: none; not seen in Dolphin)

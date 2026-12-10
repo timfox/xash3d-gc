@@ -11542,8 +11542,54 @@ enum
 	GC_VGUI_PROGRESS_R = 202, GC_VGUI_PROGRESS_G = 153, GC_VGUI_PROGRESS_B = 42
 };
 
-/* Title shown in the loading plaque header (the glyph font is upper-case only). */
-#define GC_LOADING_PLAQUE_TITLE "DAY OF DEFEAT"
+/* Title for panels drawn before gameinfo.txt is read, and for the crash
+ * panel. Each DOL is one game (waf --gamedir). The glyph font is upper case. */
+#ifndef XASH_GAMEDIR
+#define XASH_GAMEDIR "valve"
+#endif
+
+/* gc_linked_title_begin */
+static const char *GC_LinkedGameTitle( void )
+{
+	if( !Q_stricmp( XASH_GAMEDIR, "dod" ))
+		return "DAY OF DEFEAT";
+	if( !Q_stricmp( XASH_GAMEDIR, "lostcoast" ))
+		return "LOST COAST";
+	if( !Q_stricmp( XASH_GAMEDIR, "mohaa" ))
+		return "MEDAL OF HONOR";
+	return "HALF-LIFE";
+}
+
+/* Uppercase game into dst and append suffix when it fits. dst_chars
+ * includes the terminating NUL. The crash panel has 22 glyph columns. */
+static void GC_CopyStatusTitle( char *dst, int dst_chars, const char *game, const char *suffix )
+{
+	int i, room, slen, j;
+	char c;
+
+	if( !dst || dst_chars < 2 )
+		return;
+	if( !game )
+		game = "";
+	if( !suffix )
+		suffix = "";
+	slen = (int)Q_strlen( suffix );
+	room = dst_chars - 1;
+	if( slen > room )
+		slen = 0;
+	room -= slen;
+	for( i = 0; i < room && game[i]; i++ )
+	{
+		c = game[i];
+		if( c >= 'a' && c <= 'z' )
+			c = (char)( c - 'a' + 'A' );
+		dst[i] = c;
+	}
+	for( j = 0; j < slen; j++ )
+		dst[i++] = suffix[j];
+	dst[i] = '\0';
+}
+/* gc_linked_title_end */
 
 static void GC_FillRect565( unsigned short *dst, int width, int height, int stride,
 	int x, int y, int w, int h, unsigned short color )
@@ -11762,13 +11808,11 @@ static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int he
 
 	{
 		/* Header = the game's own title (gameinfo.txt "title" / liblist
-		 * "game"), upper-cased for the panel font. */
+		 * "game"). Before that file is read, use the linked DOL's title. */
 		char title[25];
-		int ti;
 
-		Q_strncpy( title, ( GI && GI->title[0] ) ? GI->title : GC_LOADING_PLAQUE_TITLE, sizeof( title ));
-		for( ti = 0; title[ti]; ti++ )
-			title[ti] = Q_toupper( title[ti] );
+		GC_CopyStatusTitle( title, (int)sizeof( title ),
+			( GI && GI->title[0] ) ? GI->title : GC_LinkedGameTitle(), "" );
 		GC_StatusDrawLine( dst, stride, width, height, text_x, title_y,
 			title, text, text_scale, 24 );
 	}
@@ -13622,6 +13666,7 @@ void GC_DrawFatalBreadcrumb( const char *message, const char *details )
 	int row;
 	int col;
 	int i;
+	char fatal_title[23];
 	const int panel_w = 160;
 	const int panel_h = 120;
 	const int row_pairs = rmode ? ( rmode->fbWidth / 2 ) : 0;
@@ -13646,8 +13691,11 @@ void GC_DrawFatalBreadcrumb( const char *message, const char *details )
 			rowdst[col] = edge ? 0xABE0 : 0x3143;
 		}
 	}
+	/* Same title as the loading plaque: the running game, not a sibling port. */
+	GC_CopyStatusTitle( fatal_title, (int)sizeof( fatal_title ),
+		( GI && GI->title[0] ) ? GI->title : GC_LinkedGameTitle(), " - ERROR" );
 	GC_StatusDrawLine( panel, panel_w, panel_w, panel_h,
-		12, 10, "DAY OF DEFEAT - ERROR", 0xFD80, 1, 22 );
+		12, 10, fatal_title, 0xFD80, 1, 22 );
 	GC_FatalDrawWrapped( panel, panel_w, panel_w, panel_h, 12, 22,
 		message ? message : "UNKNOWN ERROR", 0xFFE0, 1, 22, 3 );
 	GC_FatalDrawWrapped( panel, panel_w, panel_w, panel_h, 12, 52,
