@@ -9,8 +9,9 @@ OUT=$1; shift
 DIR=$(cd "$(dirname "$0")/../../demos/mesh-frame" && pwd)
 mkdir -p "$OUT"
 export OUT DIR DOL
+SCREEN=${SCREEN:-800x600}  # Xvfb size; SCREEN=640x480 gives a 4:3 screen
 export SHOTS="$*"
-exec xvfb-run -a -s "-screen 0 800x600x24" sh -c '
+exec xvfb-run -a -s "-screen 0 ${SCREEN}x24" sh -c '
 flatpak run --filesystem="$DIR:ro" org.DolphinEmu.dolphin-emu -b -v OGL -C Core.Core.DSPHLE=True -C Logger.Logs.OSREPORT=True -C Logger.Options.WriteToConsole=True -e "$DIR/${DOL:-mesh-frame.dol}" >"$OUT/dolphin.log" 2>&1 &
 FPID=$!
 t0=$(date +%s)
