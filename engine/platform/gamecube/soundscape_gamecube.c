@@ -73,72 +73,131 @@ static float gc_ss_next[GC_SS_MAX_RULES];
 static gc_ss_voice_t gc_ss_voice[GC_SS_VOICES];
 static byte gc_ss_win[GC_SS_WINDOW] __attribute__(( aligned( 32 )));
 static int gc_ss_n_ent, gc_ss_n_rule, gc_ss_n_ref, gc_ss_n_wave, gc_ss_rate;
-static int gc_ss_state;		/* 0 untried, 1 ready, -1 absent */
+static int gc_ss_state;		/* 0 untried, 1 ready, 2 copying, -1 absent */
 static int gc_ss_cur = -1;	/* active env_soundscape */
 static uint32_t gc_ss_aram;
 static unsigned gc_ss_played;
 static uint32_t gc_ss_named[GC_SS_MAX_NAMED];	/* FNV-1a of the sample path */
 static int gc_ss_n_named;
+/* The pack is about 1.4 MB. Copying it in one host frame held the shoreline
+ * on the first picture (watchdog: host frames stuck, stage still "Flipper
+ * present", GP idle). One slice per frame, then the world presents again. */
+#define GC_SS_SLICE		(32u * 1024u)
+static file_t *gc_ss_file;
+static char gc_ss_path[64];
+static uint32_t gc_ss_data_bytes;
+static uint32_t gc_ss_copied;
+static int gc_ss_slices;
+static double gc_ss_copy_t0;
 
-static qboolean GC_SoundscapeLoad( void )
+static void GC_SoundscapeClose( void )
 {
-	file_t *f;
-	uint32_t hdr[8], data_ofs = 0, data_bytes = 0, done;
-	int step = 0;
-	char path[64];
-
-	if( gc_ss_state )
-		return gc_ss_state > 0;
-	gc_ss_state = -1;
-	Q_snprintf( path, sizeof( path ), "media/ss_%s.gcs", clgame.mapname );
-	f = FS_Open( path, "rb", false );
-	if( !f )
+	if( gc_ss_file )
 	{
-		Con_Reportf( "Xash3D GameCube: soundscape pack %s absent\n", path );
-		return false;
+		FS_Close( gc_ss_file );
+		gc_ss_file = NULL;
 	}
-	if( FS_Read( f, hdr, 32 ) == 32 && hdr[0] == 0x47435353u )	/* "GCSS" */
-	{
-		gc_ss_n_ent = (int)( hdr[1] & 0xffffu );
-		gc_ss_n_rule = (int)( hdr[2] >> 16 );
-		gc_ss_n_wave = (int)( hdr[2] & 0xffffu );
-		gc_ss_n_ref = (int)( hdr[3] >> 16 );
-		gc_ss_rate = (int)( hdr[3] & 0xffffu );
-		data_ofs = hdr[4];
-		data_bytes = hdr[5];
-		gc_ss_n_named = Q_min( (int)( hdr[6] >> 16 ), GC_SS_MAX_NAMED );
-		step = 1;
-		if( gc_ss_n_ent <= GC_SS_MAX_ENTS && gc_ss_n_rule <= GC_SS_MAX_RULES
-			&& gc_ss_n_wave <= GC_SS_MAX_WAVES && gc_ss_n_ref <= GC_SS_MAX_REFS
-			&& gc_ss_rate > 0 && !( data_bytes & 31u ) && ( step = 2 )
-			&& FS_Read( f, gc_ss_ents, gc_ss_n_ent * 16 ) == gc_ss_n_ent * 16
-			&& FS_Read( f, gc_ss_rules, gc_ss_n_rule * 24 ) == gc_ss_n_rule * 24
-			&& FS_Read( f, gc_ss_refs, (( gc_ss_n_ref * 2 ) + 31 ) & ~31 ) > 0
-			&& FS_Read( f, gc_ss_waves, gc_ss_n_wave * 12 ) == gc_ss_n_wave * 12 && ( step = 3 )
-			&& ( !gc_ss_n_named || ( FS_Seek( f, (fs_offset_t)((( gc_ss_n_wave * 12 + 31 ) & ~31 ) - gc_ss_n_wave * 12 ), SEEK_CUR ) == 0
-				&& FS_Read( f, gc_ss_named, gc_ss_n_named * 4 ) == gc_ss_n_named * 4 ))
-			&& FS_Seek( f, (fs_offset_t)data_ofs, SEEK_SET ) == 0 && ( step = 4 )
-			&& ( gc_ss_aram = GC_AramReserveTagged( data_bytes + GC_SS_WINDOW, "soundscape" )) != 0 )
-		{
-			for( done = 0; done < data_bytes; done += GC_SS_WINDOW )
-			{
-				const uint32_t n = Q_min( (uint32_t)GC_SS_WINDOW, data_bytes - done );
+}
 
-				if( FS_Read( f, gc_ss_win, n ) != (fs_offset_t)n )
-					break;
-				GC_AramTransfer( gc_ss_aram + done, gc_ss_win, n, true );
+static void GC_SoundscapeGiveUp( int step )
+{
+	GC_SoundscapeClose();
+	gc_ss_state = -1;
+	Con_Reportf( "Xash3D GameCube: soundscape pack %s FAILED (step %d, refs %d, %u Kb): %d entities, %d rules, %d waves (%d game sounds), %d Hz\n",
+		gc_ss_path, step, gc_ss_n_ref, gc_ss_data_bytes / 1024u,
+		gc_ss_n_ent, gc_ss_n_rule, gc_ss_n_wave, gc_ss_n_named, gc_ss_rate );
+	GC_AramReport( "soundscape" );
+}
+
+/* True once the pack is in ARAM. Each call while it is still copying moves
+ * one slice, then returns so the caller can present another frame. */
+static qboolean GC_SoundscapePump( void )
+{
+	if( gc_ss_state == 1 )
+		return true;
+	if( gc_ss_state < 0 )
+		return false;
+
+	GC_WatchdogMark( "soundscape load" );
+	if( gc_ss_state == 0 )
+	{
+		uint32_t hdr[8], data_ofs = 0, data_bytes = 0;
+		int step = 0;
+
+		gc_ss_state = -1;
+		Q_snprintf( gc_ss_path, sizeof( gc_ss_path ), "media/ss_%s.gcs", clgame.mapname );
+		gc_ss_file = FS_Open( gc_ss_path, "rb", false );
+		if( !gc_ss_file )
+		{
+			Con_Reportf( "Xash3D GameCube: soundscape pack %s absent\n", gc_ss_path );
+			return false;
+		}
+		if( FS_Read( gc_ss_file, hdr, 32 ) == 32 && hdr[0] == 0x47435353u )	/* "GCSS" */
+		{
+			gc_ss_n_ent = (int)( hdr[1] & 0xffffu );
+			gc_ss_n_rule = (int)( hdr[2] >> 16 );
+			gc_ss_n_wave = (int)( hdr[2] & 0xffffu );
+			gc_ss_n_ref = (int)( hdr[3] >> 16 );
+			gc_ss_rate = (int)( hdr[3] & 0xffffu );
+			data_ofs = hdr[4];
+			data_bytes = hdr[5];
+			gc_ss_n_named = Q_min( (int)( hdr[6] >> 16 ), GC_SS_MAX_NAMED );
+			step = 1;
+			if( gc_ss_n_ent <= GC_SS_MAX_ENTS && gc_ss_n_rule <= GC_SS_MAX_RULES
+				&& gc_ss_n_wave <= GC_SS_MAX_WAVES && gc_ss_n_ref <= GC_SS_MAX_REFS
+				&& gc_ss_rate > 0 && !( data_bytes & 31u ) && ( step = 2 )
+				&& FS_Read( gc_ss_file, gc_ss_ents, gc_ss_n_ent * 16 ) == gc_ss_n_ent * 16
+				&& FS_Read( gc_ss_file, gc_ss_rules, gc_ss_n_rule * 24 ) == gc_ss_n_rule * 24
+				&& FS_Read( gc_ss_file, gc_ss_refs, (( gc_ss_n_ref * 2 ) + 31 ) & ~31 ) > 0
+				&& FS_Read( gc_ss_file, gc_ss_waves, gc_ss_n_wave * 12 ) == gc_ss_n_wave * 12 && ( step = 3 )
+				&& ( !gc_ss_n_named || ( FS_Seek( gc_ss_file, (fs_offset_t)((( gc_ss_n_wave * 12 + 31 ) & ~31 ) - gc_ss_n_wave * 12 ), SEEK_CUR ) == 0
+					&& FS_Read( gc_ss_file, gc_ss_named, gc_ss_n_named * 4 ) == gc_ss_n_named * 4 ))
+				&& FS_Seek( gc_ss_file, (fs_offset_t)data_ofs, SEEK_SET ) == 0 && ( step = 4 )
+				&& ( gc_ss_aram = GC_AramReserveTagged( data_bytes + GC_SS_WINDOW, "soundscape" )) != 0 )
+			{
+				gc_ss_data_bytes = data_bytes;
+				gc_ss_copied = 0;
+				gc_ss_slices = 0;
+				gc_ss_copy_t0 = Platform_DoubleTime();
+				gc_ss_state = 2;
 			}
-			if( done >= data_bytes )
-				gc_ss_state = 1;
+		}
+		if( gc_ss_state != 2 )
+		{
+			GC_SoundscapeGiveUp( step );
+			return false;
 		}
 	}
-	FS_Close( f );
-	Con_Reportf( "Xash3D GameCube: soundscape pack %s %s (step %d, refs %d, %u Kb): %d entities, %d rules, %d waves (%d game sounds), %d Hz\n",
-		path, gc_ss_state > 0 ? "ready" : "FAILED", step, gc_ss_n_ref, data_bytes / 1024u,
-		gc_ss_n_ent, gc_ss_n_rule, gc_ss_n_wave, gc_ss_n_named, gc_ss_rate );
-	if( gc_ss_state <= 0 )
-		GC_AramReport( "soundscape" );
-	return gc_ss_state > 0;
+
+	{
+		uint32_t ncopy = 0;
+
+		gc_ss_slices++;
+		while( gc_ss_copied < gc_ss_data_bytes && ncopy < GC_SS_SLICE )
+		{
+			const uint32_t n = Q_min( (uint32_t)GC_SS_WINDOW, gc_ss_data_bytes - gc_ss_copied );
+
+			if( FS_Read( gc_ss_file, gc_ss_win, n ) != (fs_offset_t)n )
+			{
+				GC_SoundscapeGiveUp( 4 );
+				return false;
+			}
+			GC_AramTransfer( gc_ss_aram + gc_ss_copied, gc_ss_win, n, true );
+			gc_ss_copied += n;
+			ncopy += n;
+		}
+		if( gc_ss_copied < gc_ss_data_bytes )
+			return false;
+		GC_SoundscapeClose();
+		gc_ss_state = 1;
+		Con_Reportf( "Xash3D GameCube: soundscape pack %s ready (step 4, refs %d, %u Kb): %d entities, %d rules, %d waves (%d game sounds), %d Hz\n",
+			gc_ss_path, gc_ss_n_ref, gc_ss_data_bytes / 1024u,
+			gc_ss_n_ent, gc_ss_n_rule, gc_ss_n_wave, gc_ss_n_named, gc_ss_rate );
+		Con_Reportf( "Xash3D GameCube: soundscape copy %u Kb in %.0f ms over %d slices\n",
+			gc_ss_data_bytes / 1024u,
+			( Platform_DoubleTime() - gc_ss_copy_t0 ) * 1000.0, gc_ss_slices );
+		return true;
+	}
 }
 
 static float GC_SoundscapeInterval( const gc_ss_rule_t *r )
@@ -206,8 +265,11 @@ qboolean GC_SoundscapeGameSound( const char *sample, const float *org, float vol
 	float dist, dot = 0.0f, l, r;
 	int i, w = -1;
 
-	/* (not before the map's client is up: a load then would name no map) */
-	if( !sample || cls.state != ca_active || !GC_SoundscapeLoad( ))
+	/* (not before the map's client is up: a load then would name no map)
+	 * Still copying: not a miss. The shot can play once the pack is in. */
+	if( gc_ss_state == 2 )
+		return false;
+	if( !sample || cls.state != ca_active || gc_ss_state != 1 )
 	{
 		static int miss;
 		if( miss++ < 3 )
@@ -265,7 +327,7 @@ void GC_SoundscapeMix( int *paint, int count, int gain )
 {
 	int i, n;
 
-	if( gc_ss_state <= 0 )
+	if( gc_ss_state != 1 )
 		return;
 	for( i = 0; i < GC_SS_VOICES; i++ )
 	{
@@ -342,7 +404,7 @@ void GC_CapFacesSoundscapeFrame( void )
 	int i, best = -1;
 	float best_d = 0.0f;
 
-	if( cls.state != ca_active || !GC_SoundscapeLoad( ))
+	if( cls.state != ca_active || !GC_SoundscapePump( ))
 		return;
 	/* The env_soundscape whose radius holds the listener takes over; the
 	 * current one stays until another does. (The retail server also wants a

@@ -19017,6 +19017,22 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 		}
 		if( trace )
 			Con_Reportf( "Xash3D GameCube: newgame frame %d after R_EndFrame\n", frame_trace );
+		{
+			static u64 open_stamp;
+			static int open_logged;
+
+			/* Frame 1 has been presented. Frame 2's present is the next
+			 * picture: the gap is the soundscape slice plus the first
+			 * studio load. */
+			if( trace && frame_trace == 1 )
+				open_stamp = gettime();
+			else if( trace && frame_trace == 2 && open_stamp && !open_logged )
+			{
+				open_logged = 1;
+				Con_Reportf( "Xash3D GameCube: opening gap %u ms (present 1 to present 2)\n",
+					(unsigned)ticks_to_millisecs( diff_ticks( open_stamp, gettime() )));
+			}
+		}
 	}
 	GC_EnsureDrawViewmodelCvar();
 	Cvar_Set( "r_drawviewmodel", old_drawviewmodel );

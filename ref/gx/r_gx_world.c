@@ -10665,7 +10665,8 @@ static int R_GXDrawWorldDLFrame( void )
 	u64 st_t0 = 0, st_t;
 
 	if( st_on < 0 )
-		st_on = gEngfuncs.Sys_CheckParm( "-gcvst" ) ? 1 : 0;
+		st_on = ( gEngfuncs.Sys_CheckParm( "-gcvst" )
+			|| gEngfuncs.Sys_CheckParm( "-gcdumpeye" )) ? 1 : 0;
 	if( st_on )
 	{
 		st_t0 = gettime();
@@ -10784,26 +10785,34 @@ static int R_GXDrawWorldDLFrame( void )
 	R_GXTrace( "frame end" );
 	GX_Flush();
 	ST_MARK( 4 );
-	if( st_on && ++st_n >= 120 )
+	/* n=32 is the opening stretch (the first pictures, hitch included).
+	 * n=120 is a full window; later windows are the shoreline after that. */
+	if( st_on )
+		st_n++;
+	if( st_on && ( st_n == 32 || st_n >= 120 ))
 	{
 		gEngfuncs.Con_Reportf(
-			"Xash3D GameCube: stage ms/frame setup=%.1f worlddl=%.1f props=%.1f water=%.1f flush=%.1f frame=%.1f (%.1f fps)\n",
+			"Xash3D GameCube: stage ms/frame setup=%.1f worlddl=%.1f props=%.1f water=%.1f flush=%.1f frame=%.1f (%.1f fps) n=%d\n",
 			(float)ticks_to_microsecs( st_acc[0] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( st_acc[1] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( st_acc[2] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( st_acc[3] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( st_acc[4] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( st_acc[5] ) / ( 1000.0f * st_n ),
-			st_acc[5] ? 1000000.0f * st_n / (float)ticks_to_microsecs( st_acc[5] ) : 0.0f );
+			st_acc[5] ? 1000000.0f * st_n / (float)ticks_to_microsecs( st_acc[5] ) : 0.0f,
+			st_n );
 		gEngfuncs.Con_Reportf( "Xash3D GameCube: mirror ms/frame world=%.1f props=%.1f done=%.1f characters=%.2f\n",
 			(float)ticks_to_microsecs( gc_mirror_ticks[0] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( gc_mirror_ticks[1] ) / ( 1000.0f * st_n ),
 			(float)ticks_to_microsecs( gc_mirror_ticks[2] ) / ( 1000.0f * st_n ),
 			(float)gc_mirror_ents / (float)st_n );
-		gc_mirror_ents = 0;
-		memset( gc_mirror_ticks, 0, sizeof( gc_mirror_ticks ));
-		memset( st_acc, 0, sizeof( st_acc ));
-		st_n = 0;
+		if( st_n >= 120 )
+		{
+			gc_mirror_ents = 0;
+			memset( gc_mirror_ticks, 0, sizeof( gc_mirror_ticks ));
+			memset( st_acc, 0, sizeof( st_acc ));
+			st_n = 0;
+		}
 	}
 #undef ST_MARK
 	if( !r_gx_first_worlddl_frame_done )
