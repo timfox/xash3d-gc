@@ -2593,6 +2593,9 @@ int main(void)
 		f32 audio_time = intro_audio_time();
 		f32 song = (audio_time >= 0 ? audio_time : (f32)song_vbl / hz) + SONG_ORIGIN;
 		f32 fade;
+#ifdef FREEZE_SONG
+		song = (f32)(FREEZE_SONG);
+#endif
 
 		if (song >= movie_end) {
 			intro_audio_restart();

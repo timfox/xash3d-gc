@@ -23,6 +23,10 @@ CFLAGS	:=	-g -O2 -Wall -Wextra $(MACHDEP) $(INCLUDE)
 ifdef FORCE_PAL
 CFLAGS	+=	-DFORCE_PAL
 endif
+ifdef FREEZE_SONG
+# Test build: hold the picture at one song second (for exact frame comparison with the ATI movie).
+CFLAGS	+=	-DFREEZE_SONG=$(FREEZE_SONG)
+endif
 LDFLAGS	:=	-g $(MACHDEP) -Wl,-Map,$(notdir $@).map
 LIBS	:=	-lasnd -lmad -logc -lm
 LIBDIRS	:=
