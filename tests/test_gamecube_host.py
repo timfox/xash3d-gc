@@ -355,10 +355,12 @@ probe_collect_exit_status "$child"
 			"Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()"), 3)
 
 	def test_gcmap_smoke_panel_presents_on_the_scanout_buffer(self) -> None:
-		"""A lean -gcmap boot paints the map name onto XFB[0] without a heap alloc."""
+		"""A lean -gcmap boot paints the tram, or the map name, onto XFB[0] without a heap alloc."""
 		vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text(encoding="utf-8")
 		fn = vid.split("void GC_RunGcmapSmokeFrames", 1)[1].split("void GC_EnableGxWorldLive", 1)[0]
 		stub = fn.split("#else", 1)[0]
+		self.assertIn("GC_PaintTramFrame", stub)
+		self.assertIn("gcmap tram frame faces=%d drawn=%d", stub)
 		self.assertIn("GC_SampleBufferNonBlack", stub)
 		self.assertIn("GC_BlitSoftwareBufferScaled", stub)
 		self.assertIn("VIDEO_SetNextFramebuffer( xfb[0] )", stub)
@@ -367,6 +369,33 @@ probe_collect_exit_status "$child"
 		self.assertNotIn("Mem_Alloc", stub)
 		self.assertNotIn("calloc", stub)
 		self.assertIn('GC_DrawLoadingStatus( "MAP LOADED", details )', fn)
+		paint = vid.split("Side view of the baked intro car", 1)[1].split("return drawn;\n}", 1)[0]
+		self.assertNotIn("Mem_Alloc", paint)
+		self.assertNotIn("malloc", paint)
+		self.assertIn("GC_FillTri565", paint)
+		self.assertIn("int order[GC_TRAM_MAX_FACES]", paint)
+		finder = vid.split("static model_t *GC_FindIntroTramBrush", 1)[1].split("void GC_CaptureIntroTrainFaces", 1)[0]
+		self.assertIn("GC_SpanIsIntroTram", finder)
+		self.assertIn("wmodel->submodels", finder)
+		self.assertNotIn("Mem_Alloc", finder)
+		span = vid.split("static qboolean GC_SpanIsIntroTram", 1)[1].split("static int gc_tram_submodel", 1)[0]
+		self.assertIn("numfaces < 200", span)
+		self.assertIn("250.0f", span)
+		self.assertIn("340.0f", span)
+		raw = vid.split("void GC_CaptureIntroTrainFromRaw", 1)[1].split("void GC_CaptureIntroTrainFaces", 1)[0]
+		self.assertIn("GC_SpanIsIntroTram", raw)
+		self.assertIn("GC_BakeCapVertsFromModel", raw)
+		self.assertNotIn("Mem_Alloc", raw)
+		self.assertNotIn("malloc", raw)
+		cap_head = vid.split("void GC_CaptureIntroTrainFaces", 1)[1].split("gc_tram_face_count = 0", 1)[0]
+		self.assertIn("!wmodel->surfaces", cap_head)
+		bmodel = (ROOT / "engine/common/mod_bmodel.c").read_text(encoding="utf-8")
+		capture = bmodel.split("GC_CaptureIntroTrainFaces( mod );", 1)[0]
+		self.assertIn('Sys_CheckParm( "-gcmap" )', capture[-400:])
+		self.assertIn('Sys_CheckParm( "-gcnewgame" )', capture[-400:])
+		release = bmodel.split("static void Mod_GCReleaseGcmapPreSurfaceStaging", 1)[1].split("releasing gcmap BSP staging", 1)[0]
+		self.assertIn("GC_CaptureIntroTrainFromRaw( mod,", release)
+		self.assertIn('Sys_CheckParm( "-gcmap" )', release)
 
 	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
 		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""

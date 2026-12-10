@@ -35,6 +35,7 @@ GNU General Public License for more details.
 void GC_CaptureNewGamePVS( void );
 void GC_CaptureNewGamePVSFromModel( model_t *wmodel );
 void GC_CaptureIntroTrainFaces( model_t *wmodel ); /* G277 */
+void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int numfaces );
 qboolean GC_PrefetchCapFacesWhileEdgesLive( model_t *mod );
 void GC_RebakeCapFaceLightmaps( model_t *mod );
 #if XASH_GAMECUBE
@@ -9787,6 +9788,14 @@ static void Mod_GCReleaseGcmapPreSurfaceStaging( model_t *mod, dbspmodel_t *bmod
 		}
 	}
 
+	/* Lean -gcmap skips the live surface table. The face lump is about to be
+	 * dropped with the staging buffer, and the vertex/edge arrays are still
+	 * the ones Mod_LoadVertexes / Mod_LoadEdges just filled. */
+	if( gc_capfaces_lean_surfaces && bmod->surfaces
+		&& bmod->version != QBSP2_VERSION
+		&& Sys_CheckParm( "-gcmap" ))
+		GC_CaptureIntroTrainFromRaw( mod, bmod->surfaces, (int)bmod->numsurfaces );
+
 	/* The faces lump may still live inside the staging buffer being released (dod_flash: 9801 faces,
 	 * clamped slot, so they stay a BSP alias instead of a copy). Clearing the pointer would leave the
 	 * surface load with no faces ("missing BSP faces ... before surface load"), and the tail-copy
@@ -12793,8 +12802,10 @@ static qboolean Mod_LoadBmodelLumps( model_t *mod, byte *mod_base, size_t buffer
 	/* G277: capture after Mod_LoadLighting binds samples to every world and
 	 * embedded-submodel surface, but before the BSP scratch backing is released.
 	 * Capturing earlier permanently selected the tram geometry without real LMs,
-	 * leaving the later one-shot bake at 0/N coverage. */
-	if( isworld && Sys_CheckParm( "-gcnewgame" ))
+	 * leaving the later one-shot bake at 0/N coverage.
+	 * -gcmap (no -gcnewgame) still bakes the car into BSS. Lighting was left
+	 * on the disc, so those faces have no lightmap; the smoke frame draws them. */
+	if( isworld && ( Sys_CheckParm( "-gcnewgame" ) || Sys_CheckParm( "-gcmap" )))
 		GC_CaptureIntroTrainFaces( mod );
 	/* G154: capture FatPVS + faces AFTER lighting so samples bake into Flipper LM.
 	 * Menu New Game (-gcmenuplaystart): do NOT capture here — lean FatPVS can
