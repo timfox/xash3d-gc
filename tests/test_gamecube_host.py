@@ -354,6 +354,20 @@ probe_collect_exit_status "$child"
 		self.assertEqual(load.count(
 			"Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()"), 3)
 
+	def test_gcmap_smoke_panel_presents_on_the_scanout_buffer(self) -> None:
+		"""A lean -gcmap boot paints the map name onto XFB[0] without a heap alloc."""
+		vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text(encoding="utf-8")
+		fn = vid.split("void GC_RunGcmapSmokeFrames", 1)[1].split("void GC_EnableGxWorldLive", 1)[0]
+		stub = fn.split("#else", 1)[0]
+		self.assertIn("GC_SampleBufferNonBlack", stub)
+		self.assertIn("GC_BlitSoftwareBufferScaled", stub)
+		self.assertIn("VIDEO_SetNextFramebuffer( xfb[0] )", stub)
+		self.assertIn("VIDEO_SetBlack( false )", stub)
+		self.assertIn("sampled_nonblack=%u", stub)
+		self.assertNotIn("Mem_Alloc", stub)
+		self.assertNotIn("calloc", stub)
+		self.assertIn('GC_DrawLoadingStatus( "MAP LOADED", details )', fn)
+
 	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
 		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""
 		sys_c = (ROOT / "filesystem/sys.c").read_text(encoding="utf-8")

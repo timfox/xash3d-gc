@@ -12152,10 +12152,72 @@ void GC_DrawLoadingStatus( const char *message, const char *details )
 void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 {
 #ifndef XASH_GAMECUBE_ENABLE_GCMAP_PROBES
-	/* DOL reclaim: -gcmap smoke unused on lean -gcnewgame / Swiss path.
-	 * Rebuild with -DXASH_GAMECUBE_ENABLE_GCMAP_PROBES to restore. */
+#if XASH_GAMECUBE
+	/* The software world probe stays out of this DOL. The scanout buffer is
+	 * already live and still black. Paint the map name onto it and time that
+	 * present. The heap is under a kilobyte, so this uses the static stage. */
+	{
+		const int stage_w = GC_EARLY_XFB_STAGE_W;
+		const int stage_h = GC_EARLY_XFB_STAGE_H;
+		const char *map = ( mapname && mapname[0] ) ? mapname : "READY";
+		char details[64];
+		unsigned short fill;
+		int row, col;
+		int presents;
+		qboolean nonblack = false;
+		double t0, ms;
+
+		if( count < 1 )
+			count = 1;
+		presents = count > 2 ? 2 : count;
+		Q_snprintf( details, sizeof( details ), "GCMAP %s", map );
+		fill = GC_RGB8To565( 12, 28, 36 );
+		for( row = 0; row < stage_h; row++ )
+		{
+			unsigned short *rowdst = gc_early_xfb_stage + ( row * stage_w );
+
+			for( col = 0; col < stage_w; col++ )
+				rowdst[col] = fill;
+		}
+		gc_loading_progress = 1.0f;
+		GC_DrawStatusPanelToBufferEx( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+			"MAP READY", details, true );
+		GC_SampleBufferNonBlack( gc_early_xfb_stage, stage_w, stage_h, stage_w, &nonblack );
+		t0 = Sys_FloatTime();
+		if( nonblack && rmode && xfb[0] && rmode->fbWidth > 0 && rmode->xfbHeight > 0 )
+		{
+			unsigned int *xfb_dst = (unsigned int *)MEM_K1_TO_K0( xfb[0] );
+			int row_pairs = rmode->fbWidth / 2;
+
+			if( row_pairs > 0 )
+			{
+				size_t xfb_size;
+
+				GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+					xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
+				xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
+				DCFlushRange( MEM_K1_TO_K0( xfb[0] ), (u32)xfb_size );
+				VIDEO_SetNextFramebuffer( xfb[0] );
+				VIDEO_SetBlack( false );
+				VIDEO_Flush();
+				while( presents-- > 0 )
+					VIDEO_WaitVSync();
+			}
+			else
+				nonblack = false;
+		}
+		else
+			nonblack = false;
+		ms = ( Sys_FloatTime() - t0 ) * 1000.0;
+		SYS_Report( "Xash3D GameCube: present frame=1 sampled_nonblack=%u frame time=%.2fms\n",
+			nonblack ? 1u : 0u, ms );
+		Con_Reportf( "Xash3D GameCube: gcmap smoke panel map=%s nonblack=%d\n",
+			map, nonblack ? 1 : 0 );
+	}
+#else
 	(void)mapname;
 	(void)count;
+#endif
 #else
 #if XASH_GAMECUBE
 	char details[64];
