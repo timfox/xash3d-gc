@@ -395,6 +395,9 @@ probe_collect_exit_status "$child"
 		self.assertIn("GC_TramPixelStation", sky)
 		self.assertIn("lm_valid", paint)
 		self.assertIn("GC_TramMarkColor", paint)
+		self.assertIn("GC_TRAM_FACE_LMST", paint)
+		self.assertIn("GC_FillTri565Lm", paint)
+		self.assertIn("GC_FillTri565(", paint)
 		self.assertIn("int order[GC_TRAM_MAX_FACES]", paint)
 		finder = vid.split("static model_t *GC_FindIntroTramBrush", 1)[1].split("void GC_CaptureIntroTrainFaces", 1)[0]
 		self.assertIn("GC_SpanIsIntroTram", finder)
@@ -413,7 +416,13 @@ probe_collect_exit_status "$child"
 		self.assertIn("gcmap tram light lit=%d/%d", raw)
 		store = vid.split("static void GC_TramStoreDiscLight", 1)[1].split(
 			"void GC_CaptureIntroTrainFromRaw", 1)[0]
-		self.assertIn("Mod_GCSampleDiscLight", store)
+		self.assertIn("Mod_GCSampleDiscLight( df->lightofs, smax, tmax, rgb, tile )", store)
+		self.assertIn("GC_TramPackLmst", store)
+		pack = vid.split("static qboolean GC_TramPackLmst", 1)[1].split(
+			"static void GC_TramStoreDiscLight", 1)[0]
+		self.assertIn("face->flags |= GC_TRAM_FACE_LMST", pack)
+		self.assertNotIn("malloc", pack)
+		self.assertNotIn("Mem_Alloc", pack)
 		self.assertNotIn("malloc", store)
 		self.assertNotIn("Mem_Alloc", store)
 		self.assertNotIn("Mem_Alloc", raw)
@@ -431,8 +440,18 @@ probe_collect_exit_status "$child"
 			"static void Mod_GCCloseBspReloadFile", 1)[0]
 		self.assertIn("gc_bsp_reload_file", sample)
 		self.assertIn("gc_lm_hydrate_buf", sample)
+		self.assertIn("y * ( tmax - 1 ) / 3", sample)
+		self.assertIn("tile[y * 4 + x]", sample)
 		self.assertNotIn("malloc", sample)
 		self.assertNotIn("Mem_Alloc", sample)
+		texnum = vid.split("int GC_GetTramFaceTexnum", 1)[1].split("int GC_GetTramFaceST", 1)[0]
+		self.assertIn("GC_TRAM_FACE_LMST", texnum)
+		shade = vid.split("Same triangle, four flat pieces.", 1)[1].split(
+			"static int GC_PaintTramFrame", 1)[0]
+		self.assertIn("GC_FillTri565", shade)
+		self.assertIn("GC_TramShadeTexel", shade)
+		self.assertNotIn("malloc", shade)
+		self.assertNotIn("Mem_Alloc", shade)
 
 	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
 		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""

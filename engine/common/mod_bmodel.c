@@ -9388,7 +9388,7 @@ static void Mod_GCSampleDiscLightNote( int kind, int lightofs, int smax, int tma
  * baked, so the smoke frame would otherwise paint a flat wash. Read one
  * face's style-0 samples through the handle opened at world load. No heap.
  */
-qboolean Mod_GCSampleDiscLight( int lightofs, int smax, int tmax, byte rgb[3] )
+qboolean Mod_GCSampleDiscLight( int lightofs, int smax, int tmax, byte rgb[3], unsigned short *tile )
 {
 	dlump_t lighting;
 	fs_offset_t at;
@@ -9472,6 +9472,30 @@ qboolean Mod_GCSampleDiscLight( int lightofs, int smax, int tmax, byte rgb[3] )
 		p = gc_lm_hydrate_buf + skip;
 	}
 	Mod_GCSampleDiscLightNote( 0, lightofs, smax, tmax, lighting.fileofs, lighting.filelen, bytes );
+	/*
+	 * Four by four across the face, same places the atlas bake samples.
+	 * Sixteen entries, matching GC_CAP_LM_DIM. The average below still
+	 * walks every luxel.
+	 */
+	if( tile )
+	{
+		int x, y;
+		const byte *grid = p;
+
+		for( y = 0; y < 4; y++ )
+		{
+			int sy = ( tmax <= 1 ) ? 0 : y * ( tmax - 1 ) / 3;
+
+			for( x = 0; x < 4; x++ )
+			{
+				int sx = ( smax <= 1 ) ? 0 : x * ( smax - 1 ) / 3;
+				const byte *s = grid + ( sy * smax + sx ) * 3;
+
+				tile[y * 4 + x] = (unsigned short)((( s[0] >> 3 ) << 11 )
+					| (( s[1] >> 2 ) << 5 ) | ( s[2] >> 3 ));
+			}
+		}
+	}
 	sr = sg = sb = 0;
 	n = smax * tmax;
 	for( i = 0; i < n; i++ )

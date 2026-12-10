@@ -1336,6 +1336,7 @@ static qboolean gc_menu_fill_bss_active;
 #define GC_TRAM_MAX_VERTS 4 /* quads; decimate n>4 at bake (caps still use 5) */
 #define GC_TRAM_LM_SLOT0 320	/* reserve slots 320..575 in the 128×128 atlas */
 #define GC_TRAM_FACE_EXTERIOR 0x01
+#define GC_TRAM_FACE_LMST 0x02 /* texnum holds per-vertex luxel ST, not a texture */
 #define GC_TRAM_FACE_WORLD 0x04 /* station faces in slots the cabin eye does not draw */
 #define GC_TRAM_WORLD_KEEP 48
 typedef struct
@@ -1352,6 +1353,7 @@ typedef struct
 static gc_tram_face_t gc_tram_faces[GC_TRAM_MAX_FACES];
 static int gc_tram_face_count;
 static int gc_tram_world_drawn;
+static int gc_tram_shade_drawn;
 static int gc_tram_sky_pixels;
 static qboolean gc_tram_lm_ready;
 static int gc_tram_diffuse_texnum;
@@ -1363,6 +1365,10 @@ static vec3_t gc_tram_model_origin; /* *12 submodel origin at bake */
 static unsigned short GC_RGB8To565( int r, int g, int b );
 static void GC_FillTri565( unsigned short *dst, int width, int height, int stride,
 	float x0, float y0, float x1, float y1, float x2, float y2, unsigned short color );
+static void GC_FillTri565Lm( unsigned short *dst, int width, int height, int stride,
+	float x0, float y0, float x1, float y1, float x2, float y2,
+	int s0, int t0, int s1, int t1, int s2, int t2,
+	const unsigned short *tile, qboolean world );
 
 /*
  * Standing eye inside the baked intro car, looking down the long axis at
@@ -1564,6 +1570,7 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 	int depth_i[GC_TRAM_MAX_FACES];
 
 	gc_tram_world_drawn = 0;
+	gc_tram_shade_drawn = 0;
 	gc_tram_sky_pixels = 0;
 	if( out_eye )
 		VectorClear( out_eye );
@@ -1683,9 +1690,11 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		vec3_t p0, e1, e2, fn, to_light;
 		float nd;
 		int shade, r, g, b;
+		int lm_s[4], lm_t[4];
 		unsigned short color;
 		qboolean behind = false;
 		qboolean world_face;
+		qboolean shaded;
 
 		if( depth_i[f] < 0 )
 			continue;
@@ -1709,7 +1718,20 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 			continue;
 		VectorNormalizeFast( fn );
 		world_face = ( face->flags & GC_TRAM_FACE_WORLD ) ? true : false;
-		if( face->lm_valid )
+		shaded = ( face->lm_valid && ( face->flags & GC_TRAM_FACE_LMST )) ? true : false;
+		color = 0;
+		if( shaded )
+		{
+			unsigned packed = (unsigned)face->texnum;
+			int k;
+
+			for( k = 0; k < 4; k++ )
+			{
+				lm_s[k] = (int)(( packed >> ( k * 8 ) ) & 15u );
+				lm_t[k] = (int)(( packed >> ( k * 8 + 4 ) ) & 15u );
+			}
+		}
+		else if( face->lm_valid )
 		{
 			/* Map light, lifted so the dim metal still reads on the stage. */
 			unsigned short lm = face->lm_tile[0];
@@ -1720,6 +1742,7 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 			r = 28 + ( lr * 200 ) / 255;
 			g = 28 + ( lg * 200 ) / 255;
 			b = 28 + ( lb * 200 ) / 255;
+			color = GC_TramMarkColor( r, g, b, world_face );
 		}
 		else
 		{
@@ -1747,8 +1770,8 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 			if( r > 255 ) r = 255;
 			if( g > 255 ) g = 255;
 			if( b > 255 ) b = 255;
+			color = GC_TramMarkColor( r, g, b, world_face );
 		}
-		color = GC_TramMarkColor( r, g, b, world_face );
 		for( v = 0; v < vn; v++ )
 		{
 			vec3_t d, p;
@@ -1771,13 +1794,34 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		}
 		if( behind )
 			continue;
-		GC_FillTri565( dst, width, height, stride,
-			psx[0], psy[0], psx[1], psy[1], psx[2], psy[2], color );
-		if( vn >= 4 )
+		if( shaded )
+		{
+			/* Four flat pieces of the same triangle. The outer edge is
+			 * unchanged, so the opening and the sky stay put. */
+			GC_FillTri565Lm( dst, width, height, stride,
+				psx[0], psy[0], psx[1], psy[1], psx[2], psy[2],
+				lm_s[0], lm_t[0], lm_s[1], lm_t[1], lm_s[2], lm_t[2],
+				face->lm_tile, world_face );
+			if( vn >= 4 )
+			{
+				GC_FillTri565Lm( dst, width, height, stride,
+					psx[0], psy[0], psx[2], psy[2], psx[3], psy[3],
+					lm_s[0], lm_t[0], lm_s[2], lm_t[2], lm_s[3], lm_t[3],
+					face->lm_tile, world_face );
+			}
+		}
+		else
 		{
 			GC_FillTri565( dst, width, height, stride,
-				psx[0], psy[0], psx[2], psy[2], psx[3], psy[3], color );
+				psx[0], psy[0], psx[1], psy[1], psx[2], psy[2], color );
+			if( vn >= 4 )
+			{
+				GC_FillTri565( dst, width, height, stride,
+					psx[0], psy[0], psx[2], psy[2], psx[3], psy[3], color );
+			}
 		}
+		if( shaded )
+			gc_tram_shade_drawn++;
 		if( face->flags & GC_TRAM_FACE_WORLD )
 			world_drawn++;
 		drawn++;
@@ -2695,12 +2739,15 @@ static int GC_LightCeilDiv( float v, int sample )
 	return i;
 }
 
-/* Luxel grid of one raw face. Sample size 16 on a stock Half-Life texinfo. */
-static qboolean GC_TramFaceLuxelCounts( model_t *wmodel, const dface_t *df, int *smax, int *tmax )
+/* Luxel grid of one raw face. Sample size 16 on a stock Half-Life texinfo.
+ * out_sample and out_bmin may be NULL. out_bmin is the lightmap origin. */
+static qboolean GC_TramFaceLuxelCounts( model_t *wmodel, const dface_t *df, int *smax, int *tmax,
+	int *out_sample, int out_bmin[2] )
 {
 	const mtexinfo_t *tx;
 	float mins[2], maxs[2];
 	int i, sample;
+	int bmin_s = 0, bmin_t = 0;
 
 	if( !wmodel || !df || !smax || !tmax || !wmodel->texinfo || !wmodel->vertexes
 		|| !wmodel->surfedges || ( !wmodel->edges16 && !wmodel->edges32 ))
@@ -2753,10 +2800,78 @@ static qboolean GC_TramFaceLuxelCounts( model_t *wmodel, const dface_t *df, int 
 		if( n < 1 || n > 64 )
 			return false;
 		if( i == 0 )
+		{
 			*smax = n;
+			bmin_s = bmin;
+		}
 		else
+		{
 			*tmax = n;
+			bmin_t = bmin;
+		}
 	}
+	if( out_sample )
+		*out_sample = sample;
+	if( out_bmin )
+	{
+		out_bmin[0] = bmin_s;
+		out_bmin[1] = bmin_t;
+	}
+	return true;
+}
+
+/* Per-vertex luxel position, 0..15 across the face, packed into texnum. */
+static qboolean GC_TramPackLmst( model_t *wmodel, const dface_t *df, gc_tram_face_t *face,
+	int smax, int tmax, int sample, const int bmin[2] )
+{
+	const mtexinfo_t *tx;
+	unsigned packed;
+	int v, n;
+
+	if( !wmodel || !df || !face || !bmin || sample < 1 )
+		return false;
+	if( !wmodel->texinfo || df->texinfo < 0 || df->texinfo >= wmodel->numtexinfo )
+		return false;
+	tx = &wmodel->texinfo[df->texinfo];
+	n = (int)face->nverts;
+	if( n > GC_TRAM_MAX_VERTS )
+		n = GC_TRAM_MAX_VERTS;
+	if( n < 1 )
+		return false;
+	packed = 0;
+	for( v = 0; v < GC_TRAM_MAX_VERTS; v++ )
+	{
+		int src = ( v < n ) ? v : 0;
+		float pos[3];
+		unsigned st_bits = 0;
+		int axis;
+
+		pos[0] = (float)face->pts_s16[src][0];
+		pos[1] = (float)face->pts_s16[src][1];
+		pos[2] = (float)face->pts_s16[src][2];
+		for( axis = 0; axis < 2; axis++ )
+		{
+			int naxis = ( axis == 0 ) ? smax : tmax;
+			float val = DotProduct( pos, tx->vecs[axis] ) + tx->vecs[axis][3];
+			float lux = val / (float)sample - (float)bmin[axis];
+			int q;
+
+			if( naxis <= 1 )
+				q = 0;
+			else
+			{
+				q = (int)( lux * 15.0f / (float)( naxis - 1 ) + 0.5f );
+				if( q < 0 )
+					q = 0;
+				if( q > 15 )
+					q = 15;
+			}
+			st_bits |= (unsigned)q << ( axis * 4 );
+		}
+		packed |= st_bits << ( v * 8 );
+	}
+	face->texnum = (int)packed;
+	face->flags |= GC_TRAM_FACE_LMST;
 	return true;
 }
 
@@ -2765,11 +2880,16 @@ static int gc_tram_light_style;
 static int gc_tram_light_lux;
 static int gc_tram_light_io;
 
-/* One style-0 average, stored in the face. Misses keep the flat wash. */
+/* Style-0 samples for one kept face. A flat face stores the average.
+ * A face that changes across its grid stores the 4x4 and a luxel ST
+ * at each vertex. Misses keep the flat wash. */
 static void GC_TramStoreDiscLight( model_t *wmodel, const dface_t *df, gc_tram_face_t *face )
 {
 	byte rgb[3];
-	int smax, tmax;
+	unsigned short tile[GC_CAP_LM_DIM * GC_CAP_LM_DIM];
+	int smax, tmax, sample, bmin[2];
+	int i;
+	qboolean grid;
 
 	if( !face || !df )
 		return;
@@ -2779,20 +2899,39 @@ static void GC_TramStoreDiscLight( model_t *wmodel, const dface_t *df, gc_tram_f
 		gc_tram_light_style++;
 		return;
 	}
-	if( !GC_TramFaceLuxelCounts( wmodel, df, &smax, &tmax ) )
+	sample = 16;
+	bmin[0] = bmin[1] = 0;
+	grid = GC_TramFaceLuxelCounts( wmodel, df, &smax, &tmax, &sample, bmin );
+	if( !grid )
 	{
 		/* Grid would not fit the hydrate buffer. One luxel is still map light. */
 		gc_tram_light_lux++;
 		smax = 1;
 		tmax = 1;
 	}
-	if( !Mod_GCSampleDiscLight( df->lightofs, smax, tmax, rgb ) )
+	if( !Mod_GCSampleDiscLight( df->lightofs, smax, tmax, rgb, tile ) )
 	{
 		gc_tram_light_io++;
 		return;
 	}
 	face->lm_valid = 1;
-	face->lm_tile[0] = GC_RGB8To565( rgb[0], rgb[1], rgb[2] );
+	for( i = 1; i < GC_CAP_LM_DIM * GC_CAP_LM_DIM; i++ )
+	{
+		if( tile[i] != tile[0] )
+			break;
+	}
+	if( i == GC_CAP_LM_DIM * GC_CAP_LM_DIM || !grid )
+	{
+		face->lm_tile[0] = GC_RGB8To565( rgb[0], rgb[1], rgb[2] );
+		return;
+	}
+	for( i = 0; i < GC_CAP_LM_DIM * GC_CAP_LM_DIM; i++ )
+		face->lm_tile[i] = tile[i];
+	if( !GC_TramPackLmst( wmodel, df, face, smax, tmax, sample, bmin ) )
+	{
+		face->lm_tile[0] = GC_RGB8To565( rgb[0], rgb[1], rgb[2] );
+		return;
+	}
 }
 
 /*
@@ -2977,16 +3116,18 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 		gc_tram_submodel );
 	GC_BakeWorldAheadOfCabin( wmodel, faces, numfaces );
 	{
-		int lit = 0, f;
+		int lit = 0, vary = 0, f;
 
 		for( f = 0; f < gc_tram_face_count && f < GC_TRAM_MAX_FACES; f++ )
 		{
 			if( gc_tram_faces[f].lm_valid )
 				lit++;
+			if( gc_tram_faces[f].flags & GC_TRAM_FACE_LMST )
+				vary++;
 		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram light lit=%d/%d style=%d lux=%d io=%d\n",
+		Con_Reportf( "Xash3D GameCube: gcmap tram light lit=%d/%d style=%d lux=%d io=%d vary=%d\n",
 			lit, gc_tram_face_count,
-			gc_tram_light_style, gc_tram_light_lux, gc_tram_light_io );
+			gc_tram_light_style, gc_tram_light_lux, gc_tram_light_io, vary );
 	}
 }
 
@@ -3729,6 +3870,9 @@ int GC_GetTramFaceTexnum( int index )
 {
 	if( index < 0 || index >= gc_tram_face_count )
 		return 0;
+	/* Luxel ST packed for the smoke paint is not a GL texture. */
+	if( gc_tram_faces[index].flags & GC_TRAM_FACE_LMST )
+		return gc_tram_diffuse_texnum;
 	if( gc_tram_faces[index].texnum > 0 )
 		return gc_tram_faces[index].texnum;
 	return gc_tram_diffuse_texnum;
@@ -13307,6 +13451,78 @@ static void GC_FillTri565( unsigned short *dst, int width, int height, int strid
 	}
 }
 
+/* One texel of the 4x4, lifted the same way as a flat face. */
+static unsigned short GC_TramShadeTexel( const unsigned short *tile, int s, int t, qboolean world )
+{
+	unsigned short lm;
+	int u, v, r, g, b;
+
+	if( !tile )
+		return GC_TramMarkColor( 28, 28, 28, world );
+	if( s < 0 )
+		s = 0;
+	if( t < 0 )
+		t = 0;
+	if( s > 15 )
+		s = 15;
+	if( t > 15 )
+		t = 15;
+	u = ( s * 3 + 7 ) / 15;
+	v = ( t * 3 + 7 ) / 15;
+	if( u > 3 )
+		u = 3;
+	if( v > 3 )
+		v = 3;
+	lm = tile[v * GC_CAP_LM_DIM + u];
+	r = (int)(( lm >> 11 ) & 31 ) << 3;
+	g = (int)(( lm >> 5 ) & 63 ) << 2;
+	b = (int)( lm & 31 ) << 3;
+	r = 28 + ( r * 200 ) / 255;
+	g = 28 + ( g * 200 ) / 255;
+	b = 28 + ( b * 200 ) / 255;
+	return GC_TramMarkColor( r, g, b, world );
+}
+
+/*
+ * Same triangle, four flat pieces. Midpoints sit on the edges, so the
+ * covered pixels stay the pixels of the one triangle.
+ */
+static void GC_FillTri565Lm( unsigned short *dst, int width, int height, int stride,
+	float x0, float y0, float x1, float y1, float x2, float y2,
+	int s0, int t0, int s1, int t1, int s2, int t2,
+	const unsigned short *tile, qboolean world )
+{
+	float mx01, my01, mx12, my12, mx20, my20;
+	int sm01, tm01, sm12, tm12, sm20, tm20;
+
+	if( s0 == s1 && s0 == s2 && t0 == t1 && t0 == t2 )
+	{
+		GC_FillTri565( dst, width, height, stride, x0, y0, x1, y1, x2, y2,
+			GC_TramShadeTexel( tile, s0, t0, world ));
+		return;
+	}
+	mx01 = 0.5f * ( x0 + x1 );
+	my01 = 0.5f * ( y0 + y1 );
+	mx12 = 0.5f * ( x1 + x2 );
+	my12 = 0.5f * ( y1 + y2 );
+	mx20 = 0.5f * ( x2 + x0 );
+	my20 = 0.5f * ( y2 + y0 );
+	sm01 = ( s0 + s1 ) / 2;
+	tm01 = ( t0 + t1 ) / 2;
+	sm12 = ( s1 + s2 ) / 2;
+	tm12 = ( t1 + t2 ) / 2;
+	sm20 = ( s2 + s0 ) / 2;
+	tm20 = ( t2 + t0 ) / 2;
+	GC_FillTri565( dst, width, height, stride, x0, y0, mx01, my01, mx20, my20,
+		GC_TramShadeTexel( tile, ( s0 + sm01 + sm20 ) / 3, ( t0 + tm01 + tm20 ) / 3, world ));
+	GC_FillTri565( dst, width, height, stride, mx01, my01, x1, y1, mx12, my12,
+		GC_TramShadeTexel( tile, ( sm01 + s1 + sm12 ) / 3, ( tm01 + t1 + tm12 ) / 3, world ));
+	GC_FillTri565( dst, width, height, stride, mx20, my20, mx12, my12, x2, y2,
+		GC_TramShadeTexel( tile, ( sm20 + sm12 + s2 ) / 3, ( tm20 + tm12 + t2 ) / 3, world ));
+	GC_FillTri565( dst, width, height, stride, mx01, my01, mx12, my12, mx20, my20,
+		GC_TramShadeTexel( tile, ( sm01 + sm12 + sm20 ) / 3, ( tm01 + tm12 + tm20 ) / 3, world ));
+}
+
 static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int stride,
 	vec3_t out_eye, vec3_t out_aim );
 
@@ -13395,10 +13611,10 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			SYS_Report( "Xash3D GameCube: present frame=%u sampled_nonblack=%u frame time=%.2fms\n",
 				(unsigned int)( sample + 1 ), nonblack ? 1u : 0u, ms );
 		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d sky=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)\n",
+		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d sky=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f) shade=%d\n",
 			gc_tram_face_count, drawn, gc_tram_world_drawn, gc_tram_sky_pixels, paint_ms,
 			tram_eye[0], tram_eye[1], tram_eye[2],
-			tram_aim[0], tram_aim[1], tram_aim[2] );
+			tram_aim[0], tram_aim[1], tram_aim[2], gc_tram_shade_drawn );
 		if( nonblack && rmode && xfb[0] )
 		{
 			VIDEO_SetNextFramebuffer( xfb[0] );

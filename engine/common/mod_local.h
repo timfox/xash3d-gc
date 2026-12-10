@@ -208,8 +208,9 @@ void Mod_GCClearRetainedBspScratch( void );
  * hydrate one face's samples into a static MEM1 window via gc_surf_lightofs[]. */
 color24 *Mod_GCHydrateSurfaceLightmap( const msurface_t *surf );
 qboolean Mod_GCAramLightmapActive( void );
-/* Style-0 average of one face from the BSP reload handle. No heap. */
-qboolean Mod_GCSampleDiscLight( int lightofs, int smax, int tmax, byte rgb[3] );
+/* Style-0 average of one face from the BSP reload handle. No heap.
+ * tile, when set, receives 16 RGB565 samples, four across and four down. */
+qboolean Mod_GCSampleDiscLight( int lightofs, int smax, int tmax, byte rgb[3], unsigned short *tile );
 byte *Mod_GCWorldArraySpillBorrow( size_t bytes, const char *what );
 void *Mod_GCWorldArraySpillTryAlloc( size_t bytes, const char *what );
 size_t Mod_GCWorldArraySpillFreeLasting( void );
