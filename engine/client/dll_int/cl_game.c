@@ -2366,6 +2366,26 @@ qboolean CL_GCEnsureHudVidInit( const char *why )
 		return true;
 	if( !clgame.hInstance || !clgame.dllFuncs.pfnVidInit )
 		return false;
+	/* The 640 sheets are about 450 KB. Reading them between the loading
+	 * plaque and the shoreline was the opening gap. The smoke boot waits
+	 * until the second picture is up; other boots still init here. */
+	{
+		extern int GC_SecondPicturePresented( void );
+
+		if( !GC_SecondPicturePresented()
+			&& ( Sys_CheckParm( "-gccapfacessmoke" ) || Sys_CheckParm( "-gcdumpeye" ))
+			&& FS_FileExists( "sprites/hud.txt", false ))
+		{
+			static qboolean waited;
+
+			if( !waited )
+			{
+				waited = true;
+				Con_Reportf( "Xash3D GameCube: HUD sheets wait for the shoreline\n" );
+			}
+			return false;
+		}
+	}
 	gc_hud_vidinit_done = true;
 	gc_hud_fullupdate_pending = true;
 	gc_hud_fullupdate_frames = 0;

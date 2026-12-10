@@ -868,6 +868,10 @@ static void SV_WriteClientdataToMessage( sv_client_t *cl, sizebuf_t *msg )
 	memset( &frame->clientdata, 0, sizeof( frame->clientdata ));
 
 #if XASH_GAMECUBE
+	/* Lost Coast's player wears the suit. The map has no item_suit, so
+	 * the health numbers stayed off. */
+	if( sv.name[0] && !Q_stricmp( sv.name, "d2_lostcoast" ))
+		SetBits( clent->v.weapons, (int)( 1u << 31 ));
 	gc_native_callbacks = ( Sys_CheckParm( "-gcnewgame" )
 			|| Sys_CheckParm( "-gcmenuplaystart" ))
 		&& Sys_CheckParm( "-gcfullphysics" ) && GC_IsNewGameG36Done()
