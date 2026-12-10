@@ -393,6 +393,12 @@ probe_collect_exit_status "$child"
 		self.assertIn("GC_RGB8To565( 96, 148, 188 )", sky)
 		self.assertIn("GC_RGB8To565( 10, 14, 18 )", sky)
 		self.assertIn("GC_TramPixelStation", sky)
+		self.assertIn("48, 96, 160", sky)
+		self.assertIn("span <= 0 || dy >= span", sky)
+		self.assertLess(sky.find("GC_TramPixelStation"), sky.find("48, 96, 160"))
+		self.assertLess(sky.find("= mark"), sky.find("48, 96, 160"))
+		self.assertLess(sky.find("48, 96, 160"), sky.find("span <= 0 || dy >= span"))
+		self.assertIn("gcmap tram sky grade=%d", stub)
 		self.assertIn("lm_valid", paint)
 		self.assertIn("GC_TramMarkColor", paint)
 		self.assertIn("GC_TRAM_FACE_LMST", paint)
@@ -450,6 +456,7 @@ probe_collect_exit_status "$child"
 			"static int GC_PaintTramFrame", 1)[0]
 		self.assertIn("GC_FillTri565", shade)
 		self.assertIn("GC_TramShadeTexel", shade)
+		self.assertIn("0.5f * ( x0 + x1 )", shade)
 		self.assertNotIn("malloc", shade)
 		self.assertNotIn("Mem_Alloc", shade)
 

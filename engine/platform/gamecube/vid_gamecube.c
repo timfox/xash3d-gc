@@ -1355,6 +1355,7 @@ static int gc_tram_face_count;
 static int gc_tram_world_drawn;
 static int gc_tram_shade_drawn;
 static int gc_tram_sky_pixels;
+static int gc_tram_sky_grade;
 static qboolean gc_tram_lm_ready;
 static int gc_tram_diffuse_texnum;
 static int gc_recorded_world_texnum;
@@ -1494,11 +1495,22 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	unsigned short sky = GC_RGB8To565( 96, 148, 188 );
 	unsigned short clear = GC_RGB8To565( 10, 14, 18 );
 	unsigned short mark = GC_RGB8To565( 0, 0, 255 );
-	int x, y, n;
+	/* One run per column, recorded while the sentinel is painted.
+	 * 320 is the smoke stage width (GC_EARLY_XFB_STAGE_W). */
+	short sky_y0[320];
+	short sky_y1[320];
+	int x, y, n, graded;
 
+	gc_tram_sky_grade = 0;
 	if( !dst || width < 16 || height < 16 || stride < width )
 		return 0;
 	n = 0;
+	graded = 0;
+	for( x = 0; x < 320; x++ )
+	{
+		sky_y0[x] = -1;
+		sky_y1[x] = -1;
+	}
 	for( x = 0; x < width; x++ )
 	{
 		y = 0;
@@ -1523,6 +1535,12 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 					dst[yy * stride + x] = sky;
 					n++;
 				}
+				if( x < 320 )
+				{
+					if( sky_y0[x] < 0 )
+						sky_y0[x] = (short)y0;
+					sky_y1[x] = (short)( y - 1 );
+				}
 			}
 		}
 	}
@@ -1541,16 +1559,65 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 				dst[y * stride + x] = mark;
 		}
 	}
-	for( y = 0; y < height; y++ )
+	/* The sentinel stayed one color through the station and fringe tests.
+	 * Each recorded run is graded only now, in row order, so the sky
+	 * count does not move. The top of the run is RGB(48, 96, 160). The
+	 * pixel on the station stays the sentinel. */
 	{
-		for( x = 0; x < width; x++ )
+		unsigned short ramp[257];
+		unsigned int inv[320];
+		int ti;
+
+		for( ti = 0; ti <= 256; ti++ )
 		{
-			if( dst[y * stride + x] != mark )
-				continue;
-			dst[y * stride + x] = sky;
-			n++;
+			int r = 48 + (( 96 - 48 ) * ti ) / 256;
+			int g = 96 + (( 148 - 96 ) * ti ) / 256;
+			int b = 160 + (( 188 - 160 ) * ti ) / 256;
+
+			ramp[ti] = GC_RGB8To565( r, g, b );
+		}
+		for( x = 0; x < 320; x++ )
+		{
+			int span = ( sky_y0[x] >= 0 ) ? (int)sky_y1[x] - (int)sky_y0[x] : 0;
+
+			inv[x] = ( span > 0 ) ? ( 256u << 16 ) / (unsigned)span : 0u;
+		}
+		for( y = 0; y < height; y++ )
+		{
+			unsigned short *row = dst + y * stride;
+
+			for( x = 0; x < width; x++ )
+			{
+				int t = 256;
+				int span, dy;
+
+				if( row[x] != mark && row[x] != sky )
+					continue;
+				if( x < 320 && sky_y0[x] >= 0 )
+				{
+					span = (int)sky_y1[x] - (int)sky_y0[x];
+					dy = y - (int)sky_y0[x];
+					/* A one-pixel run is the pixel on the station. */
+					if( span <= 0 || dy >= span )
+						t = 256;
+					else if( dy <= 0 )
+						t = 0;
+					else
+						t = (int)(( (unsigned)dy * inv[x] ) >> 16 );
+				}
+				if( t < 0 )
+					t = 0;
+				if( t > 256 )
+					t = 256;
+				if( row[x] == mark )
+					n++;
+				if( t < 256 )
+					graded++;
+				row[x] = ramp[t];
+			}
 		}
 	}
+	gc_tram_sky_grade = graded;
 	return n;
 }
 
@@ -13615,6 +13682,7 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			gc_tram_face_count, drawn, gc_tram_world_drawn, gc_tram_sky_pixels, paint_ms,
 			tram_eye[0], tram_eye[1], tram_eye[2],
 			tram_aim[0], tram_aim[1], tram_aim[2], gc_tram_shade_drawn );
+		Con_Reportf( "Xash3D GameCube: gcmap tram sky grade=%d\n", gc_tram_sky_grade );
 		if( nonblack && rmode && xfb[0] )
 		{
 			VIDEO_SetNextFramebuffer( xfb[0] );
