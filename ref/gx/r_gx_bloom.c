@@ -181,6 +181,10 @@ static qboolean R_GXExposureSegBox( const float *a, const float *b, const gc_exp
  * soft Z buffer the luma copy borrows): 0xff there for the far plane, any
  * value for geometry. */
 static const u8 *gc_expo_zbuf;
+/* Set once a luma copy actually moves the scale. Until then the scale is
+ * still the world's bake, and the sky lift below would double the cube. */
+static int gc_expo_have_sample;
+static float R_GXExposureSkyGain( void );
 /* The copied region in half-res texels: origin and size (8 x 4 tiles). */
 #define GC_EXPO_ZX 16
 #define GC_EXPO_ZY 18
@@ -288,6 +292,7 @@ static float R_GXExposureUpdate( const u8 *buf, int bw, int bh )
 		/* Bin centres back to linear light, as shares of white. */
 		if( hi >= 0 )
 		{
+			gc_expo_have_sample = 1;
 			lum_hi = powf(( (float)hi + 0.5f ) * ( 1.0f / 32.0f ), 2.2f );
 			lum_med = powf(( (float)med + 0.5f ) * ( 1.0f / 32.0f ), 2.2f );
 			t1 = 0.60f / ( lum_hi > 0.0001f ? lum_hi : 0.0001f );
@@ -307,8 +312,9 @@ static float R_GXExposureUpdate( const u8 *buf, int bw, int bh )
 	}
 	gc_expo.frames++;
 	if(( gc_expo.frames & 255 ) == 1 )
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: exposure scale=%.2f goal=%.2f limits %.2f..%.2f counted=%d sky=%d hi=%d med=%d\n",
-			gc_expo.scale, goal, gc_expo.lim_min, gc_expo.lim_max, gc_expo_dbg[0], gc_expo_dbg[3], gc_expo_dbg[1], gc_expo_dbg[2] );
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: exposure scale=%.2f goal=%.2f limits %.2f..%.2f counted=%d sky=%d hi=%d med=%d skygain=%.2f\n",
+			gc_expo.scale, goal, gc_expo.lim_min, gc_expo.lim_max, gc_expo_dbg[0], gc_expo_dbg[3], gc_expo_dbg[1], gc_expo_dbg[2],
+			R_GXExposureSkyGain());
 	return powf( gc_expo.scale / gc_expo.baked, 1.0f / 2.2f );
 }
 
@@ -320,6 +326,17 @@ float R_GXExposureMirrorSkyGain( void )
 	if( gc_expo.state <= 0 || gc_expo.sky_baked <= 0.0f || gc_expo.baked <= 0.0f )
 		return 0.0f;
 	return powf( gc_expo.baked / gc_expo.sky_baked, 1.0f / 2.2f );
+}
+
+/* Sky multiply for this frame. With no sample yet (Null, and the first
+ * presents DumpFrames keeps) the scale is the world's bake: lifting the sky
+ * by that turns the cube and the skyline white. Leave the baked sky until a
+ * real sample moves the scale. */
+static float R_GXExposureSkyGain( void )
+{
+	if( gc_expo.state <= 0 || gc_expo.sky_baked <= 0.0f || !gc_expo_have_sample )
+		return 1.0f;
+	return powf( gc_expo.scale / gc_expo.sky_baked, 1.0f / 2.2f );
 }
 
 /* One fullscreen multiply by the gain: over everything nearer than the far
@@ -599,8 +616,7 @@ qboolean R_GXBloomApply( void *rmode_ptr )
 	/* Exposure first: measured on last frame's copy still in the buffer,
 	 * applied before this frame's copy so the bloom sees the result. */
 	R_GXExposureApply( rmode, R_GXExposureUpdate( gc_bloom_buf, bw, bh ), false );
-	if( gc_expo.state > 0 && gc_expo.sky_baked > 0.0f )
-		R_GXExposureApply( rmode, powf( gc_expo.scale / gc_expo.sky_baked, 1.0f / 2.2f ), true );
+	R_GXExposureApply( rmode, R_GXExposureSkyGain(), true );
 
 	/* 1) EFB -> half-res luma through the copy box filter. */
 	GX_SetTexCopySrc( 0, 0, efb_w, efb_h );
