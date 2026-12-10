@@ -2579,6 +2579,7 @@ int main(void)
 		const int pal = VIDEO_GetCurrentTvMode() == VI_PAL;
 		const f32 hz = pal ? 50.0f : 60000.0f / 1001.0f;
 		const f32 cut_lead = pal ? .03f : .05005f;
+		SYS_Report("mesh-frame: video mode %s\n", pal ? "PAL 50 Hz" : "NTSC 60 Hz");
 
 	while (1) {
 #ifndef SONG_ORIGIN
