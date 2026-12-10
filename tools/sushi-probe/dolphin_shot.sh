@@ -8,10 +8,10 @@ set -e
 OUT=$1; shift
 DIR=$(cd "$(dirname "$0")/../../demos/mesh-frame" && pwd)
 mkdir -p "$OUT"
-export OUT DIR
+export OUT DIR DOL
 export SHOTS="$*"
 exec xvfb-run -a -s "-screen 0 800x600x24" sh -c '
-flatpak run --filesystem="$DIR:ro" org.DolphinEmu.dolphin-emu -b -v OGL -C Core.Core.DSPHLE=True -e "$DIR/mesh-frame.dol" >"$OUT/dolphin.log" 2>&1 &
+flatpak run --filesystem="$DIR:ro" org.DolphinEmu.dolphin-emu -b -v OGL -C Core.Core.DSPHLE=True -e "$DIR/${DOL:-mesh-frame.dol}" >"$OUT/dolphin.log" 2>&1 &
 FPID=$!
 t0=$(date +%s)
 for s in $SHOTS; do

@@ -20,6 +20,9 @@ SUSHI_DEP	:=	$(subst $(space),\ ,$(SUSHI))
 MP3_DEP		:=	$(subst $(space),\ ,$(MP3))
 
 CFLAGS	:=	-g -O2 -Wall -Wextra $(MACHDEP) $(INCLUDE)
+ifdef FORCE_PAL
+CFLAGS	+=	-DFORCE_PAL
+endif
 LDFLAGS	:=	-g $(MACHDEP) -Wl,-Map,$(notdir $@).map
 LIBS	:=	-lasnd -lmad -logc -lm
 LIBDIRS	:=

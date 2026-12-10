@@ -93,6 +93,10 @@ static void init_video(void)
 
 	VIDEO_Init();
 	rmode = VIDEO_GetPreferredMode(NULL);
+#ifdef FORCE_PAL
+	/* Test build: 50 Hz PAL output even where the console or emulator reports NTSC. */
+	rmode = &TVPal528IntDf;
+#endif
 	fb = SYS_AllocateFramebuffer(rmode);
 	xfbs[0] = MEM_K0_TO_K1(fb);
 	fb = SYS_AllocateFramebuffer(rmode);
