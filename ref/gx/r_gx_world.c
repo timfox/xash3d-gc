@@ -2176,7 +2176,11 @@ static gc_gx_tex_t *R_GXNativeTexture( image_t *img, unsigned texnum )
 
 				for( i = 0; i < w * h; i++ )
 				{
-					const pixel_t soft = img->pixels[0][i];
+					/* w is cropped to a multiple of 4; the decoded row is
+					 * img->width wide. Reading packed w-wide shears a sleeve. */
+					const int py = i / w;
+					const int px = i % w;
+					const pixel_t soft = img->pixels[0][py * img->width + px];
 					unsigned c, r, g, b;
 
 					c = (u16)soft;
@@ -2208,7 +2212,11 @@ static gc_gx_tex_t *R_GXNativeTexture( image_t *img, unsigned texnum )
 
 				for( i = 0; i < w * h; i++ )
 				{
-					const pixel_t soft = img->pixels[0][i];
+					/* w is cropped to a multiple of 4; the decoded row is
+					 * img->width wide. Reading packed w-wide shears a sleeve. */
+					const int py = i / w;
+					const int px = i % w;
+					const pixel_t soft = img->pixels[0][py * img->width + px];
 					unsigned c, r, g, b;
 
 					if( soft == TRANSPARENT_COLOR )

@@ -2975,8 +2975,11 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 					mod->name, phdr->numtextures, Q_memprint( mesh ));
 			else if( src->numtextures > 0 )
 			{
-				/* Clear file-offset indices so deferred upload does not treat
-				 * unloaded embedded skins as already GX-bound. */
+				/* A live GX texnum fits in 1..4095. An embedded file offset
+				 * above that is the pixel plane (the .357 sleeve sits at
+				 * 115604). Zeroing those made the deferred upload sample the
+				 * model header, so the glove drew as static. Offsets that
+				 * could be mistaken for texnums are still cleared. */
 				if( phdr->textureindex > 0
 					&& (size_t)phdr->textureindex
 						+ (size_t)phdr->numtextures * sizeof( mstudiotexture_t )
@@ -2987,7 +2990,10 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 					int ti;
 
 					for( ti = 0; ti < phdr->numtextures; ti++ )
-						tex[ti].index = 0;
+					{
+						if( tex[ti].index > 0 && tex[ti].index < 4096 )
+							tex[ti].index = 0;
+					}
 				}
 				Con_Reportf( "Xash3D GameCube: studio skin upload skipped '%s' n=%d kept=%s\n",
 					mod->name, phdr->numtextures, Q_memprint( mesh ));

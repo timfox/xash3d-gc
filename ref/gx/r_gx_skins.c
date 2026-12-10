@@ -36,6 +36,10 @@ extern void Image_GCReleaseMdlDecode( void );
 #define GC_SKIN_WINDOW_BYTES   ( GC_SKIN_WINDOW_KIB * 1024 )	/* a 256x256 body skin plus hands */
 #define GC_SKIN_FRAME_BUDGET   ( 160 * 1024 )	/* promoted per frame at most */
 #define GC_SKIN_LOG_FRAMES     600
+/* Full viewmodel skins when the 192K window will not fit. 96² RGB565 is the
+ * python cylinder; the glove sleeve is smaller. Two live binds per frame. */
+#define GC_SKIN_SMALL_SLOTS    2
+#define GC_SKIN_SMALL_BYTES    ( 96 * 96 * 2 )
 
 static gc_skin_stream_t r_skin_stream;
 static byte *r_skin_window;
@@ -54,6 +58,9 @@ static int r_skin_disabled = -1;
 static unsigned r_skin_gen = 1;
 static byte r_skin_alpha[GC_SKIN_MAX];
 static byte r_skin_cmpr[GC_SKIN_MAX];	/* 1: a CMPR body skin registered as a byte surface (height / 2) */
+static byte r_skin_small[GC_SKIN_SMALL_SLOTS][GC_SKIN_SMALL_BYTES] __attribute__(( aligned( 32 )));
+static int r_skin_small_handle[GC_SKIN_SMALL_SLOTS] = { -1, -1 };
+static unsigned r_skin_small_clock;
 static unsigned r_skin_frames;
 static unsigned r_skin_logged_promotions, r_skin_logged_low;
 
@@ -230,8 +237,8 @@ static void R_GXSkinBuildTiled( const byte *idx, const byte *pal, int w, int h,
 				pix[i] = fallback ? fallback : (u16)0x5A08;
 		*alpha = false;
 	}
-	R_GXSkinTileInPlace( pix, w, h );
-	DCFlushRange( pix, (u32)n * sizeof( u16 ));
+	/* Left linear. The caller downsamples the resident mip from these
+	 * texels, then tiles. Tiling first would make that downsample read tiles. */
 }
 
 /* Edge of the resident low mip of a viewmodel skin: 64 when the full skin
@@ -295,9 +302,51 @@ void R_GXSkinAttachVM( unsigned texnum, const byte *src, int w, int h, qboolean 
 	}
 	hands = Q_stristr( img->name, "hands" ) != NULL;
 	R_GXSkinBuildTiled( src, src + w * h, w, h, flag_masked, hands, pix, &alpha );
+	/* The resident low mip is what draws when the full skin is not bound.
+	 * Rebuild it from these texels: the upload's own downsample has been a
+	 * pale sheet (the .357 sleeve) while this plane is the fabric. */
+	if( !alpha && img->pixels[0] && img->width >= 4 && img->height >= 4
+		&& img->width <= w && img->height <= h )
+	{
+		u16 *dst = (u16 *)img->pixels[0];
+		int x, y;
+
+		for( y = 0; y < img->height; y++ )
+		{
+			const int sy = y * h / img->height;
+
+			for( x = 0; x < img->width; x++ )
+			{
+				const int sx = x * w / img->width;
+
+				dst[y * img->width + x] = pix[sy * w + sx];
+			}
+		}
+		DCFlushRange( img->pixels[0], (u32)img->width * (u32)img->height * sizeof( u16 ));
+	}
+	R_GXSkinTileInPlace( pix, w, h );
+	DCFlushRange( pix, (u32)w * (u32)h * sizeof( u16 ));
 	R_GXSkinKey( img->name, key, sizeof( key ));
 	handle = GC_SkinStreamRegisterBpp( &r_skin_stream, key, (uint16_t)w, (uint16_t)h, pix,
 		(uint16_t)img->width, (uint16_t)img->height, img->pixels[0], 2 );
+	/* Keep the tiled fabric in MEM1. The ARAM read back was not the orange
+	 * sleeve on screen, and the 192K window never fits beside this map. */
+	if( handle >= 0 && !alpha && (size_t)w * (size_t)h * sizeof( u16 ) <= (size_t)GC_SKIN_SMALL_BYTES )
+	{
+		int slot;
+
+		for( slot = 0; slot < GC_SKIN_SMALL_SLOTS; slot++ )
+		{
+			if( r_skin_small_handle[slot] < 0 )
+				break;
+		}
+		if( slot < GC_SKIN_SMALL_SLOTS )
+		{
+			memcpy( r_skin_small[slot], pix, (size_t)w * (size_t)h * sizeof( u16 ));
+			DCFlushRange( r_skin_small[slot], (u32)w * (u32)h * sizeof( u16 ));
+			r_skin_small_handle[slot] = handle;
+		}
+	}
 	Image_GCReleaseMdlDecode();
 	if( handle < 0 )
 	{
@@ -384,6 +433,21 @@ const void *R_GXSkinGet( image_t *img, int *w, int *h, qboolean *alpha, qboolean
 	k = &r_skin_stream.skins[handle];
 	if( !k->used )
 		return NULL;
+	/* Filled at attach from the tiled full skin. No ARAM round trip. */
+	{
+		int slot;
+
+		for( slot = 0; slot < GC_SKIN_SMALL_SLOTS; slot++ )
+		{
+			if( r_skin_small_handle[slot] != handle )
+				continue;
+			*w = k->w;
+			*h = k->h;
+			*alpha = r_skin_alpha[handle] ? true : false;
+			*promoted = true;
+			return r_skin_small[slot];
+		}
+	}
 	/* A promotion overwrites window bytes the GPU may still be reading for an
 	 * earlier draw: drain the pipe first, only on the frames that promote. */
 	if( k->win_off < 0 && r_skin_stream.budget_left >= k->full_bytes )
@@ -406,6 +470,44 @@ const void *R_GXSkinGet( image_t *img, int *w, int *h, qboolean *alpha, qboolean
 					window_logged = true;
 					gEngfuncs.Con_Reportf( "Xash3D GameCube: SKIN-STREAM no %uK MEM1 window, low mip only\n",
 						(unsigned)( GC_SKIN_WINDOW_BYTES / 1024 ));
+				}
+				/* The 192K window never fits beside this map, so every streamed
+				 * viewmodel skin drew its low mip. That mip is not the fabric
+				 * (the .357 sleeve reads as a pastel sheet). A skin that fits
+				 * in a small static slot is read straight from ARAM; the
+				 * texels were tiled when they were stored. Two slots cover
+				 * the cylinder and the sleeve in one viewmodel. */
+				if( !r_skin_cmpr[handle] && k->full_bytes > 0
+					&& k->full_bytes <= (uint32_t)GC_SKIN_SMALL_BYTES
+					&& k->w >= 4 && k->h >= 4 && !( k->w & 3 ) && !( k->h & 3 ))
+				{
+					int slot;
+
+					for( slot = 0; slot < GC_SKIN_SMALL_SLOTS; slot++ )
+					{
+						if( r_skin_small_handle[slot] == handle )
+							break;
+					}
+					if( slot == GC_SKIN_SMALL_SLOTS )
+					{
+						for( slot = 0; slot < GC_SKIN_SMALL_SLOTS; slot++ )
+						{
+							if( r_skin_small_handle[slot] < 0 )
+								break;
+						}
+						if( slot == GC_SKIN_SMALL_SLOTS )
+							slot = r_skin_small_clock++ % GC_SKIN_SMALL_SLOTS;
+						if( !GC_AramCacheRead( r_skin_stream.cache, k->aram_index, 0,
+							r_skin_small[slot], k->full_bytes ))
+							return NULL;
+						DCFlushRange( r_skin_small[slot], k->full_bytes );
+						r_skin_small_handle[slot] = handle;
+						*promoted = true;
+					}
+					*w = k->w;
+					*h = k->h;
+					*alpha = r_skin_alpha[handle] ? true : false;
+					return r_skin_small[slot];
 				}
 				return NULL;
 			}

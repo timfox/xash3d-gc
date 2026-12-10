@@ -2657,6 +2657,14 @@ static void R_StudioDrawChromeMesh( short *ptricmds, vec3_t *pstudionorms, float
 	qboolean glowShell = ( scale > 0.0f ) ? true : false;
 	vec3_t   vert;
 #if XASH_GAMECUBE
+	/* Same as the normal mesh: SetupSkin may have run before the pipe was
+	 * armed, and a chrome palm that skips the rebind keeps the previous skin. */
+	if( GC_UseGxWorldDraw() )
+	{
+		if( !R_GXStudioIsActive() )
+			R_GXStudioForceBegin( false );
+		R_GXStudioRebindPending();
+	}
 	/* G168: prove chrome sphere UVs reach Flipper with real variation. */
 	static qboolean g168_logged;
 	int             chrome_samples = 0;
@@ -3092,7 +3100,46 @@ static void R_StudioDrawPoints( void )
 		}
 
 		R_STUDIO_PROF( "studio: mesh flags" );
-		R_StudioSetupSkin( m_pStudioHeader, mesh_only ? 0 : pskinref[pmesh->skinref] );
+		{
+			int skin = mesh_only ? 0 : pskinref[pmesh->skinref];
+
+#if XASH_GAMECUBE
+			/* The .357 palm is authored as RubbergloveCHROME: a dark env map
+			 * with degenerate mesh UVs, drawn through the sphere map. On this
+			 * path that sheet comes out as a pastel plaid. The glove fabric
+			 * is GLOVED_sleeve on the same model. Bind that, and keep the
+			 * sphere scale (s,t already 1/64) so the fabric covers the hand. */
+			if( !mesh_only && RI.currententity == tr.viewent
+				&& FBitSet( g_nFaceFlags, STUDIO_NF_CHROME )
+				&& skin >= 0 && skin < m_pStudioHeader->numtextures
+				&& Q_stristr( ptexture[skin].name, "glove" ))
+			{
+				int si;
+
+				for( si = 0; si < m_pStudioHeader->numtextures; si++ )
+				{
+					if( FBitSet( ptexture[si].flags, STUDIO_NF_CHROME ))
+						continue;
+					if( !Q_stristr( ptexture[si].name, "sleeve" ))
+						continue;
+					{
+						static qboolean glove_logged;
+
+						if( !glove_logged )
+						{
+							glove_logged = true;
+							gEngfuncs.Con_Reportf(
+								"Xash3D GameCube: viewmodel glove uses %s, not %s\n",
+								ptexture[si].name, ptexture[skin].name );
+						}
+					}
+					skin = si;
+					break;
+				}
+			}
+#endif
+			R_StudioSetupSkin( m_pStudioHeader, skin );
+		}
 		R_STUDIO_PROF( "studio: setup skin" );
 
 		{
