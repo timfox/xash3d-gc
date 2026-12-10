@@ -597,7 +597,15 @@ Open a packed file using its package file descriptor
 static file_t *FS_OpenFile_ZIP( searchpath_t *search, const char *filename, const char *mode, int pack_ind )
 {
 	zipfile_t *pfile = &search->zip->files[pack_ind];
-	file_t *f = FS_OpenHandle( search, search->zip->handle->handle, pfile->offset, pfile->size );
+	file_t *f;
+
+#if XASH_GAMECUBE
+	FS_GCNoteOpening( filename );
+#endif
+	f = FS_OpenHandle( search, search->zip->handle->handle, pfile->offset, pfile->size );
+#if XASH_GAMECUBE
+	FS_GCNoteOpening( NULL );
+#endif
 
 	if( !f )
 		return NULL;

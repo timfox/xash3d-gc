@@ -100,6 +100,23 @@ static qboolean FS_GCLowMemBoot( void )
 		|| Sys_CheckParm( "-gclistenserver" );
 }
 
+/* Set by the zip opener for the member FS_OpenHandle is about to open.
+ * Cleared as soon as that call returns. */
+static const char *fs_gc_opening_name;
+
+void FS_GCNoteOpening( const char *name )
+{
+	fs_gc_opening_name = name;
+}
+
+/* Studio meshes the tram precaches are a few kilobytes (w_crowbar is 2472
+ * bytes). The 64 KiB gate left them unread once the heap could not spare a
+ * file_t. A BSP reload is not a .mdl, so it still has to be map-sized. */
+static qboolean FS_GCOpeningIsStudio( void )
+{
+	return fs_gc_opening_name && Q_stristr( fs_gc_opening_name, ".mdl" );
+}
+
 /* Drop a file_t opened under the low-memory fallback. A borrowed fd is the
  * archive's own descriptor, so closing it would close the pk3. */
 static void FS_GCDropOpened( file_t *file )
@@ -580,7 +597,9 @@ file_t *FS_OpenHandle( searchpath_t *searchpath, int handle, fs_offset_t offset,
 	/* A pk3 member (the smoke BSP lives in gamecube-bootstrap.pk3) needs a
 	 * file_t before any byte can be read into the map-load buffer. The pool
 	 * request is ~2 KiB and soft-fails once the heap is under that. libc
-	 * malloc hits the same heap. A map-sized member then takes the static slot. */
+	 * malloc hits the same heap. A map-sized member, a -gcnewgame boot, or a
+	 * studio mesh then takes the one static slot. Other small members stay
+	 * off it so a BSP reload can still open. */
 	if( !file && FS_GCLowMemBoot())
 	{
 		file = (file_t *)calloc( 1, sizeof( *file ));
@@ -591,14 +610,20 @@ file_t *FS_OpenHandle( searchpath_t *searchpath, int handle, fs_offset_t offset,
 				(unsigned long)offset, (unsigned long)len );
 		}
 		else if( !s_gc_bsp_file_busy
-			&& ( Sys_CheckParm( "-gcnewgame" ) || len >= (fs_offset_t)( 64 * 1024 )))
+			&& ( Sys_CheckParm( "-gcnewgame" )
+				|| len >= (fs_offset_t)( 64 * 1024 )
+				|| FS_GCOpeningIsStudio() ))
 		{
 			memset( &s_gc_bsp_file, 0, sizeof( s_gc_bsp_file ));
 			file = &s_gc_bsp_file;
 			s_gc_bsp_file_busy = true;
 			SetBits( file->flags, FILE_GC_BSP_STATIC );
-			Con_Reportf( "Xash3D GameCube: FS_OpenHandle BSP static slot offset=%lu len=%lu\n",
-				(unsigned long)offset, (unsigned long)len );
+			if( fs_gc_opening_name && fs_gc_opening_name[0] )
+				Con_Reportf( "Xash3D GameCube: FS_OpenHandle BSP static slot offset=%lu len=%lu name=%s\n",
+					(unsigned long)offset, (unsigned long)len, fs_gc_opening_name );
+			else
+				Con_Reportf( "Xash3D GameCube: FS_OpenHandle BSP static slot offset=%lu len=%lu\n",
+					(unsigned long)offset, (unsigned long)len );
 		}
 	}
 #endif

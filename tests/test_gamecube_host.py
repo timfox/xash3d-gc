@@ -367,6 +367,13 @@ probe_collect_exit_status "$child"
 		self.assertIn("FS_GCLowMemBoot()", open_handle)
 		self.assertIn("FILE_GC_BSP_STATIC", open_handle)
 		self.assertIn("64 * 1024", open_handle)
+		self.assertIn("FS_GCOpeningIsStudio()", open_handle)
+		studio = sys_c.split("static qboolean FS_GCOpeningIsStudio", 1)[1].split("}", 1)[0]
+		self.assertIn('.mdl', studio)
+		zip_c = (ROOT / "filesystem/zip.c").read_text(encoding="utf-8")
+		opener = zip_c.split("static file_t *FS_OpenFile_ZIP", 1)[1].split("inflateInit2", 1)[0]
+		self.assertIn("FS_GCNoteOpening( filename )", opener)
+		self.assertIn("FS_GCNoteOpening( NULL )", opener)
 		self.assertIn("FILE_GC_BORROWED_FD", open_handle)
 		self.assertIn("FS_GCDropOpened", open_handle)
 		self.assertIn("FILE_GC_BORROWED_FD", header)

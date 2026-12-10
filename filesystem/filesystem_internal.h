@@ -214,6 +214,9 @@ int FS_SetCurrentDirectory( const char *path );
 //
 #if XASH_GAMECUBE
 void GC_IntroFileRelease( file_t *f );
+/* The zip opener names the member about to be opened, so a studio mesh can
+ * take the static file slot when the heap cannot spare a file_t. */
+void FS_GCNoteOpening( const char *name );
 #endif
 
 //
