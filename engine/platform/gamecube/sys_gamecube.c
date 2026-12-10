@@ -17,6 +17,7 @@ Platform layer ported from Division-Zero-GX/xash3d-wii.
 
 #if XASH_GAMECUBE
 #include <ogc/system.h>
+#include <ogc/exi.h>
 #include <ogc/dvd.h>
 #include <ogc/lwp_watchdog.h>
 #if defined(__has_include)
@@ -40,6 +41,42 @@ Platform layer ported from Division-Zero-GX/xash3d-wii.
 int GC_NetEnsureReady( void );
 const char *GC_NetLocalIP( void );
 void GC_NetShutdown( void );
+
+/* Dolphin OSReport without SYS_Report. SYS_Report reallocates 256 bytes and
+ * frees them; at map load the heap has about 100 bytes free, that free is the
+ * boot-arena small zone, and a bad neighbor header there never returns. The
+ * map load then never reaches the BSP. Same channel, device, and command as
+ * libogc's UART writer. */
+void GC_OSReportLine( const char *s )
+{
+	char expanded[512];
+	u32 cmd, n, o;
+
+	if( !s || !s[0] )
+		return;
+	o = 0;
+	for( n = 0; s[n] && o + 2 < sizeof( expanded ); n++ )
+	{
+		if( s[n] == '\n' )
+			expanded[o++] = '\r';
+		expanded[o++] = s[n];
+	}
+	if( !o )
+		return;
+	if( EXI_Lock( EXI_CHANNEL_0, EXI_DEVICE_1, NULL ) == 0 )
+		return;
+	if( EXI_Select( EXI_CHANNEL_0, EXI_DEVICE_1, EXI_SPEED8MHZ ) == 0 )
+	{
+		EXI_Unlock( EXI_CHANNEL_0 );
+		return;
+	}
+	cmd = 0xA0010000u;
+	EXI_Imm( EXI_CHANNEL_0, &cmd, 4, EXI_WRITE, NULL );
+	EXI_Sync( EXI_CHANNEL_0 );
+	EXI_ImmEx( EXI_CHANNEL_0, expanded, o, EXI_WRITE );
+	EXI_Deselect( EXI_CHANNEL_0 );
+	EXI_Unlock( EXI_CHANNEL_0 );
+}
 #endif
 
 #define GC_DATA_PATH "xash3d"

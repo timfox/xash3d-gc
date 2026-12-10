@@ -25,6 +25,7 @@ GNU General Public License for more details.
 #include "xash3d_mathlib.h"
 #if XASH_GAMECUBE
 #include <ogc/system.h>
+void GC_OSReportLine( const char *s );
 #endif
 #if XASH_WIN32
 #include <io.h>
@@ -318,10 +319,14 @@ static void Sys_PrintStdout( const char *logtime, size_t logtime_len, const char
 #if XASH_GAMECUBE
 	if( stripped && stripped[0] )
 	{
+		char line[256];
+
+		/* Stack buffer. SYS_Report mallocs, and that free is where c0a0e stops. */
 		if( logtime_len != 0 )
-			SYS_Report( "%.*s%s", (int)logtime_len, logtime, stripped );
+			Q_snprintf( line, sizeof( line ), "%.*s%s", (int)logtime_len, logtime, stripped );
 		else
-			SYS_Report( "%s", stripped );
+			Q_snprintf( line, sizeof( line ), "%s", stripped );
+		GC_OSReportLine( line );
 	}
 #elif ( !XASH_MOBILE_PLATFORM || XASH_SAILFISH ) && !XASH_WIN32 // Wcon does the job
 	Platform_ConsolePrintBegin();

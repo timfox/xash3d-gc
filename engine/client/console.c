@@ -488,8 +488,14 @@ Appends a given string as a new line to the console.
 static void Con_AddLine( const char *line, int length, qboolean newline )
 {
 	char *putpos;
+	int guard;
 
 	if( !con.initialized || !con.buffer )
+		return;
+	/* A wrapped or corrupt scrollback used to spin here for the whole map
+	 * load: DeleteLine stops doing anything once the count hits zero, and
+	 * BytesLeft stays NULL when the line cannot fit. Drop the line. */
+	if( con.maxlines <= 0 || con.lines_count < 0 || con.lines_count > con.maxlines )
 		return;
 
 	Con_FixTimes();
@@ -497,8 +503,13 @@ static void Con_AddLine( const char *line, int length, qboolean newline )
 
 	ASSERT( length < CON_TEXTSIZE );
 
+	guard = con.lines_count + 1;
 	while( !( putpos = Con_BytesLeft( length )) || con.lines_count >= con.maxlines )
+	{
+		if( guard-- <= 0 || con.lines_count <= 0 )
+			return;
 		Con_DeleteLine();
+	}
 
 	con_lineinfo_t *p;
 	if( newline )

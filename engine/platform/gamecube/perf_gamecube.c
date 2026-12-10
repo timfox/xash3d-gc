@@ -21,6 +21,7 @@ extern void R_GXGetStateStats( int *, int *, int *, int * );
 #include <ogc/gx.h>
 #include <ogc/lwp.h>
 #include <unistd.h>
+void GC_OSReportLine( const char *s );
 
 /* Stall watchdog. New Game froze for minutes with no log and no way to tell a
  * CPU spin from a CPU blocked on a full GX FIFO behind a stalled GPU. A
@@ -92,9 +93,15 @@ static void *GC_WatchdogThread( void *arg )
 			if( host_stalled_seconds >= 10 && host_stalled_seconds % 10 == 0 )
 			{
 				GX_GetGPStatus( &overhi, &underlo, &read_idle, &cmd_idle, &brkpt );
-				SYS_Report( "Xash3D GameCube: watchdog host frames stuck %us frames=%u marks=%u stage=%s read_idle=%u cmd_idle=%u\n",
-					host_stalled_seconds, gc_watchdog_host_frames, gc_watchdog_progress,
-					gc_watchdog_stage ? gc_watchdog_stage : "?", read_idle, cmd_idle );
+				{
+					char line[256];
+
+					Q_snprintf( line, sizeof( line ),
+						"Xash3D GameCube: watchdog host frames stuck %us frames=%u marks=%u stage=%s read_idle=%u cmd_idle=%u\n",
+						host_stalled_seconds, gc_watchdog_host_frames, gc_watchdog_progress,
+						gc_watchdog_stage ? gc_watchdog_stage : "?", read_idle, cmd_idle );
+					GC_OSReportLine( line );
+				}
 			}
 		}
 		else
@@ -116,9 +123,15 @@ static void *GC_WatchdogThread( void *arg )
 			continue;
 
 		GX_GetGPStatus( &overhi, &underlo, &read_idle, &cmd_idle, &brkpt );
-		SYS_Report( "Xash3D GameCube: watchdog stall %us stage=%s overhi=%u underlo=%u read_idle=%u cmd_idle=%u brkpt=%u\n",
-			stalled_seconds, gc_watchdog_stage ? gc_watchdog_stage : "?",
-			overhi, underlo, read_idle, cmd_idle, brkpt );
+		{
+			char line[256];
+
+			Q_snprintf( line, sizeof( line ),
+				"Xash3D GameCube: watchdog stall %us stage=%s overhi=%u underlo=%u read_idle=%u cmd_idle=%u brkpt=%u\n",
+				stalled_seconds, gc_watchdog_stage ? gc_watchdog_stage : "?",
+				overhi, underlo, read_idle, cmd_idle, brkpt );
+			GC_OSReportLine( line );
+		}
 	}
 
 	return NULL;

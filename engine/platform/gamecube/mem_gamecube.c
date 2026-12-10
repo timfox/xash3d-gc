@@ -538,6 +538,8 @@ qboolean GC_BootArenaOwns( const void *ptr )
 	return gc_boot_base && p >= gc_boot_base && p < gc_boot_base + gc_boot_cap;
 }
 
+static uint32_t GC_BootBlkStep( const gc_boot_blk_t *blk, const byte *region, size_t cap );
+
 void *GC_BootArenaAlloc( size_t size )
 {
 	size_t need;
@@ -547,12 +549,18 @@ void *GC_BootArenaAlloc( size_t size )
 		return NULL;
 	need = ( sizeof( gc_boot_blk_t ) + size + GC_BOOT_ARENA_ALIGN - 1u ) & ~(size_t)( GC_BOOT_ARENA_ALIGN - 1u );
 
-	for( cursor = gc_boot_base; cursor < gc_boot_base + gc_boot_large_cap; cursor += ((gc_boot_blk_t *)cursor)->size )
+	for( cursor = gc_boot_base; cursor < gc_boot_base + gc_boot_large_cap; )
 	{
 		gc_boot_blk_t *blk = (gc_boot_blk_t *)cursor;
+		uint32_t step = GC_BootBlkStep( blk, gc_boot_base, gc_boot_large_cap );
 
+		if( !step )
+			break;
 		if( blk->used || blk->size < need )
+		{
+			cursor += step;
 			continue;
+		}
 		if( blk->size - need >= 2u * sizeof( gc_boot_blk_t ))
 		{
 			gc_boot_blk_t *rest = (gc_boot_blk_t *)( cursor + need );
@@ -589,12 +597,19 @@ void *GC_BootArenaAllocSmall( size_t size )
 	{
 		byte *cursor;
 
-		for( cursor = gc_boot_small_low; cursor < gc_boot_small_top; cursor += ((gc_boot_blk_t *)cursor)->size )
+		for( cursor = gc_boot_small_low; cursor < gc_boot_small_top; )
 		{
 			gc_boot_blk_t *hole = (gc_boot_blk_t *)cursor;
+			uint32_t step = GC_BootBlkStep( hole, gc_boot_small_low,
+				(size_t)( gc_boot_small_top - gc_boot_small_low ));
 
+			if( !step )
+				break;
 			if( hole->used || hole->size < need )
+			{
+				cursor += step;
 				continue;
+			}
 			if( hole->size - need >= 2u * GC_BOOT_ARENA_ALIGN + sizeof( gc_boot_blk_t ))
 			{
 				gc_boot_blk_t *rest = (gc_boot_blk_t *)( cursor + need );
@@ -635,6 +650,28 @@ void *GC_BootArenaPinnedLow( void )
 	return NULL;
 }
 
+/* Bytes to the next header, or 0 if this one cannot be walked.
+ * A zero size never advances the cursor, so coalesce and alloc spin and the
+ * map load never opens the BSP. Do not print here: SYS_Report mallocs, and
+ * that free is what calls this. */
+static uint32_t GC_BootBlkStep( const gc_boot_blk_t *blk, const byte *region, size_t cap )
+{
+	const byte *p;
+	uint32_t step;
+
+	if( !blk || !region || !cap )
+		return 0;
+	p = (const byte *)blk;
+	if( p < region || p >= region + cap )
+		return 0;
+	step = blk->size;
+	if( step < sizeof( gc_boot_blk_t ) || ( step & ( GC_BOOT_ARENA_ALIGN - 1u )))
+		return 0;
+	if( (size_t)( p - region ) + (size_t)step > cap )
+		return 0;
+	return step;
+}
+
 qboolean GC_BootArenaFree( void *ptr )
 {
 	gc_boot_blk_t *blk;
@@ -650,9 +687,18 @@ qboolean GC_BootArenaFree( void *ptr )
 	}
 	if( gc_boot_small_top && (byte *)blk >= gc_boot_base + gc_boot_large_cap )
 	{
+		byte *small_base = gc_boot_base + gc_boot_large_cap;
+		uint32_t step = GC_BootBlkStep( blk, small_base, (size_t)( gc_boot_small_top - small_base ));
+
+		if( !step )
+			return true;
 		blk->used = 0;
-		gc_boot_small_live--;
-		gc_boot_small_live_bytes -= blk->size;
+		if( gc_boot_small_live )
+			gc_boot_small_live--;
+		if( gc_boot_small_live_bytes >= blk->size )
+			gc_boot_small_live_bytes -= blk->size;
+		else
+			gc_boot_small_live_bytes = 0;
 #ifdef GC_BOOT_SMALL_POISON
 		/* Stale users of freed small-zone memory read 0xDD and a later reuse
 		 * of the block is easy to spot in dumps. */
@@ -661,42 +707,85 @@ qboolean GC_BootArenaFree( void *ptr )
 #ifndef GC_BOOT_SMALL_NOREUSE
 		/* Merge runs of free neighbours so holes can serve larger blocks. */
 		{
-			byte *cursor = gc_boot_small_low;
+			byte *walk = gc_boot_small_low;
 
-			while( cursor < gc_boot_small_top )
+			while( walk < gc_boot_small_top )
 			{
-				gc_boot_blk_t *cur = (gc_boot_blk_t *)cursor;
-				byte *next = cursor + cur->size;
+				gc_boot_blk_t *cur = (gc_boot_blk_t *)walk;
+				uint32_t cur_step = GC_BootBlkStep( cur, gc_boot_small_low,
+					(size_t)( gc_boot_small_top - gc_boot_small_low ));
+				byte *next;
 
-				if( !cur->used && next < gc_boot_small_top && !((gc_boot_blk_t *)next)->used )
-					cur->size += ((gc_boot_blk_t *)next)->size;
-				else
-					cursor = next;
+				if( !cur_step )
+					break;
+				next = walk + cur_step;
+				if( !cur->used && next < gc_boot_small_top )
+				{
+					gc_boot_blk_t *nxt = (gc_boot_blk_t *)next;
+					uint32_t next_step = GC_BootBlkStep( nxt, gc_boot_small_low,
+						(size_t)( gc_boot_small_top - gc_boot_small_low ));
+
+					if( next_step && !nxt->used )
+					{
+						cur->size += next_step;
+						continue;
+					}
+				}
+				walk = next;
 			}
 		}
 #endif
 		/* The zone is contiguous from small_low to its top: retreat past
 		 * freed blocks so a dead zone costs nothing at the map load. */
 		while( gc_boot_small_low < gc_boot_small_top && !((gc_boot_blk_t *)gc_boot_small_low)->used )
-			gc_boot_small_low += ((gc_boot_blk_t *)gc_boot_small_low)->size;
+		{
+			uint32_t retreat = GC_BootBlkStep( (gc_boot_blk_t *)gc_boot_small_low,
+				gc_boot_small_low, (size_t)( gc_boot_small_top - gc_boot_small_low ));
+
+			if( !retreat )
+				break;
+			gc_boot_small_low += retreat;
+		}
 		return true;
 	}
+	{
+		uint32_t step = GC_BootBlkStep( blk, gc_boot_base, gc_boot_large_cap );
+
+		if( !step )
+			return true;
+	}
 	blk->used = 0;
-	gc_boot_live--;
-	gc_boot_live_bytes -= blk->size;
+	if( gc_boot_live )
+		gc_boot_live--;
+	if( gc_boot_live_bytes >= blk->size )
+		gc_boot_live_bytes -= blk->size;
+	else
+		gc_boot_live_bytes = 0;
 
 	/* Coalesce every run of free neighbours (few blocks; a full walk is cheap). */
-	for( cursor = gc_boot_base; cursor < gc_boot_base + gc_boot_large_cap; cursor += ((gc_boot_blk_t *)cursor)->size )
+	cursor = gc_boot_base;
+	while( cursor < gc_boot_base + gc_boot_large_cap )
 	{
 		gc_boot_blk_t *cur = (gc_boot_blk_t *)cursor;
+		uint32_t cur_step = GC_BootBlkStep( cur, gc_boot_base, gc_boot_large_cap );
 
-		while( !cur->used && cursor + cur->size < gc_boot_base + gc_boot_large_cap )
+		if( !cur_step )
+			break;
+		while( !cur->used )
 		{
-			gc_boot_blk_t *next = (gc_boot_blk_t *)( cursor + cur->size );
-			if( next->used )
+			byte *next_p = cursor + cur->size;
+			gc_boot_blk_t *next;
+			uint32_t next_step;
+
+			if( next_p >= gc_boot_base + gc_boot_large_cap )
 				break;
-			cur->size += next->size;
+			next = (gc_boot_blk_t *)next_p;
+			next_step = GC_BootBlkStep( next, gc_boot_base, gc_boot_large_cap );
+			if( !next_step || next->used )
+				break;
+			cur->size += next_step;
 		}
+		cursor += cur->size;
 	}
 	return true;
 }
