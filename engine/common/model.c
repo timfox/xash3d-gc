@@ -1027,6 +1027,25 @@ static void Mod_GCNoteRealStudioLoaded( const char *name, size_t filesize )
 		Q_memprint( gc_real_studio_bytes ), Q_memprint( GC_REAL_STUDIO_MAX_BYTES ));
 }
 
+#ifndef XASH_GAMEDIR
+#define XASH_GAMEDIR "valve"
+#endif
+
+/* Half-Life draws Gordon from models/player.mdl. Day of Defeat and Medal of
+ * Honor draw the split team bodies instead, and must not spend the spill on
+ * this file. */
+static qboolean Mod_GCKeepHlPlayerBody( const char *model_path )
+{
+	char bare[64];
+
+	if( Q_stricmp( XASH_GAMEDIR, "valve" ))
+		return false;
+	if( !model_path || !model_path[0] )
+		return false;
+	COM_FileBase( model_path, bare, sizeof( bare ));
+	return !Q_stricmp( bare, "player" );
+}
+
 /*
 =============
 Mod_GCLoadStudioFile
@@ -1054,13 +1073,15 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 	COM_FileBase( model_path, bare, sizeof( bare ));
 	Q_snprintf( mirror, sizeof( mirror ), "gc_studio/%s.mdl", bare );
 
-	/* Day of Defeat ships split team bodies (gc_studio/us-inf.mdl etc.) and
-	 * the renderer draws those from each player's "model" userinfo. The HL1
-	 * player.mdl (about 275 KiB) would only be a fallback body, and holding it
-	 * in the world-array spill left no room for the team body a bot needs
-	 * (ceres 877bb27: axis-inf spill alloc miss, then heap alloc fail). The
-	 * server uses a hull-only stub for player.mdl, so skip it here. */
-	if( !Q_stricmp( bare, "player" ) && FS_FileExists( "gc_studio/us-inf.mdl", false ))
+	/* Day of Defeat and Medal of Honor draw split team bodies
+	 * (gc_studio/us-inf.mdl and the rest). Holding models/player.mdl in the
+	 * spill left no room for the team body a bot needs (ceres 877bb27:
+	 * axis-inf spill alloc miss, then heap alloc fail). Those DOLs skip it.
+	 * The Half-Life DOL draws Gordon from this file. A valve smoke disc can
+	 * still contain us-inf.mdl when the disc builder finds a sibling DoD
+	 * tree; that must not hide the player body. */
+	if( !Q_stricmp( bare, "player" ) && !Mod_GCKeepHlPlayerBody( model_path )
+		&& FS_FileExists( "gc_studio/us-inf.mdl", false ))
 	{
 		static qboolean logged;
 
@@ -1095,7 +1116,7 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 			 * rifle drew with a rainbow skin (ceres rfL, DoD charlie). */
 			if(( Mod_GCStudioPrefersSpill( model_path )
 				|| Mod_GCViewModelNeedsSpill( model_path, (size_t)cached ))
-				&& Mod_GCMapModelSpillAfterWorldDL())
+				&& ( Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()))
 			{
 				extern void *Mod_GCWorldArraySpillTryAlloc( size_t bytes, const char *what );
 				extern void Mod_GCWorldArraySpillPinBase( const void *ptr, size_t bytes );
@@ -1167,11 +1188,13 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 			previous_bump = gc_studio_bss_bump;
 			/* Mapmodels prefer world-array spill so the 184 KiB studio BSS
 			 * stays free for the team viewmodel (ava-prop-2 tip≈6 KiB).
-			 * Only after WorldDL owns its chunk-cache slice. */
+			 * Only after WorldDL owns its chunk-cache slice. Gordon's body
+			 * is the exception: it is already open on the archive fd, and
+			 * WorldDL's own open would seek that fd. */
 			if(( Mod_GCStudioPrefersSpill( model_path )
 				|| Mod_GCViewModelNeedsSpill( model_path, (size_t)flen ))
 				&& flen >= (fs_offset_t)sizeof( studiohdr_t )
-				&& Mod_GCMapModelSpillAfterWorldDL())
+				&& ( Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()))
 			{
 				extern void *Mod_GCWorldArraySpillTryAlloc( size_t bytes, const char *what );
 				extern void Mod_GCWorldArraySpillPinBase( const void *ptr, size_t bytes );
@@ -1257,7 +1280,7 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 					|| Mod_GCIsWeaponModelPath( model_path ))
 					&& flen >= (fs_offset_t)sizeof( studiohdr_t )
 					&& Mod_GCAllowRealStudioLoad( model_path, (size_t)flen )
-					&& Mod_GCMapModelSpillAfterWorldDL())
+					&& ( Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()))
 				{
 					extern void *Mod_GCWorldArraySpillTryAlloc( size_t bytes, const char *what );
 					extern void Mod_GCWorldArraySpillPinBase( const void *ptr, size_t bytes );

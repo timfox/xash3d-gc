@@ -340,6 +340,20 @@ probe_collect_exit_status "$child"
 		self.assertIn("SV_GCEntityKeptWhenStarved", starve)
 		self.assertIn("SV_GCReportTipSpawn()", game)
 
+	def test_hl_player_body_stays_when_dod_mesh_is_packed(self) -> None:
+		"""A valve DOL keeps models/player.mdl even if gc_studio/us-inf.mdl was packed beside it."""
+		model = (ROOT / "engine/common/model.c").read_text(encoding="utf-8")
+		helper = model.split("static qboolean Mod_GCKeepHlPlayerBody", 1)[1].split(
+			"static byte *Mod_GCLoadStudioFile", 1)[0]
+		self.assertIn('Q_stricmp( XASH_GAMEDIR, "valve" )', helper)
+		self.assertIn('!Q_stricmp( bare, "player" )', helper)
+		load = model.split("static byte *Mod_GCLoadStudioFile", 1)[1].split(
+			"const char *Mod_GCLandmarkViewModelPath", 1)[0]
+		self.assertIn("!Mod_GCKeepHlPlayerBody( model_path )", load)
+		self.assertIn('FS_FileExists( "gc_studio/us-inf.mdl", false )', load)
+		self.assertEqual(load.count(
+			"Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()"), 3)
+
 	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
 		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""
 		sys_c = (ROOT / "filesystem/sys.c").read_text(encoding="utf-8")
