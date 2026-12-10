@@ -4531,9 +4531,12 @@ void R_DrawViewModel( void )
 #if XASH_GAMECUBE
 	qboolean gx_studio = false;
 	extern qboolean GC_CapFacesWantViewmodel( void );
+	const qboolean lc_357 = view && view->model && view->model->cache.data
+		&& view->model->name[0] && Q_stristr( view->model->name, "v_357" );
 	const qboolean lean_vm = (( gEngfuncs.Sys_CheckParm( "-gcnewgame" )
 			|| GC_CapFacesWantViewmodel()
-			|| ( view && view->curstate.modelindex > 0 ))
+			|| ( view && view->curstate.modelindex > 0 )
+			|| lc_357 )
 		&& !gEngfuncs.Sys_CheckParm( "-gcfullphysics" )
 		&& view && view->model && view->model->type == mod_studio
 		&& view->model->cache.data
@@ -4576,7 +4579,7 @@ void R_DrawViewModel( void )
 		const qboolean held = view && view->model && view->curstate.modelindex > 0
 			&& view->model->type == mod_studio && view->model->cache.data;
 
-		if( !GC_CapFacesWantViewmodel() && !held )
+		if( !GC_CapFacesWantViewmodel() && !held && !lc_357 )
 		{
 			if( !cap_vm_skip_logged )
 			{

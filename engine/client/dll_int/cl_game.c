@@ -1103,6 +1103,40 @@ static int gc_hud_call_trace;
 #define GC_HUD_CALL( fmt, ... ) ((void)0)
 #endif
 
+#if XASH_GAMECUBE
+/* The .357's center mark, from weapon_357.txt (640 and 320 share this rect).
+ * The client sets it from CurWeapon once a weapon is selected; this boot
+ * holds the gun without that message. */
+static void pfnSetCrosshair( HSPRITE hspr, wrect_t rc, int r, int g, int b );
+
+static void CL_GCArm357Crosshair( void )
+{
+	HSPRITE pfnSPR_Load( const char *szPicName );
+	static int tries;
+	HSPRITE hspr;
+	wrect_t rc;
+	const model_t *vm = clgame.viewent.model;
+
+	if( clgame.ds.pCrosshair || tries >= 8 )
+		return;
+	if( !vm || !vm->cache.data || !vm->name[0] || !Q_stristr( vm->name, "v_357" ))
+		return;
+	tries++;
+	hspr = pfnSPR_Load( "sprites/crosshairs.spr" );
+	if( !hspr )
+	{
+		Con_Reportf( S_WARN "Xash3D GameCube: 357 crosshair sprite missed\n" );
+		return;
+	}
+	rc.left = 48;
+	rc.right = 72;
+	rc.top = 0;
+	rc.bottom = 24;
+	pfnSetCrosshair( hspr, rc, 255, 255, 255 );
+	Con_Reportf( "Xash3D GameCube: 357 crosshair on\n" );
+}
+#endif
+
 void CL_DrawHUD( int state )
 {
 	/* cinematic shot: frame stamp always, HUD only when cine_hud is set */
@@ -1170,6 +1204,9 @@ void CL_DrawHUD( int state )
 		if( !cl.intermission )
 			CL_DrawScreenFade ();
 		CL_HUD_TRACE( "fade done" );
+#if XASH_GAMECUBE
+		CL_GCArm357Crosshair();
+#endif
 		CL_DrawCrosshair ();
 		CL_HUD_TRACE( "crosshair done" );
 		CL_DrawCenterPrint ();

@@ -18389,8 +18389,14 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 	/* G149: dump/landmark path may force viewmodel on for DumpFrames evidence.
 	 * CapFaces listen gameplay also needs the first-person weapon mesh. */
 	{
+		/* The smoke boot is -gcworldrender without -gcplayerinput. The .357
+		 * still binds once that boot is on the shoreline. */
+		const qboolean lostcoast_hand = !Q_stricmp( XASH_GAMEDIR, "lostcoast" )
+			&& Sys_CheckParm( "-gcworldrender" )
+			&& cls.state == ca_active && cls.signon == SIGNONS;
 		const qboolean want_vm = !( cine_owns_eye && CL_CineHideViewModel( ))
 			&& ( gc_force_draw_viewmodel
+				|| lostcoast_hand
 				|| ( Sys_CheckParm( "-gcworldrender" ) && Sys_CheckParm( "-gcplayerinput" )
 					&& cls.state == ca_active && cls.signon == SIGNONS ));
 
@@ -18408,8 +18414,60 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 			const qboolean dod = false;
 #endif
 			extern qboolean Mod_GCEnsureLandmarkViewModel( const char *model_path );
+			const qboolean lostcoast = !Q_stricmp( XASH_GAMEDIR, "lostcoast" );
 
-			if( dod )
+			if( lostcoast )
+			{
+				extern int GC_SecondPicturePresented( void );
+				extern qboolean Mod_GCAttachStudioSkins( model_t *m );
+				static int lc_357_tried;
+				static int lc_357_skins;
+				static int lc_357_skin_tries;
+
+				/* The .357 is on the disc. The crowbar is a stub here and
+				 * drew white and huge. Read the .357 once the shoreline is
+				 * up, so the read is not the opening gap. Leave it unbound
+				 * when the skins do not attach. */
+				vpath = NULL;
+				if( GC_SecondPicturePresented() )
+				{
+					if( !lc_357_tried )
+					{
+						lc_357_tried = 1;
+						if( !Mod_GCEnsureLandmarkViewModel( "models/v_357.mdl" ))
+							Con_Reportf( S_WARN "Xash3D GameCube: 357 in hand missed models/v_357.mdl\n" );
+						else
+							Con_Reportf( "Xash3D GameCube: 357 in hand models/v_357.mdl\n" );
+					}
+					vm = Mod_FindName( "models/v_357.mdl", false );
+					if( lc_357_skins >= 0 && vm && vm->type == mod_studio && vm->cache.data )
+					{
+						if( lc_357_skins == 1
+							|| ( lc_357_skin_tries < 4 && Mod_GCAttachStudioSkins( vm )))
+						{
+							if( lc_357_skins != 1 )
+								Con_Reportf( "Xash3D GameCube: 357 in hand skins ok\n" );
+							lc_357_skins = 1;
+							vpath = "models/v_357.mdl";
+						}
+						else
+						{
+							lc_357_skin_tries++;
+							if( lc_357_skin_tries == 1 )
+								Con_Reportf( S_WARN "Xash3D GameCube: 357 in hand waiting on skins\n" );
+							if( lc_357_skin_tries >= 4 )
+							{
+								lc_357_skins = -1;
+								Con_Reportf( S_WARN "Xash3D GameCube: 357 in hand left unbound (skins)\n" );
+							}
+							vm = NULL;
+						}
+					}
+					else
+						vm = NULL;
+				}
+			}
+			else if( dod )
 			{
 				/* BBA=0 tip≈400 KiB — pistols immediately; rifles as soon as
 				 * the team is picked (garand/mp40 already BSS-pinned on ava). */

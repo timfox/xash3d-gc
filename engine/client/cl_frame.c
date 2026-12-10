@@ -3617,8 +3617,16 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 				}
 			}
 			/* No held weapon (spectator, dead, holstered): drop the last
-			 * one, or the old gun stayed bound and drawn for good. */
-			if( vmi <= 0 && clgame.viewent.model )
+			 * one, or the old gun stayed bound and drawn for good.
+			 * Lost Coast has no server weapon index. The .357 bound for
+			 * this shoreline stays; the crowbar stub does not. */
+			if( vmi <= 0 && clgame.viewent.model
+#if XASH_GC_LOSTCOAST
+				&& !( clgame.viewent.model->cache.data
+					&& clgame.viewent.model->name[0]
+					&& Q_stristr( clgame.viewent.model->name, "v_357" ))
+#endif
+				)
 			{
 				clgame.viewent.model = NULL;
 				clgame.viewent.curstate.modelindex = 0;
@@ -3684,11 +3692,17 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 		}
 
 #if XASH_GC_LOSTCOAST
-		/* However it got bound (the fallback above, or the weapon the HL1
-		 * player code holds), Lost Coast draws no view model: none is baked
-		 * for it, and the HL1 crowbar showed as a huge white mesh. */
-		clgame.viewent.model = NULL;
-		clgame.viewent.curstate.modelindex = 0;
+		/* The crowbar on this disc is a stub and drew as a huge white mesh.
+		 * A loaded .357 is the gun in hand; leave that one bound. */
+		if( !( clgame.viewent.model
+			&& clgame.viewent.model->type == mod_studio
+			&& clgame.viewent.model->cache.data
+			&& clgame.viewent.model->name[0]
+			&& Q_stristr( clgame.viewent.model->name, "v_357" )))
+		{
+			clgame.viewent.model = NULL;
+			clgame.viewent.curstate.modelindex = 0;
+		}
 #endif
 
 		/* Early G291 seed (present 0/2) dies before studio admit (present≥16).
