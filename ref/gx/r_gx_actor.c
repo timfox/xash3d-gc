@@ -565,9 +565,9 @@ qboolean R_GXActorDraw( cl_entity_t *e, model_t *mod, studiohdr_t *hdr, matrix3x
 		extern void R_GXFaceWarm( const model_t *mod );
 		extern void R_GXGestureWarm( const model_t *mod, const studiohdr_t *hdr );
 
-		/* (both read their files once, on the level's first frame) */
-		R_GXFaceWarm( mod );
+		/* Gesture file first, then the face. Each picture moves one slice. */
 		R_GXGestureWarm( mod, hdr );
+		R_GXFaceWarm( mod );
 		R_GXFaceApply( e, mod, (s16 *)( data + lod->pos_ofs ), lod->nverts );
 	}
 

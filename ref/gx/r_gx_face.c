@@ -41,6 +41,7 @@ Flipper reads through the display lists as it is.
 
 #if XASH_GAMECUBE
 #include <gccore.h>
+#include <ogc/lwp_watchdog.h>
 #include <string.h>
 #include "../../engine/platform/gamecube/mem_gamecube.h"
 
@@ -80,6 +81,17 @@ static struct
 	int		track_n;
 	float		track_hz;
 } gf;
+
+/* The shape file used to land in ARAM in one go (~40 KB, a visible hitch
+ * on the first pose). It now shares the gesture file's 32 KB picture slice. */
+#define GF_SLICE		(32u * 1024u)
+static file_t	*gf_file;
+static char	gf_path[64];
+static u32	gf_size, gf_copied, gf_slots_ofs, gf_dir_ofs;
+static int	gf_own, gf_from_aram, gf_slices, gf_phase;
+static int	gf_slot_n, gf_dir_n, gf_phon_n, gf_carry_n;
+static u64	gf_t0;
+static byte	gf_carry[68];
 
 /* Bring a facial track into ARAM. */
 static qboolean R_GXFaceTrack( const char *path )
@@ -136,39 +148,207 @@ static qboolean R_GXFaceTrack( const char *path )
 }
 
 
-static qboolean R_GXFaceLoad( const model_t *mod )
+static void GfFail( void )
 {
 	gc_aram_cache_t *cache = GC_AramAssetCacheGet();
-	char path[64], base[32];
-	byte buf[1024];
-	u32 size, slots_ofs, dir_ofs, done;
-	int i, index;
-	file_t *f;
+
+	if( gf_file )
+	{
+		gEngfuncs.fsapi->Close( gf_file );
+		gf_file = NULL;
+	}
+	if( gf_own && gf.asset >= 0 && cache )
+		GC_AramCacheAbort( cache, gf.asset );
+	gf_own = 0;
+	gf.asset = -1;
+	gf.state = -1;
+	gEngfuncs.Con_Reportf( "Xash3D GameCube: face %s: load failed\n", gf_path[0] ? gf_path : "?" );
+}
+
+/* Slots, the shape directory and the phoneme rows, as the bytes stream past.
+ * The header has already been taken. */
+static void GfAccept( u32 at, const byte *p, u32 n )
+{
+	u32 off = 0;
+
+	while( off < n && gf_phase > 0 && gf_phase < 7 )
+	{
+		const u32 pos = at + off;
+
+		if( gf_phase == 1 )
+		{
+			if( pos < gf_slots_ofs )
+			{
+				off += Q_min( gf_slots_ofs - pos, n - off );
+				continue;
+			}
+			gf_phase = 2;
+		}
+		else if( gf_phase == 2 )
+		{
+			((byte *)gf.slot)[gf_slot_n++] = p[off++];
+			if(( gf_slot_n & 1 ) == 0 )
+			{
+				const u16 s = gf.slot[( gf_slot_n / 2 ) - 1];
+
+				if( s < gf.slot_lo ) gf.slot_lo = s;
+				if( s > gf.slot_hi ) gf.slot_hi = s;
+			}
+			if( gf_slot_n >= gf.nslot * 2 )
+				gf_phase = 3;
+		}
+		else if( gf_phase == 3 )
+		{
+			if( pos < gf_dir_ofs )
+			{
+				off += Q_min( gf_dir_ofs - pos, n - off );
+				continue;
+			}
+			gf_phase = 4;
+		}
+		else if( gf_phase == 4 )
+		{
+			const u32 take = Q_min( 8u - (u32)gf_carry_n, n - off );
+
+			memcpy( gf_carry + gf_carry_n, p + off, take );
+			gf_carry_n += (int)take;
+			off += take;
+			if( gf_carry_n < 8 )
+				return;
+			gf.shape[gf_dir_n].ofs = GfU32( gf_carry );
+			gf.shape[gf_dir_n].count = GfU16( gf_carry + 4 );
+			gf_dir_n++;
+			gf_carry_n = 0;
+			if( gf_dir_n >= gf.nshape )
+				gf_phase = gf.nphon > 0 ? 5 : 7;
+		}
+		else if( gf_phase == 5 )
+		{
+			if( pos < gf.phon_ofs )
+			{
+				off += Q_min( gf.phon_ofs - pos, n - off );
+				continue;
+			}
+			gf_phase = 6;
+		}
+		else if( gf_phase == 6 )
+		{
+			const u32 take = Q_min( (u32)gf.row - (u32)gf_carry_n, n - off );
+
+			memcpy( gf_carry + gf_carry_n, p + off, take );
+			gf_carry_n += (int)take;
+			off += take;
+			if( gf_carry_n < gf.row )
+				return;
+			gf.code[gf_phon_n++] = GfU16( gf_carry );
+			gf_carry_n = 0;
+			if( gf_phon_n >= gf.nphon )
+				gf_phase = 7;
+		}
+	}
+}
+
+static void GfCommit( void )
+{
+	gc_aram_cache_t *cache = GC_AramAssetCacheGet();
+
+	if( gf_phase != 7 )
+	{
+		GfFail();
+		return;
+	}
+	if( gf_own )
+	{
+		if( !cache || !GC_AramCacheCommit( cache, gf.asset ))
+		{
+			GfFail();
+			return;
+		}
+		gf_own = 0;
+	}
+	if( cache )
+		GC_AramCachePin( cache, gf.asset );
+	if( gf_file )
+	{
+		gEngfuncs.fsapi->Close( gf_file );
+		gf_file = NULL;
+	}
+	gf.row_code[0] = gf.row_code[1] = -1;
+	gf.track[0] = 0;
+	gf.track_asset = -1;
+	memset( gf.applied, 0, (size_t)gf.nslot * 3 );
+	gf.dirty = false;
+	gf.state = 1;
+	gEngfuncs.Con_Reportf( "Xash3D GameCube: face %s: %d shapes, %d vertices, %d phonemes, %u bytes in ARAM over %d slices in %u ms\n",
+		gf_path, gf.nshape, gf.nslot, gf.nphon, (unsigned)gf_size, gf_slices,
+		(unsigned)ticks_to_millisecs( diff_ticks( gf_t0, gettime() )));
+}
+
+static qboolean GfFeed( const byte *buf, u32 n, int from_aram )
+{
+	gc_aram_cache_t *cache = GC_AramAssetCacheGet();
+
+	if( !from_aram && ( !cache || !GC_AramCacheWrite( cache, gf.asset, gf_copied, buf, n )))
+		return false;
+	GfAccept( gf_copied, buf, n );
+	gf_copied += n;
+	return gf_phase > 0;
+}
+
+static qboolean GfOpen( const model_t *mod )
+{
+	gc_aram_cache_t *cache = GC_AramAssetCacheGet();
+	char base[32];
+	byte hdr[32];
+	fs_offset_t sz;
+	u32 size;
+	int index;
 
 	gf.state = -1;
 	gf.model = mod;
+	gf.asset = -1;
+	gf_own = 0;
+	gf_from_aram = 0;
+	gf_copied = 0;
+	gf_phase = 0;
+	gf_slot_n = gf_dir_n = gf_phon_n = gf_carry_n = 0;
+	gf_slices = 0;
 	if( !cache )
 		return false;
 	COM_FileBase( mod->name, base, sizeof( base ));
-	Q_snprintf( path, sizeof( path ), "gc_studio/%s.gcf", base );
-	f = gEngfuncs.fsapi->Open( path, "rb", false );
-	if( !f )
+	Q_snprintf( gf_path, sizeof( gf_path ), "gc_studio/%s.gcf", base );
+	index = GC_AramCacheFind( cache, gf_path );
+	if( index >= 0 )
+	{
+		gf.asset = index;
+		gf_size = GC_AramCacheSize( cache, index );
+		gf_from_aram = 1;
+		gf_t0 = gettime();
+		gf.state = 2;
+		return gf_size >= 32;
+	}
+	gf_file = gEngfuncs.fsapi->Open( gf_path, "rb", false );
+	if( !gf_file )
 		return false;
-	if( gEngfuncs.fsapi->Read( f, buf, 32 ) != 32 || memcmp( buf, "GCFA", 4 ) || GfU16( buf + 4 ) != 2 )
-		goto fail;
-	gf.nshape = GfU16( buf + 6 );
-	gf.nslot = GfU16( buf + 8 );
-	gf.nphon = GfU16( buf + 10 );
-	gf.shift = buf[12];
-	slots_ofs = GfU32( buf + 16 );
-	dir_ofs = GfU32( buf + 20 );
-	gf.phon_ofs = GfU32( buf + 24 );
-	size = GfU32( buf + 28 );
+	sz = gEngfuncs.fsapi->FileLength( gf_file );
+	if( gEngfuncs.fsapi->Read( gf_file, hdr, 32 ) != 32 || memcmp( hdr, "GCFA", 4 ) || GfU16( hdr + 4 ) != 2 )
+		return false;
+	gf.nshape = GfU16( hdr + 6 );
+	gf.nslot = GfU16( hdr + 8 );
+	gf.nphon = GfU16( hdr + 10 );
+	gf.shift = hdr[12];
+	gf_slots_ofs = GfU32( hdr + 16 );
+	gf_dir_ofs = GfU32( hdr + 20 );
+	gf.phon_ofs = GfU32( hdr + 24 );
+	size = GfU32( hdr + 28 );
 	gf.row = ( 2 + gf.nshape + 1 ) & ~1;
-	if( gf.nshape > GF_SHAPES || gf.nslot > GF_SLOTS || gf.nphon > GF_PHONS || gf.shift > 8 )
-		goto fail;
-	/* MEM1's heap is down to a few KB on Lost Coast: the working tables go
-	 * in what the map-load arena has left over, not in static data. */
+	if( gf.nshape < 1 || gf.nshape > GF_SHAPES || gf.nslot < 1 || gf.nslot > GF_SLOTS
+		|| gf.nphon > GF_PHONS || gf.shift > 8 || gf.row > (int)sizeof( gf_carry )
+		|| size < 32 || size > ( 1024u * 1024u ) || sz < (fs_offset_t)size
+		|| gf_slots_ofs < 32 || gf_dir_ofs < gf_slots_ofs + (u32)gf.nslot * 2
+		|| gf.phon_ofs < gf_dir_ofs + (u32)gf.nshape * 8
+		|| size < gf.phon_ofs + (u32)gf.nphon * (u32)gf.row )
+		return false;
 	if( !gf.slot && GC_MapLoadBufferTailPeak() != 0 )
 	{
 		byte *mem = (byte *)GC_MapLoadBufferTailAlloc(
@@ -181,78 +361,145 @@ static qboolean R_GXFaceLoad( const model_t *mod )
 		}
 	}
 	if( !gf.slot )
-		goto fail;
-	gEngfuncs.fsapi->Seek( f, slots_ofs, SEEK_SET );
-	if( gEngfuncs.fsapi->Read( f, gf.slot, gf.nslot * 2 ) != gf.nslot * 2 )
-		goto fail;	/* big-endian on disc, as the CPU */
+		return false;
+	index = GC_AramCacheBegin( cache, gf_path, size );
+	if( index < 0 )
+		return false;
+	if( !GC_AramCacheWrite( cache, index, 0, hdr, 32 ))
+	{
+		GC_AramCacheAbort( cache, index );
+		return false;
+	}
+	gf.asset = index;
+	gf_own = 1;
+	gf_size = size;
+	gf_copied = 32;
 	gf.slot_lo = 0xffff;
 	gf.slot_hi = 0;
-	for( i = 0; i < gf.nslot; i++ )
-	{
-		if( gf.slot[i] < gf.slot_lo ) gf.slot_lo = gf.slot[i];
-		if( gf.slot[i] > gf.slot_hi ) gf.slot_hi = gf.slot[i];
-	}
-	gEngfuncs.fsapi->Seek( f, dir_ofs, SEEK_SET );
-	for( i = 0; i < gf.nshape; i++ )
-	{
-		if( gEngfuncs.fsapi->Read( f, buf, 8 ) != 8 )
-			goto fail;
-		gf.shape[i].ofs = GfU32( buf );
-		gf.shape[i].count = GfU16( buf + 4 );
-	}
-	gEngfuncs.fsapi->Seek( f, gf.phon_ofs, SEEK_SET );
-	for( i = 0; i < gf.nphon; i++ )
-	{
-		if( gEngfuncs.fsapi->Read( f, buf, gf.row ) != gf.row )
-			goto fail;
-		gf.code[i] = GfU16( buf );
-	}
-	/* the whole file to ARAM, a block at a time */
-	gEngfuncs.fsapi->Seek( f, 0, SEEK_SET );
-	index = GC_AramCacheFind( cache, path );
-	if( index < 0 )
-	{
-		index = GC_AramCacheBegin( cache, path, size );
-		if( index < 0 )
-			goto fail;
-		for( done = 0; done < size; )
-		{
-			const u32 n = Q_min( size - done, (u32)sizeof( buf ));
-
-			if( gEngfuncs.fsapi->Read( f, buf, n ) != (fs_offset_t)n || !GC_AramCacheWrite( cache, index, done, buf, n ))
-			{
-				GC_AramCacheAbort( cache, index );
-				goto fail;
-			}
-			done += n;
-		}
-		if( !GC_AramCacheCommit( cache, index ))
-			goto fail;
-	}
-	GC_AramCachePin( cache, index );
-	gEngfuncs.fsapi->Close( f );
-	gf.asset = index;
-	gf.row_code[0] = gf.row_code[1] = -1;
-	gf.track[0] = 0;
-	gf.track_asset = -1;
-	memset( gf.applied, 0, (size_t)gf.nslot * 3 );
-	gf.dirty = false;
-	gf.state = 1;
-	gEngfuncs.Con_Reportf( "Xash3D GameCube: face %s: %d shapes, %d vertices, %d phonemes, %u bytes in ARAM\n",
-		path, gf.nshape, gf.nslot, gf.nphon, (unsigned)size );
+	gf_phase = 1;
+	gf_t0 = gettime();
+	gf.state = 2;
 	return true;
-fail:
-	gEngfuncs.fsapi->Close( f );
-	gEngfuncs.Con_Reportf( "Xash3D GameCube: face %s: load failed\n", path );
-	return false;
 }
 
-/* Load the model's face shapes now (the first frame of a level), not at the
- * first word spoken: reading 40 KB off the disc costs a visible frame. */
+static void R_GXFacePump( const model_t *mod )
+{
+	extern qboolean R_GXStudioSliceClaim( void );
+	extern qboolean R_GXGestureBusy( const model_t *mod );
+	gc_aram_cache_t *cache = GC_AramAssetCacheGet();
+	byte buf[1024];
+	u32 budget;
+
+	if( !mod || R_GXGestureBusy( mod ))
+		return;
+	if(( gf.state == 1 || gf.state == -1 ) && gf.model == mod )
+		return;
+	if( gf.state == 2 && gf.model != mod )
+		return;
+	if( gf.state != 2 )
+	{
+		if( !R_GXStudioSliceClaim() )
+			return;
+		if( !GfOpen( mod ))
+		{
+			GfFail();
+			return;
+		}
+	}
+	else if( !R_GXStudioSliceClaim() )
+		return;
+
+	/* The 32-byte header, when this picture read it, counts toward the slice. */
+	budget = gf_from_aram ? gf_size : GF_SLICE;
+	if( !gf_from_aram && gf_copied == 32 )
+		budget -= 32;
+	if( !gf_from_aram )
+		gf_slices++;
+	while( gf_copied < gf_size && budget )
+	{
+		const u32 n = Q_min( gf_size - gf_copied, Q_min( budget, (u32)sizeof( buf )));
+
+		if( gf_from_aram )
+		{
+			if( gf_copied == 0 )
+			{
+				/* Header still has to be parsed out of the resident file. */
+				if( !cache || !GC_AramCacheRead( cache, gf.asset, 0, buf, 32 ))
+				{
+					GfFail();
+					return;
+				}
+				if( memcmp( buf, "GCFA", 4 ) || GfU16( buf + 4 ) != 2 )
+				{
+					GfFail();
+					return;
+				}
+				gf.nshape = GfU16( buf + 6 );
+				gf.nslot = GfU16( buf + 8 );
+				gf.nphon = GfU16( buf + 10 );
+				gf.shift = buf[12];
+				gf_slots_ofs = GfU32( buf + 16 );
+				gf_dir_ofs = GfU32( buf + 20 );
+				gf.phon_ofs = GfU32( buf + 24 );
+				gf.row = ( 2 + gf.nshape + 1 ) & ~1;
+				if( gf.nshape < 1 || gf.nshape > GF_SHAPES || gf.nslot < 1 || gf.nslot > GF_SLOTS
+					|| gf.nphon > GF_PHONS || gf.shift > 8 || gf.row > (int)sizeof( gf_carry ))
+				{
+					GfFail();
+					return;
+				}
+				if( !gf.slot && GC_MapLoadBufferTailPeak() != 0 )
+				{
+					byte *mem = (byte *)GC_MapLoadBufferTailAlloc(
+						Q_max( GC_MapLoadBufferTailHighwater(), GC_MapLoadBufferTailPeak()), (size_t)gf.nslot * 5 );
+
+					if( mem )
+					{
+						gf.slot = (u16 *)mem;
+						gf.applied = (s8 (*)[3])( mem + (size_t)gf.nslot * 2 );
+					}
+				}
+				if( !gf.slot )
+				{
+					GfFail();
+					return;
+				}
+				gf.slot_lo = 0xffff;
+				gf.slot_hi = 0;
+				gf_phase = 1;
+				gf_copied = 32;
+				continue;
+			}
+			if( !cache || !GC_AramCacheRead( cache, gf.asset, gf_copied, buf, n ))
+			{
+				GfFail();
+				return;
+			}
+		}
+		else if( gEngfuncs.fsapi->Read( gf_file, buf, n ) != (fs_offset_t)n )
+		{
+			GfFail();
+			return;
+		}
+		if( !GfFeed( buf, n, gf_from_aram ))
+		{
+			GfFail();
+			return;
+		}
+		budget -= n;
+	}
+	if( gf_copied >= gf_size )
+		GfCommit();
+}
+
+/* Keep the face file streaming. One slice per picture, after that picture's
+ * gesture slice, so the first pose can present. */
 void R_GXFaceWarm( const model_t *mod )
 {
-	if( mod && gf.state == 0 )
-		R_GXFaceLoad( mod );
+	if( !mod )
+		return;
+	if( gf.state == 0 || ( gf.state == 2 && gf.model == mod ))
+		R_GXFacePump( mod );
 }
 
 /* The shape weights of a phoneme (0 = rest) into row k. */
@@ -292,12 +539,14 @@ void R_GXFaceApply( const cl_entity_t *e, const model_t *mod, s16 *pos, int nver
 
 	if( !e || e->index <= 0 || !mod || !pos )
 		return;
+	if( gf.state == 2 && gf.model == mod )
+		R_GXFacePump( mod );
 	speaking = GC_VoiceLip( e->index, &code_a, &code_b, &frac );
 	track = GC_ActorFaceAt( e->index, now, &tsec );
 	if( !speaking && !track && ( gf.state != 1 || gf.model != mod || !gf.dirty ))
 		return;
 	if( gf.state == 0 || ( gf.state == -1 && gf.model != mod ))
-		R_GXFaceLoad( mod );
+		R_GXFacePump( mod );
 	if( gf.state != 1 || gf.model != mod || gf.slot_hi >= nverts )
 		return;
 	if( now >= gf.last && now - gf.last < GF_STEP )

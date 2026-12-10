@@ -19022,8 +19022,8 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 			static int open_logged;
 
 			/* Frame 1 has been presented. Frame 2's present is the next
-			 * picture: the gap is the soundscape slice plus the first
-			 * studio load. */
+			 * picture: one slice of the fisherman's gesture file, not
+			 * the whole gesture file and the face file. */
 			if( trace && frame_trace == 1 )
 				open_stamp = gettime();
 			else if( trace && frame_trace == 2 && open_stamp && !open_logged )
