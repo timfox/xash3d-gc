@@ -19052,24 +19052,24 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 			/* Lost Coast CapFaces DumpFrames: keep Flipper EFB (sky+CapFaces).
 			 * Soft RGB565 latch overwrote CapFaces with an empty soft buffer;
 			 * G362 hold then no-op'd presents (no ViSwap → empty Dump/Frames).
-			 * Re-arm efb_ready each pump so CopyDisp+ViSwap re-samples held EFB. */
-			/* DumpFrames stills only — not during -gcplayerinput play (the
-			 * 12-present hold stalled Host_Frame after land, hl1move-5). */
+			 * The first picture is already copied. Presenting it twelve more
+			 * times waited out that many retraces before the second picture
+			 * (Null boot: presents 2-4 logged, then ~270 ms with no log).
+			 * One more CopyDisp still gives a dump a sample. Not during
+			 * -gcplayerinput play (the old hold stalled Host_Frame after land). */
 			if( ( Sys_CheckParm( "-gccapfacessmoke" ) || Sys_CheckParm( "-gcworldrender" ))
 				&& ( Sys_CheckParm( "-gcdumpframes" ) || Sys_CheckParm( "-gcdump" ))
 				&& !Sys_CheckParm( "-gcplayerinput" ))
 			{
-				int dump_i;
 				extern void R_GXHoldEfbForDump( int frames );
+				const u64 dump_t0 = gettime();
 
 				gc_cpu_dump_presents_left = 0;
 				R_GXHoldEfbForDump( 12 );
-				Con_Reportf( "Xash3D GameCube: CapFaces Flipper DumpFrames hold armed\n" );
-				for( dump_i = 0; dump_i < 12; dump_i++ )
-				{
-					gc_gx_world_efb_ready = true;
-					GC_PresentBuffer();
-				}
+				gc_gx_world_efb_ready = true;
+				GC_PresentBuffer();
+				Con_Reportf( "Xash3D GameCube: DumpFrames hold one present %u ms\n",
+					(unsigned)ticks_to_millisecs( diff_ticks( dump_t0, gettime() )));
 			}
 			else if( Sys_CheckParm( "-gcplayerinput" )
 				&& ( Sys_CheckParm( "-gcdumpframes" ) || Sys_CheckParm( "-gcdump" )) )
