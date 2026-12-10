@@ -1352,6 +1352,7 @@ typedef struct
 static gc_tram_face_t gc_tram_faces[GC_TRAM_MAX_FACES];
 static int gc_tram_face_count;
 static int gc_tram_world_drawn;
+static int gc_tram_sky_pixels;
 static qboolean gc_tram_lm_ready;
 static int gc_tram_diffuse_texnum;
 static int gc_recorded_world_texnum;
@@ -1437,6 +1438,91 @@ static void GC_TramCabinEye( const vec3_t org, vec3_t eye, vec3_t aim )
 	aim[2] = org[2] + 4.0f;
 }
 
+/* 0 empty, 1 cabin (reddest), 2 station (greenest). 565 rounds the paint. */
+static int GC_Tram565Kind( unsigned short c )
+{
+	int r = (int)( c >> 11 ) << 3;
+	int g = (int)(( c >> 5 ) & 63 ) << 2;
+	int b = (int)( c & 31 ) << 3;
+
+	if( r < 24 && g < 24 && b < 24 )
+		return 0;
+	if( g >= r && g >= b && g > 40 )
+		return 2;
+	if( r > g && r > 40 )
+		return 1;
+	return 3;
+}
+
+/*
+ * c0a0e has no sky faces, so the air above the station stays the clear color.
+ * A clear run with the station directly under it is that air. A ceiling gap
+ * has the cabin under it and stays clear. No heap, no extra buffer.
+ */
+static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stride )
+{
+	unsigned short sky = GC_RGB8To565( 96, 148, 188 );
+	unsigned short mark = GC_RGB8To565( 0, 0, 255 );
+	int x, y, n;
+
+	if( !dst || width < 16 || height < 16 || stride < width )
+		return 0;
+	n = 0;
+	for( x = 0; x < width; x++ )
+	{
+		y = 0;
+		while( y < height )
+		{
+			int y0;
+
+			if( GC_Tram565Kind( dst[y * stride + x] ) != 0 )
+			{
+				y++;
+				continue;
+			}
+			y0 = y;
+			while( y < height && GC_Tram565Kind( dst[y * stride + x] ) == 0 )
+				y++;
+			if( y < height && GC_Tram565Kind( dst[y * stride + x] ) == 2 )
+			{
+				int yy;
+
+				for( yy = y0; yy < y; yy++ )
+				{
+					dst[yy * stride + x] = sky;
+					n++;
+				}
+			}
+		}
+	}
+	/* One pixel of air beside the station edge, still inside the opening.
+	 * mark is not sky, so this pass cannot walk into a ceiling gap. */
+	for( y = 0; y < height; y++ )
+	{
+		for( x = 0; x < width; x++ )
+		{
+			if( GC_Tram565Kind( dst[y * stride + x] ) != 0 )
+				continue;
+			if( ( x + 1 < width && dst[y * stride + ( x + 1 )] == sky )
+				|| ( x > 0 && dst[y * stride + ( x - 1 )] == sky )
+				|| ( y + 1 < height && dst[( y + 1 ) * stride + x] == sky )
+				|| ( y > 0 && dst[( y - 1 ) * stride + x] == sky ))
+				dst[y * stride + x] = mark;
+		}
+	}
+	for( y = 0; y < height; y++ )
+	{
+		for( x = 0; x < width; x++ )
+		{
+			if( dst[y * stride + x] != mark )
+				continue;
+			dst[y * stride + x] = sky;
+			n++;
+		}
+	}
+	return n;
+}
+
 /*
  * Inside the baked intro car, into the static stage. No heap: the verts
  * already live in gc_tram_faces. Returns how many faces were drawn.
@@ -1453,6 +1539,7 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 	int depth_i[GC_TRAM_MAX_FACES];
 
 	gc_tram_world_drawn = 0;
+	gc_tram_sky_pixels = 0;
 	if( out_eye )
 		VectorClear( out_eye );
 	if( out_aim )
@@ -1654,6 +1741,7 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		drawn++;
 	}
 	gc_tram_world_drawn = world_drawn;
+	gc_tram_sky_pixels = GC_PaintTramSky( dst, width, height, stride );
 	return drawn;
 }
 
@@ -13126,8 +13214,8 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			SYS_Report( "Xash3D GameCube: present frame=%u sampled_nonblack=%u frame time=%.2fms\n",
 				(unsigned int)( sample + 1 ), nonblack ? 1u : 0u, ms );
 		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)\n",
-			gc_tram_face_count, drawn, gc_tram_world_drawn, paint_ms,
+		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d sky=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)\n",
+			gc_tram_face_count, drawn, gc_tram_world_drawn, gc_tram_sky_pixels, paint_ms,
 			tram_eye[0], tram_eye[1], tram_eye[2],
 			tram_aim[0], tram_aim[1], tram_aim[2] );
 		if( nonblack && rmode && xfb[0] )
