@@ -1115,6 +1115,11 @@ size_t GC_BootArenaClose( void )
 	return ( gc_boot_live ? gc_boot_live_bytes : 0 ) + gc_boot_small_live_bytes;
 }
 
+qboolean GC_BootArenaIsClosed( void )
+{
+	return gc_boot_closed;
+}
+
 /* Unconditional heap mark at fixed boot stages (MEM1 headroom telemetry). */
 void GC_MemHeapMark( const char *stage )
 {

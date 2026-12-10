@@ -324,6 +324,53 @@ static char *Cvar_GCShareDesc( const char *desc )
 	gc_cvar_desc_used += len;
 	return gc_cvar_desc_pool + gc_cvar_desc_used - len;
 }
+
+/* Map load closes the boot arena while the heap is down to a few hundred
+ * bytes. Growing hostname from "" to "Half-Life" (10 bytes) was a fatal
+ * realloc there. Four short values live in BSS instead. */
+#define CVAR_GC_SPARE_SLOTS 4
+#define CVAR_GC_SPARE_LEN 48
+static char gc_cvar_spare[CVAR_GC_SPARE_SLOTS][CVAR_GC_SPARE_LEN];
+static convar_t *gc_cvar_spare_owner[CVAR_GC_SPARE_SLOTS];
+
+static int Cvar_GCSpareIndex( const convar_t *var )
+{
+	int i;
+
+	if( !var )
+		return -1;
+	for( i = 0; i < CVAR_GC_SPARE_SLOTS; i++ )
+	{
+		if( gc_cvar_spare_owner[i] == var )
+			return i;
+	}
+	return -1;
+}
+
+static char *Cvar_GCSpareTake( convar_t *var, const char *value, size_t len )
+{
+	int i, slot;
+
+	if( !var || !value || len == 0 || len > CVAR_GC_SPARE_LEN )
+		return NULL;
+	slot = Cvar_GCSpareIndex( var );
+	if( slot < 0 )
+	{
+		for( i = 0; i < CVAR_GC_SPARE_SLOTS; i++ )
+		{
+			if( !gc_cvar_spare_owner[i] )
+			{
+				slot = i;
+				break;
+			}
+		}
+	}
+	if( slot < 0 )
+		return NULL;
+	memcpy( gc_cvar_spare[slot], value, len );
+	gc_cvar_spare_owner[slot] = var;
+	return gc_cvar_spare[slot];
+}
 #endif
 
 static void Cvar_Free( convar_t *var )
@@ -333,6 +380,15 @@ static void Cvar_Free( convar_t *var )
 		var->name = NULL;
 	if( Cvar_GCDescShared( var->desc ))
 		var->desc = NULL;
+	{
+		int spare = Cvar_GCSpareIndex( var );
+
+		if( spare >= 0 )
+		{
+			gc_cvar_spare_owner[spare] = NULL;
+			var->string = NULL;
+		}
+	}
 #endif
 	freestring( var->name );
 	freestring( var->string );
@@ -690,6 +746,45 @@ can set any protected cvars
 void Cvar_DirectFullSet( convar_t *var, const char *value, uint32_t flags )
 {
 	size_t len = Q_strlen( value ) + 1;
+
+#if XASH_GAMECUBE
+	{
+		extern size_t GC_MemHeapFreeBytes( void );
+		extern qboolean GC_BootArenaIsClosed( void );
+		size_t have = var->string ? Q_strlen( var->string ) + 1 : 0;
+		int spare = Cvar_GCSpareIndex( var );
+
+		/* Same-size updates still go through Mem_Realloc, which returns the
+		 * existing block. Only a grow after the boot arena is closed, with
+		 * the heap under 4 KiB, skips the allocator. */
+		if( spare >= 0 || ( len > have && GC_BootArenaIsClosed()
+			&& GC_MemHeapFreeBytes() < 4096u && len <= CVAR_GC_SPARE_LEN ))
+		{
+			char *slot = Cvar_GCSpareTake( var, value, len );
+
+			if( slot )
+			{
+				/* def_string is a separate copy of the default. Leave it if
+				 * this cvar still points the value at that same block. */
+				if( spare < 0 && var->string && var->string != var->def_string )
+					Mem_Free( var->string );
+				var->string = slot;
+				var->value = Q_atof( var->string );
+				SetBits( var->flags, flags );
+				Cvar_Changed( var );
+				Con_Reportf( "Xash3D GameCube: cvar %s stored without a heap grow (%u bytes, heap free %s)\n",
+					var->name, (unsigned)len, Q_memprint( GC_MemHeapFreeBytes() ));
+				return;
+			}
+			if( spare >= 0 )
+			{
+				Con_Reportf( S_WARN "Xash3D GameCube: cvar %s left unchanged (static slot holds %u bytes, need %u)\n",
+					var->name, (unsigned)CVAR_GC_SPARE_LEN, (unsigned)len );
+				return;
+			}
+		}
+	}
+#endif
 
 	var->string = Mem_Realloc( cvar_pool, var->string, len );
 	Q_strncpy( var->string, value, len );

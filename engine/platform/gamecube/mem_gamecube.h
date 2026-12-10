@@ -37,6 +37,7 @@ void *GC_BootArenaPinnedLow( void );
 qboolean GC_BootArenaFree( void *ptr );
 qboolean GC_BootArenaOwns( const void *ptr );
 size_t GC_BootArenaClose( void );
+qboolean GC_BootArenaIsClosed( void );
 void GC_BootArenaSetMenuScope( qboolean on );
 qboolean GC_BootArenaMenuScope( void );
 size_t GC_BootArenaLiveBytes( void );
