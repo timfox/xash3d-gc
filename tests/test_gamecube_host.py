@@ -391,6 +391,10 @@ probe_collect_exit_status "$child"
 		self.assertNotIn("Mem_Alloc", sky)
 		self.assertNotIn("malloc", sky)
 		self.assertIn("GC_RGB8To565( 96, 148, 188 )", sky)
+		self.assertIn("GC_RGB8To565( 10, 14, 18 )", sky)
+		self.assertIn("GC_TramPixelStation", sky)
+		self.assertIn("lm_valid", paint)
+		self.assertIn("GC_TramMarkColor", paint)
 		self.assertIn("int order[GC_TRAM_MAX_FACES]", paint)
 		finder = vid.split("static model_t *GC_FindIntroTramBrush", 1)[1].split("void GC_CaptureIntroTrainFaces", 1)[0]
 		self.assertIn("GC_SpanIsIntroTram", finder)
@@ -405,6 +409,13 @@ probe_collect_exit_status "$child"
 		self.assertIn("GC_BakeCapVertsFromModel", raw)
 		self.assertIn("GC_BakeWorldAheadOfCabin", raw)
 		self.assertIn("GC_TRAM_FACE_WORLD", raw)
+		self.assertIn("GC_TramStoreDiscLight", raw)
+		self.assertIn("gcmap tram light lit=%d/%d", raw)
+		store = vid.split("static void GC_TramStoreDiscLight", 1)[1].split(
+			"void GC_CaptureIntroTrainFromRaw", 1)[0]
+		self.assertIn("Mod_GCSampleDiscLight", store)
+		self.assertNotIn("malloc", store)
+		self.assertNotIn("Mem_Alloc", store)
 		self.assertNotIn("Mem_Alloc", raw)
 		self.assertNotIn("malloc", raw)
 		cap_head = vid.split("void GC_CaptureIntroTrainFaces", 1)[1].split("gc_tram_face_count = 0", 1)[0]
@@ -416,6 +427,12 @@ probe_collect_exit_status "$child"
 		release = bmodel.split("static void Mod_GCReleaseGcmapPreSurfaceStaging", 1)[1].split("releasing gcmap BSP staging", 1)[0]
 		self.assertIn("GC_CaptureIntroTrainFromRaw( mod,", release)
 		self.assertIn('Sys_CheckParm( "-gcmap" )', release)
+		sample = bmodel.split("qboolean Mod_GCSampleDiscLight", 1)[1].split(
+			"static void Mod_GCCloseBspReloadFile", 1)[0]
+		self.assertIn("gc_bsp_reload_file", sample)
+		self.assertIn("gc_lm_hydrate_buf", sample)
+		self.assertNotIn("malloc", sample)
+		self.assertNotIn("Mem_Alloc", sample)
 
 	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
 		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""

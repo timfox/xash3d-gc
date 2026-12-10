@@ -9371,6 +9371,122 @@ static qboolean Mod_GCReloadStdBspLump( model_t *mod, dbspmodel_t *bmod, int lum
 	return true;
 }
 
+/* First sample only. kind: 0 ok, 1 no file, 2 bad grid, 3 bounds, 4 seek, 5 short. */
+static void Mod_GCSampleDiscLightNote( int kind, int lightofs, int smax, int tmax, int fileofs, int filelen, int got )
+{
+	static int once;
+
+	if( once )
+		return;
+	once = 1;
+	Con_Reportf( "Xash3D GameCube: tram light sample kind=%d ofs=%d %dx%d lump=%d+%d got=%d\n",
+		kind, lightofs, smax, tmax, fileofs, filelen, got );
+}
+
+/*
+ * The lean map-load path drops the lighting lump before the intro car is
+ * baked, so the smoke frame would otherwise paint a flat wash. Read one
+ * face's style-0 samples through the handle opened at world load. No heap.
+ */
+qboolean Mod_GCSampleDiscLight( int lightofs, int smax, int tmax, byte rgb[3] )
+{
+	dlump_t lighting;
+	fs_offset_t at;
+	int bytes, i, n;
+	unsigned sr, sg, sb;
+	const byte *p;
+
+	if( rgb )
+	{
+		rgb[0] = 0;
+		rgb[1] = 0;
+		rgb[2] = 0;
+	}
+	if( !rgb || !gc_bsp_reload_file || !gc_bsp_reload_header_ok )
+	{
+		Mod_GCSampleDiscLightNote( 1, lightofs, smax, tmax, 0, 0, 0 );
+		return false;
+	}
+	if( lightofs < 0 || smax < 1 || tmax < 1 || smax > 64 || tmax > 64 )
+	{
+		Mod_GCSampleDiscLightNote( 2, lightofs, smax, tmax, 0, 0, 0 );
+		return false;
+	}
+	bytes = smax * tmax * 3;
+	if( bytes <= 0 || bytes > (int)GC_LM_HYDRATE_MAX )
+	{
+		Mod_GCSampleDiscLightNote( 2, lightofs, smax, tmax, 0, 0, bytes );
+		return false;
+	}
+	lighting = gc_bsp_reload_header.lumps[LUMP_LIGHTING];
+	if( lighting.filelen < bytes || lightofs > lighting.filelen - bytes )
+	{
+		Mod_GCSampleDiscLightNote( 3, lightofs, smax, tmax, lighting.fileofs, lighting.filelen, 0 );
+		return false;
+	}
+	/*
+	 * A read at or under half the 2 KB file cache stays in that cache.
+	 * Ask for a window past it so the samples land in the hydrate buffer.
+	 */
+	{
+		int start = lightofs;
+		int want = bytes;
+		int skip = 0;
+		int got = 0;
+
+		if( want <= 1024 )
+		{
+			if( lightofs + 2048 <= lighting.filelen )
+				want = 2048;
+			else if( lighting.filelen >= 2048 )
+			{
+				start = lighting.filelen - 2048;
+				want = 2048;
+			}
+		}
+		skip = lightofs - start;
+		if( skip < 0 || skip + bytes > want || want > (int)GC_LM_HYDRATE_MAX )
+		{
+			Mod_GCSampleDiscLightNote( 3, lightofs, smax, tmax, lighting.fileofs, lighting.filelen, want );
+			return false;
+		}
+		at = (fs_offset_t)lighting.fileofs + (fs_offset_t)start;
+		if( FS_Seek( gc_bsp_reload_file, at, SEEK_SET ) < 0 )
+		{
+			Mod_GCSampleDiscLightNote( 4, lightofs, smax, tmax, lighting.fileofs, lighting.filelen, 0 );
+			return false;
+		}
+		while( got < want )
+		{
+			fs_offset_t nread = FS_Read( gc_bsp_reload_file, gc_lm_hydrate_buf + got, (fs_offset_t)( want - got ));
+
+			if( nread <= 0 )
+				break;
+			got += (int)nread;
+		}
+		if( got != want )
+		{
+			Mod_GCSampleDiscLightNote( 5, lightofs, smax, tmax, lighting.fileofs, lighting.filelen, got );
+			return false;
+		}
+		p = gc_lm_hydrate_buf + skip;
+	}
+	Mod_GCSampleDiscLightNote( 0, lightofs, smax, tmax, lighting.fileofs, lighting.filelen, bytes );
+	sr = sg = sb = 0;
+	n = smax * tmax;
+	for( i = 0; i < n; i++ )
+	{
+		sr += p[0];
+		sg += p[1];
+		sb += p[2];
+		p += 3;
+	}
+	rgb[0] = (byte)( sr / (unsigned)n );
+	rgb[1] = (byte)( sg / (unsigned)n );
+	rgb[2] = (byte)( sb / (unsigned)n );
+	return true;
+}
+
 static void Mod_GCCloseBspReloadFile( void )
 {
 	if( gc_bsp_reload_file )
@@ -12803,8 +12919,9 @@ static qboolean Mod_LoadBmodelLumps( model_t *mod, byte *mod_base, size_t buffer
 	 * embedded-submodel surface, but before the BSP scratch backing is released.
 	 * Capturing earlier permanently selected the tram geometry without real LMs,
 	 * leaving the later one-shot bake at 0/N coverage.
-	 * -gcmap (no -gcnewgame) still bakes the car into BSS. Lighting was left
-	 * on the disc, so those faces have no lightmap; the smoke frame draws them. */
+	 * -gcmap (no -gcnewgame) still bakes the car into BSS. The lighting lump
+	 * is not kept in memory. The bake reads each kept face's style-0 average
+	 * from the reload handle, and the smoke frame draws that color. */
 	if( isworld && ( Sys_CheckParm( "-gcnewgame" ) || Sys_CheckParm( "-gcmap" )))
 		GC_CaptureIntroTrainFaces( mod );
 	/* G154: capture FatPVS + faces AFTER lighting so samples bake into Flipper LM.

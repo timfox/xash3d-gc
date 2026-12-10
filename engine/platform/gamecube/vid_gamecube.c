@@ -1438,20 +1438,44 @@ static void GC_TramCabinEye( const vec3_t org, vec3_t eye, vec3_t aim )
 	aim[2] = org[2] + 4.0f;
 }
 
-/* 0 empty, 1 cabin (reddest), 2 station (greenest). 565 rounds the paint. */
-static int GC_Tram565Kind( unsigned short c )
+/*
+ * Station faces set the low blue bit. Cabin faces clear it. The clear color
+ * keeps that bit off, so the sky pass can tell the opening from a ceiling
+ * gap after the faces take the map's own light instead of a fixed wash.
+ */
+static unsigned short GC_TramMarkColor( int r, int g, int b, qboolean world )
 {
-	int r = (int)( c >> 11 ) << 3;
-	int g = (int)(( c >> 5 ) & 63 ) << 2;
-	int b = (int)( c & 31 ) << 3;
+	unsigned short color;
+	unsigned short clear = GC_RGB8To565( 10, 14, 18 );
+	unsigned short sky = GC_RGB8To565( 96, 148, 188 );
 
-	if( r < 24 && g < 24 && b < 24 )
-		return 0;
-	if( g >= r && g >= b && g > 40 )
-		return 2;
-	if( r > g && r > 40 )
-		return 1;
-	return 3;
+	color = GC_RGB8To565( r, g, b );
+	if( world )
+		color |= 1;
+	else
+		color = (unsigned short)( color & (unsigned short)~1u );
+	if( color == clear || color == sky )
+	{
+		color = (unsigned short)( color + ( 1u << 5 ) );
+		if( world )
+			color |= 1;
+		else
+			color = (unsigned short)( color & (unsigned short)~1u );
+	}
+	return color;
+}
+
+/* Empty is the clear color. Station is any other pixel with the low blue bit. */
+static qboolean GC_TramPixelEmpty( unsigned short c, unsigned short clear )
+{
+	return c == clear;
+}
+
+static qboolean GC_TramPixelStation( unsigned short c, unsigned short clear, unsigned short sky )
+{
+	if( c == clear || c == sky )
+		return false;
+	return ( c & 1 ) ? true : false;
 }
 
 /*
@@ -1462,6 +1486,7 @@ static int GC_Tram565Kind( unsigned short c )
 static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stride )
 {
 	unsigned short sky = GC_RGB8To565( 96, 148, 188 );
+	unsigned short clear = GC_RGB8To565( 10, 14, 18 );
 	unsigned short mark = GC_RGB8To565( 0, 0, 255 );
 	int x, y, n;
 
@@ -1475,15 +1500,15 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		{
 			int y0;
 
-			if( GC_Tram565Kind( dst[y * stride + x] ) != 0 )
+			if( !GC_TramPixelEmpty( dst[y * stride + x], clear ) )
 			{
 				y++;
 				continue;
 			}
 			y0 = y;
-			while( y < height && GC_Tram565Kind( dst[y * stride + x] ) == 0 )
+			while( y < height && GC_TramPixelEmpty( dst[y * stride + x], clear ) )
 				y++;
-			if( y < height && GC_Tram565Kind( dst[y * stride + x] ) == 2 )
+			if( y < height && GC_TramPixelStation( dst[y * stride + x], clear, sky ) )
 			{
 				int yy;
 
@@ -1501,7 +1526,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	{
 		for( x = 0; x < width; x++ )
 		{
-			if( GC_Tram565Kind( dst[y * stride + x] ) != 0 )
+			if( !GC_TramPixelEmpty( dst[y * stride + x], clear ) )
 				continue;
 			if( ( x + 1 < width && dst[y * stride + ( x + 1 )] == sky )
 				|| ( x > 0 && dst[y * stride + ( x - 1 )] == sky )
@@ -1660,6 +1685,7 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		int shade, r, g, b;
 		unsigned short color;
 		qboolean behind = false;
+		qboolean world_face;
 
 		if( depth_i[f] < 0 )
 			continue;
@@ -1682,31 +1708,47 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		if( DotProduct( fn, fn ) < 1.0f )
 			continue;
 		VectorNormalizeFast( fn );
-		to_light[0] = aim[0] - p0[0];
-		to_light[1] = org[1] - p0[1];
-		to_light[2] = ( org[2] + 70.0f ) - p0[2];
-		VectorNormalizeFast( to_light );
-		nd = DotProduct( fn, to_light );
-		if( nd < 0.0f )
-			nd = 0.0f;
-		shade = 70 + (int)( nd * 150.0f );
-		if( face->flags & GC_TRAM_FACE_WORLD )
+		world_face = ( face->flags & GC_TRAM_FACE_WORLD ) ? true : false;
+		if( face->lm_valid )
 		{
-			/* Station beyond the car, cooler than the cabin's amber. */
-			r = ( shade * 55 ) / 100 + 28;
-			g = ( shade * 62 ) / 100 + 32;
-			b = ( shade * 58 ) / 100 + 30;
+			/* Map light, lifted so the dim metal still reads on the stage. */
+			unsigned short lm = face->lm_tile[0];
+			int lr = (int)(( lm >> 11 ) & 31 ) << 3;
+			int lg = (int)(( lm >> 5 ) & 63 ) << 2;
+			int lb = (int)( lm & 31 ) << 3;
+
+			r = 28 + ( lr * 200 ) / 255;
+			g = 28 + ( lg * 200 ) / 255;
+			b = 28 + ( lb * 200 ) / 255;
 		}
 		else
 		{
-			r = shade + 30;
-			g = ( shade * 72 ) / 100 + 18;
-			b = ( shade * 42 ) / 100 + 10;
+			to_light[0] = aim[0] - p0[0];
+			to_light[1] = org[1] - p0[1];
+			to_light[2] = ( org[2] + 70.0f ) - p0[2];
+			VectorNormalizeFast( to_light );
+			nd = DotProduct( fn, to_light );
+			if( nd < 0.0f )
+				nd = 0.0f;
+			shade = 70 + (int)( nd * 150.0f );
+			if( world_face )
+			{
+				/* Station beyond the car, cooler than the cabin's amber. */
+				r = ( shade * 55 ) / 100 + 28;
+				g = ( shade * 62 ) / 100 + 32;
+				b = ( shade * 58 ) / 100 + 30;
+			}
+			else
+			{
+				r = shade + 30;
+				g = ( shade * 72 ) / 100 + 18;
+				b = ( shade * 42 ) / 100 + 10;
+			}
+			if( r > 255 ) r = 255;
+			if( g > 255 ) g = 255;
+			if( b > 255 ) b = 255;
 		}
-		if( r > 255 ) r = 255;
-		if( g > 255 ) g = 255;
-		if( b > 255 ) b = 255;
-		color = GC_RGB8To565( r, g, b );
+		color = GC_TramMarkColor( r, g, b, world_face );
 		for( v = 0; v < vn; v++ )
 		{
 			vec3_t d, p;
@@ -2633,6 +2675,126 @@ static void GC_TramKeepFace( gc_tram_face_t *slots, int *scores, int *count, int
 	scores[min_i] = score;
 }
 
+static int GC_LightFloorDiv( float v, int sample )
+{
+	float q = v / (float)sample;
+	int i = (int)q;
+
+	if( (float)i > q )
+		i--;
+	return i;
+}
+
+static int GC_LightCeilDiv( float v, int sample )
+{
+	float q = v / (float)sample;
+	int i = (int)q;
+
+	if( (float)i < q )
+		i++;
+	return i;
+}
+
+/* Luxel grid of one raw face. Sample size 16 on a stock Half-Life texinfo. */
+static qboolean GC_TramFaceLuxelCounts( model_t *wmodel, const dface_t *df, int *smax, int *tmax )
+{
+	const mtexinfo_t *tx;
+	float mins[2], maxs[2];
+	int i, sample;
+
+	if( !wmodel || !df || !smax || !tmax || !wmodel->texinfo || !wmodel->vertexes
+		|| !wmodel->surfedges || ( !wmodel->edges16 && !wmodel->edges32 ))
+		return false;
+	if( df->texinfo < 0 || df->texinfo >= wmodel->numtexinfo )
+		return false;
+	if( df->numedges < 3 || df->firstedge < 0
+		|| df->firstedge + df->numedges > wmodel->numsurfedges )
+		return false;
+	tx = &wmodel->texinfo[df->texinfo];
+	sample = 16;
+	if( FBitSet( tx->flags, TEX_WORLD_LUXELS ))
+		sample = 1;
+	else if( FBitSet( tx->flags, TEX_EXTRA_LIGHTMAP ))
+		sample = LM_SAMPLE_EXTRASIZE;
+	if( sample < 1 )
+		return false;
+	mins[0] = mins[1] = 999999.0f;
+	maxs[0] = maxs[1] = -999999.0f;
+	for( i = 0; i < df->numedges; i++ )
+	{
+		int e = wmodel->surfedges[df->firstedge + i];
+		const mvertex_t *v;
+		int vi, j;
+
+		if( e >= wmodel->numedges || e <= -wmodel->numedges )
+			return false;
+		/* Same edge table as the vert bake. edges32 can be a stale pin on HL1. */
+		if( wmodel->edges16 )
+			vi = ( e >= 0 ) ? wmodel->edges16[e].v[0] : wmodel->edges16[-e].v[1];
+		else
+			vi = ( e >= 0 ) ? wmodel->edges32[e].v[0] : wmodel->edges32[-e].v[1];
+		if( vi < 0 || vi >= wmodel->numvertexes )
+			return false;
+		v = &wmodel->vertexes[vi];
+		for( j = 0; j < 2; j++ )
+		{
+			float val = DotProduct( v->position, tx->vecs[j] ) + tx->vecs[j][3];
+
+			if( val < mins[j] ) mins[j] = val;
+			if( val > maxs[j] ) maxs[j] = val;
+		}
+	}
+	for( i = 0; i < 2; i++ )
+	{
+		int bmin = GC_LightFloorDiv( mins[i], sample );
+		int bmax = GC_LightCeilDiv( maxs[i], sample );
+		int n = ( bmax - bmin ) + 1;
+
+		if( n < 1 || n > 64 )
+			return false;
+		if( i == 0 )
+			*smax = n;
+		else
+			*tmax = n;
+	}
+	return true;
+}
+
+/* Why a kept face stayed on the flat wash. Logged once with the lit count. */
+static int gc_tram_light_style;
+static int gc_tram_light_lux;
+static int gc_tram_light_io;
+
+/* One style-0 average, stored in the face. Misses keep the flat wash. */
+static void GC_TramStoreDiscLight( model_t *wmodel, const dface_t *df, gc_tram_face_t *face )
+{
+	byte rgb[3];
+	int smax, tmax;
+
+	if( !face || !df )
+		return;
+	face->lm_valid = 0;
+	if( df->styles[0] == 255 || df->lightofs < 0 )
+	{
+		gc_tram_light_style++;
+		return;
+	}
+	if( !GC_TramFaceLuxelCounts( wmodel, df, &smax, &tmax ) )
+	{
+		/* Grid would not fit the hydrate buffer. One luxel is still map light. */
+		gc_tram_light_lux++;
+		smax = 1;
+		tmax = 1;
+	}
+	if( !Mod_GCSampleDiscLight( df->lightofs, smax, tmax, rgb ) )
+	{
+		gc_tram_light_io++;
+		return;
+	}
+	face->lm_valid = 1;
+	face->lm_tile[0] = GC_RGB8To565( rgb[0], rgb[1], rgb[2] );
+}
+
 /*
  * Lean -gcmap never builds msurface_t (the live table is ~350 KB). The face
  * lump, vertexes, edges, and surfedges are still live here, so bake the intro
@@ -2689,6 +2851,9 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 	Con_Reportf( "Xash3D GameCube: tram brush *%d surfs=%d\n", sub, bm->numfaces );
 	memset( gc_tram_faces, 0, sizeof( gc_tram_faces ));
 	memset( scores, 0, sizeof( scores ));
+	gc_tram_light_style = 0;
+	gc_tram_light_lux = 0;
+	gc_tram_light_io = 0;
 	cabin_n = 0;
 	ext_n = 0;
 	cabin_cap = GC_TRAM_MAX_FACES - GC_TRAM_EXT_RESERVE;
@@ -2743,6 +2908,7 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 				if( windshield || area > 6144.0f )
 					continue;
 				score = 200000 / ( area_i + 64 );
+				GC_TramStoreDiscLight( wmodel, df, &trial );
 				GC_TramKeepFace( gc_tram_faces, scores, &cabin_n, cabin_cap, &trial, score );
 			}
 			else
@@ -2755,6 +2921,7 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 					continue;
 				trial.flags = GC_TRAM_FACE_EXTERIOR;
 				score = area_i;
+				GC_TramStoreDiscLight( wmodel, df, &trial );
 				GC_TramKeepFace( gc_tram_faces + cabin_n, scores + cabin_n,
 					&ext_n, ext_cap, &trial, score );
 			}
@@ -2809,6 +2976,18 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 		gc_tram_model_origin[0], gc_tram_model_origin[1], gc_tram_model_origin[2],
 		gc_tram_submodel );
 	GC_BakeWorldAheadOfCabin( wmodel, faces, numfaces );
+	{
+		int lit = 0, f;
+
+		for( f = 0; f < gc_tram_face_count && f < GC_TRAM_MAX_FACES; f++ )
+		{
+			if( gc_tram_faces[f].lm_valid )
+				lit++;
+		}
+		Con_Reportf( "Xash3D GameCube: gcmap tram light lit=%d/%d style=%d lux=%d io=%d\n",
+			lit, gc_tram_face_count,
+			gc_tram_light_style, gc_tram_light_lux, gc_tram_light_io );
+	}
 }
 
 /* Average depth of a baked face, or -1 when the cabin eye would not draw it. */
@@ -3009,6 +3188,7 @@ static void GC_BakeWorldAheadOfCabin( model_t *wmodel, const dface_t *faces, int
 		{
 			int slot = free_i[kept];
 
+			GC_TramStoreDiscLight( wmodel, df, &trial );
 			gc_tram_faces[slot] = trial;
 			slot_at[kept] = slot;
 			slot_score[kept] = score;
@@ -3025,6 +3205,7 @@ static void GC_BakeWorldAheadOfCabin( model_t *wmodel, const dface_t *faces, int
 		}
 		if( score <= slot_score[worst] )
 			continue;
+		GC_TramStoreDiscLight( wmodel, df, &trial );
 		gc_tram_faces[slot_at[worst]] = trial;
 		slot_score[worst] = score;
 	}
