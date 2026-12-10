@@ -6485,10 +6485,109 @@ static qboolean SV_GCMapEntityDiagVerbose( void )
 /* Point entities a match cannot start without: team spawn points and the
  * capture points. When the heap tip runs out during entity load they are still
  * spawned (each needs only its private slab slot); everything else is skipped. */
+/* Half-Life brush, logic, and cinematic markers. Parse already put their
+ * private block in the entity slab. Spawn only writes fields, sound names,
+ * and *submodel links. scripted_sequence and scripted_sentence set solid and
+ * a think one second out; they do not precache a studio model. Studio models,
+ * sprites, and monsters stay skipped: those loads hang once the heap is under
+ * a few kilobytes. Other GameCube titles keep their own starve lists. */
+static const char *const gc_hl_slab_spawn_classes[] =
+{
+	"path_track",
+	"path_corner",
+	"ambient_generic",
+	"light",
+	"light_spot",
+	"light_environment",
+	"func_wall",
+	"func_wall_toggle",
+	"func_illusionary",
+	"func_door",
+	"func_door_rotating",
+	"func_water",
+	"func_train",
+	"func_tracktrain",
+	"multi_manager",
+	"info_node",
+	"info_landmark",
+	"info_target",
+	"trigger_changelevel",
+	"trigger_auto",
+	"trigger_once",
+	"trigger_autosave",
+	"trigger_hurt",
+	"trigger_multiple",
+	"trigger_relay",
+	"scripted_sequence",
+	"scripted_sentence",
+};
+static int gc_tip_kept;
+static int gc_tip_skipped;
+
+static qboolean SV_GCHlSlabSpawnClass( const char *classname )
+{
+	size_t i;
+
+	/* Map name is not the title: a Lost Coast or Medal of Honor boot can
+	 * load a map that does not start with dod_. Only the Half-Life DOL
+	 * (gamefolder valve) uses this table. */
+	if( !classname || !classname[0] || !GI || !GI->gamefolder[0]
+		|| Q_stricmp( GI->gamefolder, "valve" ))
+		return false;
+	for( i = 0; i < sizeof( gc_hl_slab_spawn_classes ) / sizeof( gc_hl_slab_spawn_classes[0] ); i++ )
+	{
+		if( !Q_strcmp( classname, gc_hl_slab_spawn_classes[i] ))
+			return true;
+	}
+	return false;
+}
+
 static qboolean SV_GCEntityKeptWhenStarved( const char *classname )
 {
 	return classname
-		&& ( !Q_strncmp( classname, "info_player_", 12 ) || !Q_strcmp( classname, "dod_control_point" ));
+		&& ( !Q_strncmp( classname, "info_player_", 12 )
+			|| !Q_strcmp( classname, "dod_control_point" )
+			|| SV_GCHlSlabSpawnClass( classname ));
+}
+
+static void SV_GCReportTipSpawn( void )
+{
+	int counts[sizeof( gc_hl_slab_spawn_classes ) / sizeof( gc_hl_slab_spawn_classes[0] )];
+	int live = 0;
+	int e, i;
+
+	memset( counts, 0, sizeof( counts ));
+	for( e = 0; e < svgame.numEntities; e++ )
+	{
+		edict_t *ed = SV_EdictNum( e );
+		const char *cn;
+
+		if( !ed || ed->free )
+			continue;
+		live++;
+		cn = SV_ClassName( ed );
+		if( !cn )
+			continue;
+		for( i = 0; i < (int)( sizeof( counts ) / sizeof( counts[0] )); i++ )
+		{
+			if( !Q_strcmp( cn, gc_hl_slab_spawn_classes[i] ))
+			{
+				counts[i]++;
+				break;
+			}
+		}
+	}
+	Con_Reportf( "Xash3D GameCube: tip-starved kept=%d skipped=%d live=%d\n",
+		gc_tip_kept, gc_tip_skipped, live );
+	/* One short line per class. A single packed line was cut by the
+	 * OSReport cap and the tail glued onto the next message. */
+	for( i = 0; i < (int)( sizeof( counts ) / sizeof( counts[0] )); i++ )
+	{
+		if( !counts[i] )
+			continue;
+		Con_Reportf( "Xash3D GameCube: live class %s=%d\n",
+			gc_hl_slab_spawn_classes[i], counts[i] );
+	}
 }
 
 /* Entities retail DoD maps need for parity: brush walls players collide with
@@ -7826,6 +7925,7 @@ static void SV_LoadFromFile( const char *mapname, char *entities )
 	memset( gc_lazy_class_spawned, 0, sizeof( gc_lazy_class_spawned ));
 	gc_lazy_logs = gc_lazy_fail_logs = gc_lazy_fail_seen = 0;
 	gc_lazy_active = SV_GCLazyLogicCvar() && Sys_CheckParm( "-gcworldrender" );
+	gc_tip_kept = gc_tip_skipped = 0;
 #endif
 
 	// user dll can override spawn entities function (Xash3D extension)
@@ -8014,6 +8114,7 @@ static void SV_LoadFromFile( const char *mapname, char *entities )
 				{
 					/* Skip this entity and keep going: the spawn points and capture
 					 * points further down the lump must still load. */
+					gc_tip_skipped++;
 					if( gc_starved_logged++ < 8 )
 						Con_Reportf( S_WARN "Xash3D GameCube: %s tip-starved before spawn entity=%d class=%s tip=%s; skipping\n",
 							__func__, entity_index - 1, SV_ClassName( ent ),
@@ -8023,6 +8124,7 @@ static void SV_LoadFromFile( const char *mapname, char *entities )
 					inhibited++;
 					continue;
 				}
+				gc_tip_kept++;
 			}
 #endif
 			spawn_result = svgame.dllFuncs.pfnSpawn( ent );
@@ -8088,6 +8190,7 @@ static void SV_LoadFromFile( const char *mapname, char *entities )
 			}
 		}
 		Con_Reportf( "Xash3D GameCube: entity spawn complete; game-rejected=%d\n", inhibited );
+		SV_GCReportTipSpawn();
 		Con_Reportf( "Xash3D GameCube: static props %d drawn from %d models, %d without a model, %d in the prop pack; edicts in use %d\n",
 			gc_num_static_props, gc_static_prop_nmodels, gc_static_prop_deferred, gc_static_prop_packed, svgame.numEntities );
 		SV_GCIndexNamedProps();

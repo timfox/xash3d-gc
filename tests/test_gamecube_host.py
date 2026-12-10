@@ -304,6 +304,42 @@ probe_collect_exit_status "$child"
 		# return NULL based on a name-only hit-cache entry.
 		self.assertNotIn("FS_FindHitCached( name )", searchpath)
 
+	def test_hl_tip_starved_spawn_keeps_slab_classes(self) -> None:
+		"""c0a0e tracks, sounds, walls, doors, and intro scripts spawn from the private slab when the heap is under 8 KB."""
+		game = (ROOT / "engine/server/sv_game.c").read_text(encoding="utf-8")
+		table = game.split("gc_hl_slab_spawn_classes[]", 1)[1].split("};", 1)[0]
+		for classname in (
+			"path_track",
+			"path_corner",
+			"ambient_generic",
+			"func_wall",
+			"func_illusionary",
+			"func_door",
+			"func_door_rotating",
+			"func_train",
+			"func_tracktrain",
+			"multi_manager",
+			"trigger_changelevel",
+			"scripted_sequence",
+			"scripted_sentence",
+		):
+			self.assertIn(f'"{classname}"', table)
+		self.assertNotIn('"monster_scientist"', table)
+		self.assertNotIn('"env_sprite"', table)
+		gate = game.split("static qboolean SV_GCHlSlabSpawnClass", 1)[1].split("static qboolean SV_GCEntityKeptWhenStarved", 1)[0]
+		self.assertIn('Q_stricmp( GI->gamefolder, "valve" )', gate)
+		self.assertNotIn('sv.name, "dod_"', gate)
+		self.assertIn("live class %s=%d", game)
+		kept = game.split("static qboolean SV_GCEntityKeptWhenStarved", 1)[1].split("static void SV_GCReportTipSpawn", 1)[0]
+		self.assertIn("SV_GCHlSlabSpawnClass( classname )", kept)
+		self.assertIn("info_player_", kept)
+		self.assertIn("dod_control_point", kept)
+		starve = game.split("if( entity_index > 1 && GC_MemHeapFreeBytes()", 1)[1].split("spawn_result = svgame.dllFuncs.pfnSpawn", 1)[0]
+		self.assertIn("gc_tip_skipped++", starve)
+		self.assertIn("gc_tip_kept++", starve)
+		self.assertIn("SV_GCEntityKeptWhenStarved", starve)
+		self.assertIn("SV_GCReportTipSpawn()", game)
+
 	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
 		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""
 		sys_c = (ROOT / "filesystem/sys.c").read_text(encoding="utf-8")
