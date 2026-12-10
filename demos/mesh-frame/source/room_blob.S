@@ -22,3 +22,33 @@ lights_bin_end:
 surface_bin:
 	.incbin "../data/surface.bin"
 surface_bin_end:
+
+	.balign 32
+	.global shadow_bin
+	.global shadow_bin_end
+shadow_bin:
+	.incbin "../data/shadow.bin"
+shadow_bin_end:
+
+	.balign 32
+	.global marimba_mesh_bin
+	.global marimba_mesh_end
+marimba_mesh_bin:
+	.incbin "../data/marimba_mesh.bin"
+marimba_mesh_end:
+
+	.balign 32
+	.global chrome_bin
+chrome_bin:
+	.incbin "../data/chrome.bin"
+
+	.balign 32
+	.global front_pool_bin
+front_pool_bin:
+	.incbin "../data/front_pool.bin"
+
+	.balign 32
+	.global ball_env_bin, ball_env_end
+ball_env_bin:
+	.incbin "../data/ball_env.bin"
+ball_env_end:

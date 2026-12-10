@@ -1,4 +1,4 @@
-# One Pipe Dream mesh, one frame: indexed GX display list + HW steel specular.
+# Native Pipe Dream playback with prepacked GX display lists and sampled animation.
 .SUFFIXES:
 ifeq ($(strip $(DEVKITPPC)),)
 $(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>devkitPPC")
@@ -46,9 +46,9 @@ export LIBPATHS	:=	-L$(LIBOGC_LIB)
 
 .PHONY: all clean $(BUILD)
 
-all: data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin data/surface.bin $(BUILD)
+all: data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/bones.bin data/room.bin data/lights.bin data/shadow.bin data/surface.bin data/chrome.bin data/front_pool.bin data/glow.bin data/ball_env.bin $(BUILD)
 
-data/marimba_mesh.bin: $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
+data/marimba_mesh.bin: $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/tools/sushi-probe/instrument_motion.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
 	@mkdir -p data
 	python3 $(ROOT)/tools/sushi-probe/sushi_probe.py "$(SUSHI)" \
 		--scene --export-gx $@
@@ -58,31 +58,43 @@ data/animusic_intro.bin: $(MP3_DEP)
 	cp "$(MP3)" $@
 	truncate -s +8 $@
 
-data/balls.bin data/flypath.bin: $(ROOT)/tools/sushi-probe/export_show.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
+data/balls.bin data/flypath.bin data/bones.bin &: $(ROOT)/tools/sushi-probe/movie_camera.py $(ROOT)/tools/sushi-probe/instrument_motion.py $(ROOT)/tools/sushi-probe/export_show.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
 	@mkdir -p data
 	python3 $(ROOT)/tools/sushi-probe/export_show.py
 
-data/room.bin data/lights.bin: $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/tools/sushi-probe/scene_read.py $(SUSHI_DEP)
+data/room.bin data/lights.bin data/shadow.bin &: $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/tools/sushi-probe/scene_read.py $(SUSHI_DEP)
 	@mkdir -p data
 	python3 $(ROOT)/tools/sushi-probe/export_room.py
 
-data/surface.bin: $(ROOT)/tools/sushi-probe/export_surface.py $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
+data/surface.bin data/chrome.bin &: $(ROOT)/tools/sushi-probe/instrument_motion.py $(ROOT)/tools/sushi-probe/export_surface.py $(ROOT)/tools/sushi-probe/export_room.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
 	@mkdir -p data
 	python3 $(ROOT)/tools/sushi-probe/export_surface.py
 
-$(BUILD): data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin data/surface.bin
+data/ball_env.bin: $(ROOT)/tools/sushi-probe/export_ball_reflections.py $(ROOT)/tools/sushi-probe/sushi_probe.py $(SUSHI_DEP)
+	@mkdir -p data
+	python3 $(ROOT)/tools/sushi-probe/export_ball_reflections.py
+
+data/glow.bin: $(ROOT)/tools/sushi-probe/export_glow.py $(ROOT)/tools/sushi-probe/instrument_motion.py $(SUSHI_DEP)
+	@mkdir -p data
+	python3 $(ROOT)/tools/sushi-probe/export_glow.py
+
+data/front_pool.bin: $(ROOT)/tools/sushi-probe/export_front_pool.py $(ROOT)/tools/sushi-probe/scene_read.py $(SUSHI_DEP)
+	@mkdir -p data
+	python3 $(ROOT)/tools/sushi-probe/export_front_pool.py
+
+$(BUILD): data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/bones.bin data/room.bin data/lights.bin data/shadow.bin data/surface.bin data/chrome.bin data/front_pool.bin data/glow.bin data/ball_env.bin
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(OUTPUT).elf $(OUTPUT).dol data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/room.bin data/lights.bin data/surface.bin
+	@rm -fr $(BUILD) $(OUTPUT).elf $(OUTPUT).dol data/marimba_mesh.bin data/animusic_intro.bin data/balls.bin data/flypath.bin data/bones.bin data/room.bin data/lights.bin data/shadow.bin data/surface.bin data/chrome.bin data/front_pool.bin data/glow.bin data/ball_env.bin
 
 else
 
 # The parent snapshots BINFILES before the export recipe runs. Recompute here.
 PARENT		:=	$(abspath $(CURDIR)/..)
-BINFILES	:=	$(filter-out room.bin lights.bin surface.bin,$(notdir $(wildcard $(PARENT)/data/*.bin)))
+BINFILES	:=	animusic_intro.bin balls.bin bones.bin flypath.bin glow.bin
 CFILES		:=	$(notdir $(wildcard $(PARENT)/source/*.c))
 OFILES_BIN	:=	$(addsuffix .o,$(BINFILES))
 OFILES_SOURCES	:=	$(CFILES:.c=.o)
@@ -97,7 +109,7 @@ $(OFILES_SOURCES) : $(HFILES)
 	@echo $(notdir $<)
 	@$(bin2o)
 
-room_blob.o: $(PARENT)/source/room_blob.S $(PARENT)/data/room.bin $(PARENT)/data/lights.bin $(PARENT)/data/surface.bin
+room_blob.o: $(PARENT)/source/room_blob.S $(PARENT)/data/marimba_mesh.bin $(PARENT)/data/room.bin $(PARENT)/data/lights.bin $(PARENT)/data/surface.bin $(PARENT)/data/shadow.bin $(PARENT)/data/chrome.bin $(PARENT)/data/front_pool.bin $(PARENT)/data/ball_env.bin
 	@echo room_blob.S
 	@$(CC) $(MACHDEP) -c $< -o $@
 

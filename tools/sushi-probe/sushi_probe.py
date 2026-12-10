@@ -258,14 +258,26 @@ def parse_shader_header(r: Reader) -> dict:
     return {"pairs": pairs, "streams": streams}
 
 
-def _walk_tail(r: Reader, raw: bytes) -> None:
+def _walk_tail(r: Reader, raw: bytes) -> tuple[list, list]:
     """Command lists, stream arrays, stream maps, and param blocks.
 
-    Their counts sit in the mesh record. Opcode meanings are not identified.
+    Opcode 1 assigns a skin palette slot. Opcode 0 draws an inclusive index range.
     Walking them is what puts the cursor on the next mesh or the bounds.
     """
+    draws = []
+    texture_draws = []
     for rec in r.records(_count(raw, MESH_COMMANDS_AT, "command"), 8):
-        r.records(_count(rec, 0, "command words"), 0x10)
+        palette = {}
+        textures = {}
+        for word in r.records(_count(rec, 0, "command words"), 0x10):
+            opcode, first, last, _ = struct.unpack("<4I", word)
+            if opcode == 1:
+                palette[first] = last
+            elif opcode == 2:
+                textures[first] = last
+            elif opcode == 0:
+                draws.append((first, last+1, palette.copy()))
+                texture_draws.append(textures.copy())
     for rec in r.records(_count(raw, MESH_STREAM_ARRAYS_AT, "stream array"), 0x1C):
         n = _count(rec, 4, "stream-array entries")
         r.u32s(n)
@@ -275,6 +287,7 @@ def _walk_tail(r: Reader, raw: bytes) -> None:
         r.u32s(_count(rec, 0, "stream-map entries"))
     for rec in r.records(_count(raw, MESH_PARAMS_AT, "param"), 0x50):
         r.records(_count(rec, 0x48, "param values"), 0x10)
+    return draws, texture_draws
 
 
 def _positions(data: bytes, offset: int, stride: int, count: int) -> list[tuple[float, float, float]]:
@@ -445,8 +458,13 @@ def parse_object(buf: bytes, keep_geom: bool = False) -> dict:
                 if uv_e is not None:
                     uvs = _uvs(frame["data"], uv_e["offset"], frame["stride"], frame["count"])
                     require(len(uvs) == len(positions), "position and uv counts differ")
-                geom = {"positions": positions, "normals": normals, "uvs": uvs, "indices": fit_stream0}
-        _walk_tail(r, raw)
+                blend = next((e for e in decl["elements"] if e["source"] == "BlendIndex"), None)
+                bone_indices = frame["data"][blend["offset"]::frame["stride"]] if blend else None
+                geom = {"bones": bone_indices, "positions": positions, "normals": normals, "uvs": uvs, "indices": fit_stream0}
+        draws, texture_draws = _walk_tail(r, raw)
+        if geom is not None:
+            geom["bone_draws"] = draws
+            geom["texture_draws"] = texture_draws
         meshes.append(
             {
                 "shader": path_b.decode("ascii"),
@@ -723,8 +741,14 @@ def _material_id(shader: str, filename: str = "") -> int:
     fn = filename.lower()
     if "ball" in fn or "ball" in name:
         return -1
+    if name == "ocolorspec_am.ssh" and Path(fn).name.startswith("drumcycle-"):
+        return 8
+    if name == "ocolorspecenvmap_am.ssh" and Path(fn).name in ("tom-heads02.so2", "bd-heads.so2"):
+        return 9
     if "rubber" in name:
         return 2
+    if "marimbaarm" in name:
+        return 7
     if "arm" in name:
         return 1
     if "cymbol" in name or "cymbal" in name:
@@ -733,7 +757,7 @@ def _material_id(shader: str, filename: str = "") -> int:
         return 1
     if "glow" in name:
         return 0
-    if "tubular" in fn or "colorspec" in name:
+    if "tubular" in fn:
         return 5
     if "string" in name or "monorail" in name:
         return 4
@@ -758,6 +782,11 @@ def export_gx(path: Path, data: bytes, mesh_filters: list[str], mesh_index: int,
     sols = _sols(path, data, mesh_filters, bars, scene)
     # material -> (positions, normals, local indices)
     groups: dict[int, tuple[list, list, list]] = {}
+    from instrument_motion import bone_ids, bone_tracks, rigid_parts
+    bones = {}
+    if scene and path.suffix.lower() == ".ati":
+        with zipfile.ZipFile(path) as archive:
+            bones = bone_ids(bone_tracks(archive))
     bar_pos: list[tuple[float, float, float]] = []
     for name, blob in sols:
         obj = parse_object(blob, keep_geom=True)
@@ -769,42 +798,59 @@ def export_gx(path: Path, data: bytes, mesh_filters: list[str], mesh_index: int,
             geom = mesh["geom"]
             if geom is None:
                 continue
-            positions = geom["positions"]
-            normals = geom["normals"]
-            if not positions or not normals or len(positions) != len(normals):
-                continue
-            if is_textured_surface(mesh):
-                continue
-            mat = _material_id(mesh["shader"], name)
-            if mat < 0:
-                continue
-            if mat not in groups:
-                groups[mat] = ([], [], [])
-            base = len(groups[mat][0])
-            indices = [i + base for i in geom["indices"]]
-            require(max(indices) < base + len(positions), f"{name} index exceeds its vertices")
-            require(base + len(positions) <= 65535, f"material {mat} exceeds u16 vertices")
-            groups[mat][0].extend(positions)
-            groups[mat][1].extend(normals)
-            groups[mat][2].extend(indices)
-            if mat == 0:
-                bar_pos.extend(positions)
+            if scene and mesh["shader"].lower().endswith("gvlight.ssh"):
+                continue  # Prelit static proxy for the skinned surface.
+            for bone, geom in rigid_parts(geom, bones.get(Path(name).name, 0)):
+                positions = geom["positions"]
+                normals = geom["normals"]
+                if not positions or not normals or len(positions) != len(normals):
+                    continue
+                if is_textured_surface(mesh):
+                    continue
+                mat = _material_id(mesh["shader"], name)
+                if mat < 0:
+                    continue
+                if scene and Path(name).name == "MonoRail-00.so2":
+                    mat |= 0x80
+                mat |= bone << 8
+                if mat not in groups:
+                    groups[mat] = ([], [], [])
+                base = len(groups[mat][0])
+                indices = [i + base for i in geom["indices"]]
+                require(max(indices) < base + len(positions), f"{name} index exceeds its vertices")
+                require(base + len(positions) <= 65535, f"material {mat} exceeds u16 vertices")
+                groups[mat][0].extend(positions)
+                groups[mat][1].extend(normals)
+                groups[mat][2].extend(indices)
+                if (mat & 255) == 0:
+                    bar_pos.extend(positions)
     require(bar_pos, "export has no marimba bar positions")
     centroid = tuple(sum(p[i] for p in bar_pos) / len(bar_pos) for i in range(3))
     eye, target, fov = _opening_camera(centroid)
     order = sorted(groups)
     raw = bytearray()
-    raw += struct.pack(">4sII", b"AMSC", 2, len(order))
+    raw += struct.pack(">4sII", b"AMSC", 3 if scene else 2, len(order))
     raw += struct.pack(">7f", eye[0], eye[1], eye[2], target[0], target[1], target[2], fov)
     for mat in order:
         positions, normals, indices = groups[mat]
+        if scene:
+            from export_room import build_dl, q16
+            dl = build_dl(indices, 0, 2)
+            raw.extend(struct.pack(">III", mat, len(positions), len(dl)))
+            raw.extend(bytes((-len(raw)) % 32))
+            for pos, normal in zip(positions, normals):
+                raw.extend(struct.pack(">6h", *(q16(x, 64) for x in pos),
+                                       *(q16(x, 16384) for x in normal)))
+            raw.extend(bytes((-len(raw)) % 32))
+            raw.extend(dl)
+            continue
         raw += struct.pack(">III", mat, len(positions), len(indices))
         for pos, nrm in zip(positions, normals):
             raw += struct.pack(">6f", pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2])
         for index in indices:
             raw += struct.pack(">H", index)
     magic, version, ng = struct.unpack_from(">4sII", raw)
-    require(magic == b"AMSC" and version == 2 and ng == len(order), "export header failed readback")
+    require(magic == b"AMSC" and version == (3 if scene else 2) and ng == len(order), "export header failed readback")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(raw)
     counts = " ".join(f"mat{mat}:{len(groups[mat][0])}v/{len(groups[mat][2])}i" for mat in order)

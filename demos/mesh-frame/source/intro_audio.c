@@ -14,6 +14,10 @@
 #include "animusic_intro_bin.h"
 #include "intro_audio.h"
 
+/* The nominal 48 kHz mixer clock measured 48042 samples per second
+ * against the ATI movie in a full GameCube/Dolphin audio capture. Use the
+ * same conversion for ASND pitch and picture time to preserve song tempo. */
+#define CUBE_MIXER_HZ 48042u
 #define PCM_FRAMES  (1152 * 8)
 #define PCM_BYTES   (PCM_FRAMES * 2 * (int)sizeof(s16))
 
@@ -28,7 +32,7 @@ static s32 rate;
 static int primed;
 static int slot;
 static int alive;
-static u32 samples_queued;
+static u32 start_sample;
 
 static void rewind_decoder(void)
 {
@@ -115,27 +119,25 @@ void intro_audio_start(void)
 
 	ASND_Init();
 	ASND_Pause(0);
-	if (ASND_SetVoice(0, VOICE_STEREO_16BIT_BE, rate, 0, pcm[0], pcm_bytes[0], 255, 255, NULL) != SND_OK) {
+	if (ASND_SetVoice(0, VOICE_STEREO_16BIT_BE, (rate * 48000u + CUBE_MIXER_HZ/2) / CUBE_MIXER_HZ, 0, pcm[0], pcm_bytes[0], 255, 255, NULL) != SND_OK) {
 		SYS_Report("mesh-frame: intro audio voice rejected\n");
 		return;
 	}
 	alive = 1;
 	primed = 0;
 	slot = 1;
-	/* One buffer is in the voice. The picture clock trails it by a buffer. */
-	samples_queued = (u32)pcm_bytes[0] / 4u;
+	start_sample = ASND_GetSampleCounter();
 	SYS_Report("mesh-frame: intro audio %u bytes rate %d\n",
 		(u32)animusic_intro_bin_size, rate);
 }
 
 f32 intro_audio_time(void)
 {
-	u32 heard;
-
-	if (!alive || rate < 8000)
-		return 0.0f;
-	heard = samples_queued > (u32)PCM_FRAMES ? samples_queued - (u32)PCM_FRAMES : 0;
-	return (f32)heard / (f32)rate;
+	if (!alive)
+		return -1.0f;
+	/* ASND fixes the output device at 48 kHz. Both picture and music
+	 * advance on that clock, including across dropped video retraces. */
+	return (f32)(ASND_GetSampleCounter() - start_sample) / CUBE_MIXER_HZ;
 }
 
 void intro_audio_restart(void)
@@ -148,14 +150,14 @@ void intro_audio_restart(void)
 		alive = 0;
 		return;
 	}
-	if (ASND_SetVoice(0, VOICE_STEREO_16BIT_BE, rate, 0, pcm[0], pcm_bytes[0], 255, 255, NULL) != SND_OK) {
+	if (ASND_SetVoice(0, VOICE_STEREO_16BIT_BE, (rate * 48000u + CUBE_MIXER_HZ/2) / CUBE_MIXER_HZ, 0, pcm[0], pcm_bytes[0], 255, 255, NULL) != SND_OK) {
 		SYS_Report("mesh-frame: intro audio restart rejected\n");
 		alive = 0;
 		return;
 	}
 	primed = 0;
 	slot = 1;
-	samples_queued = (u32)pcm_bytes[0] / 4u;
+	start_sample = ASND_GetSampleCounter();
 }
 
 void intro_audio_pump(void)
@@ -165,7 +167,6 @@ void intro_audio_pump(void)
 	if (!primed) {
 		if (ASND_AddVoice(0, pcm[1], pcm_bytes[1]) == SND_OK) {
 			primed = 1;
-			samples_queued += (u32)pcm_bytes[1] / 4u;
 		}
 		slot = 0;
 		return;
@@ -174,6 +175,5 @@ void intro_audio_pump(void)
 		return;
 	if (ASND_AddVoice(0, pcm[slot], pcm_bytes[slot]) != SND_OK)
 		return;
-	samples_queued += (u32)pcm_bytes[slot] / 4u;
 	slot ^= 1;
 }
