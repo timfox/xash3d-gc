@@ -768,26 +768,43 @@ extern const char *g_buildcommit, *g_buildmainui, *g_buildmainui_pin;
 =============
 OSK_DrawBuildStamp
 
-A small build stamp in the lower right corner while the menu is up: the engine commit and the
-mainui commit that was built. A disc that shows an old stamp carries old UI. A mainui that is not
-the commit the engine pins, or has local changes, is marked with a red "!".
+The engine commit and the mainui commit that was built. On GameCube the retail
+title has no line along the bottom; the pair is one host line instead. Elsewhere
+it is drawn in the lower right while the menu is up. A mainui that is not the
+commit the engine pins, or has local changes, is marked with a "!".
 =============
 */
 void OSK_DrawBuildStamp( void )
 {
-	static const rgba_t dim = { 255, 176, 0, 170 };
-	static const rgba_t bad = { 255, 60, 40, 255 };
-	const float sx = refState.width / 640.0f, sy = refState.height / 480.0f;
 	const qboolean mismatch = Q_strcmp( g_buildmainui, g_buildmainui_pin ) != 0;
 	char text[64];
-	int w;
 
 	if( cls.key_dest != key_menu )
 		return;
 
 	Q_snprintf( text, sizeof( text ), "E %.10s  UI %s%s", g_buildcommit, g_buildmainui, mismatch ? " !" : "" );
-	w = OSK_TextWidthFp( text, 2 );
-	OSK_TextFp( sx, sy, 640 - w - 8, 480 - 20, text, mismatch ? bad : dim, 2 );
+
+#if XASH_GAMECUBE
+	/* Retail title: no build line on the plate. One host line keeps the pair. */
+	{
+		static qboolean logged;
+
+		if( !logged )
+		{
+			logged = true;
+			Con_Reportf( "Xash3D GameCube: build stamp %s\n", text );
+		}
+	}
+#else
+	{
+		static const rgba_t dim = { 255, 176, 0, 170 };
+		static const rgba_t bad = { 255, 60, 40, 255 };
+		const float sx = refState.width / 640.0f, sy = refState.height / 480.0f;
+		int w = OSK_TextWidthFp( text, 2 );
+
+		OSK_TextFp( sx, sy, 640 - w - 8, 480 - 20, text, mismatch ? bad : dim, 2 );
+	}
+#endif
 }
 
 qboolean OSK_IsOpen( void )
