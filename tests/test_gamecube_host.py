@@ -304,6 +304,33 @@ probe_collect_exit_status "$child"
 		# return NULL based on a name-only hit-cache entry.
 		self.assertNotIn("FS_FindHitCached( name )", searchpath)
 
+	def test_gcmap_bsp_open_uses_static_slot_and_map_buffer(self) -> None:
+		"""A -gcmap boot opens the pk3 BSP without a heap file_t and reads it in chunks."""
+		sys_c = (ROOT / "filesystem/sys.c").read_text(encoding="utf-8")
+		header = (ROOT / "filesystem/filesystem_internal.h").read_text(encoding="utf-8")
+		io_c = (ROOT / "filesystem/io.c").read_text(encoding="utf-8")
+		model = (ROOT / "engine/common/model.c").read_text(encoding="utf-8")
+		helper = sys_c.split("static qboolean FS_GCLowMemBoot", 1)[1].split("}", 1)[0]
+		self.assertIn('"-gcmap"', helper)
+		self.assertIn('"-gcnewgame"', helper)
+		open_handle = sys_c.split("file_t *FS_OpenHandle", 1)[1].split("FS_SetCurrentDirectory", 1)[0]
+		self.assertIn("FS_GCLowMemBoot()", open_handle)
+		self.assertIn("FILE_GC_BSP_STATIC", open_handle)
+		self.assertIn("64 * 1024", open_handle)
+		self.assertIn("FILE_GC_BORROWED_FD", open_handle)
+		self.assertIn("FS_GCDropOpened", open_handle)
+		self.assertIn("FILE_GC_BORROWED_FD", header)
+		close_body = io_c.split("int FS_Close", 1)[1].split("FS_Flush", 1)[0]
+		self.assertIn("FILE_GC_BORROWED_FD", close_body)
+		reserved = model.split("map load using reserved buffer", 1)[0]
+		self.assertIn("32 * 1024", reserved[-800:])
+		self.assertIn("GC_BorrowMapLoadBuffer", reserved[-1200:])
+		bmodel = (ROOT / "engine/common/mod_bmodel.c").read_text(encoding="utf-8")
+		handler = bmodel.split("Mod_LoadEntities_splitstr_handler", 1)[1].split("Mod_LoadEntities", 1)[0]
+		self.assertIn("gc_wadlist_slot", handler)
+		self.assertIn("GC_WADLIST_SLOTS", handler)
+		self.assertIn("GC_MapLoadMemoryOpt()", handler)
+
 	def test_file_exists_and_load_file_share_the_same_filesystem_api(self) -> None:
 		engine = (ROOT / "engine/common/filesystem_engine.c").read_text(encoding="utf-8")
 		load_body = engine.split("byte *FS_LoadFile(", 1)[1].split("}", 1)[0]

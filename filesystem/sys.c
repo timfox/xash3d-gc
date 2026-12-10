@@ -89,6 +89,38 @@ void GC_BspFileRelease( file_t *f )
 		memset( f, 0, sizeof( *f ));
 	}
 }
+
+/* Smoke (-gcmap), New Game, menu play-start, and listen boots all reach
+ * map load with the heap under a few kilobytes. */
+static qboolean FS_GCLowMemBoot( void )
+{
+	return Sys_CheckParm( "-gcnewgame" )
+		|| Sys_CheckParm( "-gcmap" )
+		|| Sys_CheckParm( "-gcmenuplaystart" )
+		|| Sys_CheckParm( "-gclistenserver" );
+}
+
+/* Drop a file_t opened under the low-memory fallback. A borrowed fd is the
+ * archive's own descriptor, so closing it would close the pk3. */
+static void FS_GCDropOpened( file_t *file )
+{
+	if( !file )
+		return;
+	if( file->handle >= 0 && !FBitSet( file->flags, FILE_GC_BORROWED_FD ))
+		close( file->handle );
+	file->handle = -1;
+	if( FBitSet( file->flags, FILE_GC_BSP_STATIC ))
+	{
+		GC_BspFileRelease( file );
+		return;
+	}
+	if( FBitSet( file->flags, FILE_SYS_MALLOC ))
+	{
+		free( file );
+		return;
+	}
+	Mem_Free( file );
+}
 #endif
 
 #if !defined( O_BINARY )
@@ -462,10 +494,7 @@ file_t *FS_SysOpen( const char *filepath, const char *mode )
 	/* G278: post-G36 FileSystem pool is often exhausted (~2 KiB file_t soft-fails).
 	 * Intro VO + CapFaces tip-safe SFX need an open fd; try libc, then static slots.
 	 * Listen/WorldDL boots use -gcmap (not -gcnewgame) — same tip starvation. */
-	if( !file && ( Sys_CheckParm( "-gcnewgame" )
-		|| Sys_CheckParm( "-gcmap" )
-		|| Sys_CheckParm( "-gcmenuplaystart" )
-		|| Sys_CheckParm( "-gclistenserver" )))
+	if( !file && FS_GCLowMemBoot())
 	{
 		const qboolean tip_sfx =
 			( Q_stristr( filepath, "/media/sfx_" ) != NULL )
@@ -548,10 +577,11 @@ file_t *FS_OpenHandle( searchpath_t *searchpath, int handle, fs_offset_t offset,
 	file_t *file = (file_t *)Mem_Calloc( fs_mempool, sizeof( file_t ));
 
 #if XASH_GAMECUBE
-	/* ZIP/P filesystem subhandles are short-lived but still need a file_t.
-	 * During low-memory BSP startup the pool may be fragmented even when the
-	 * libc heap can satisfy this small allocation. */
-	if( !file && Sys_CheckParm( "-gcnewgame" ))
+	/* A pk3 member (the smoke BSP lives in gamecube-bootstrap.pk3) needs a
+	 * file_t before any byte can be read into the map-load buffer. The pool
+	 * request is ~2 KiB and soft-fails once the heap is under that. libc
+	 * malloc hits the same heap. A map-sized member then takes the static slot. */
+	if( !file && FS_GCLowMemBoot())
 	{
 		file = (file_t *)calloc( 1, sizeof( *file ));
 		if( file )
@@ -560,13 +590,14 @@ file_t *FS_OpenHandle( searchpath_t *searchpath, int handle, fs_offset_t offset,
 			Con_Reportf( "Xash3D GameCube: FS_OpenHandle malloc fallback offset=%lu len=%lu\n",
 				(unsigned long)offset, (unsigned long)len );
 		}
-		else if( !s_gc_bsp_file_busy )
+		else if( !s_gc_bsp_file_busy
+			&& ( Sys_CheckParm( "-gcnewgame" ) || len >= (fs_offset_t)( 64 * 1024 )))
 		{
 			memset( &s_gc_bsp_file, 0, sizeof( s_gc_bsp_file ));
 			file = &s_gc_bsp_file;
 			s_gc_bsp_file_busy = true;
 			SetBits( file->flags, FILE_GC_BSP_STATIC );
-			Con_Reportf( "Xash3D GameCube: G278 FS_OpenHandle BSP static fallback offset=%lu len=%lu\n",
+			Con_Reportf( "Xash3D GameCube: FS_OpenHandle BSP static slot offset=%lu len=%lu\n",
 				(unsigned long)offset, (unsigned long)len );
 		}
 	}
@@ -589,14 +620,38 @@ file_t *FS_OpenHandle( searchpath_t *searchpath, int handle, fs_offset_t offset,
 
 	if( file->handle < 0 )
 	{
-		Con_Printf( S_ERROR "%s: couldn't create fd for %s:0x%lx: %s\n", __func__, searchpath->filename, (long)offset, strerror( errno ));
-		Mem_Free( file );
-		return NULL;
+#if XASH_GAMECUBE
+		/* dup can fail when MEM1 is this tight. Reading still works if this
+		 * handle shares the archive fd and seeks before every read. */
+		if( handle >= 0 && ( FBitSet( file->flags, FILE_GC_BSP_STATIC )
+			|| FBitSet( file->flags, FILE_SYS_MALLOC )))
+		{
+			file->handle = handle;
+			SetBits( file->flags, FILE_GC_BORROWED_FD );
+			Con_Reportf( "Xash3D GameCube: FS_OpenHandle shares archive fd offset=%lu len=%lu\n",
+				(unsigned long)offset, (unsigned long)len );
+		}
+		else
+#endif
+		{
+			Con_Printf( S_ERROR "%s: couldn't create fd for %s:0x%lx: %s\n", __func__, searchpath->filename, (long)offset, strerror( errno ));
+#if XASH_GAMECUBE
+			FS_GCDropOpened( file );
+#else
+			Mem_Free( file );
+#endif
+			return NULL;
+		}
 	}
 
 	if( lseek( file->handle, offset, SEEK_SET ) == -1 )
 	{
+#if XASH_GAMECUBE
+		FS_GCDropOpened( file );
+#else
+		close( file->handle );
 		Mem_Free( file );
+#endif
 		return NULL;
 	}
 #endif // !XASH_REDUCE_FD

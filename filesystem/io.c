@@ -207,7 +207,11 @@ int FS_Close( file_t *file )
 
 	FS_BackupFileName( file, NULL, 0 );
 
-	if( file->handle >= 0 )
+	if( file->handle >= 0
+#if XASH_GAMECUBE
+		&& !FBitSet( file->flags, FILE_GC_BORROWED_FD )
+#endif
+		)
 	{
 		if( close( file->handle ))
 			return EOF;

@@ -2830,8 +2830,23 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
 			}
 			else if( f && ( buf = GC_BorrowMapLoadBuffer( (size_t)filesize )) != NULL )
 			{
+				/* A single read of a stored pk3 member short-reads on the
+				 * disc once the payload is past a few dozen kilobytes. */
+				fs_offset_t total = 0;
+				const fs_offset_t chunk_size = 32 * 1024;
+
 				FS_Seek( f, 0, SEEK_SET );
-				length = FS_Read( f, buf, filesize );
+				while( total < filesize )
+				{
+					fs_offset_t remaining = filesize - total;
+					fs_offset_t request = remaining > chunk_size ? chunk_size : remaining;
+					fs_offset_t got = FS_Read( f, buf + total, (size_t)request );
+
+					if( got != request )
+						break;
+					total += got;
+				}
+				length = total;
 				if( length == filesize )
 				{
 					Con_Reportf( "Xash3D GameCube: map load using reserved buffer %s\n",
@@ -2839,6 +2854,8 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
 				}
 				else
 				{
+					Con_Reportf( S_ERROR "Xash3D GameCube: map load reserved buffer short read got=%li need=%li\n",
+						(long)total, (long)filesize );
 					GC_ReleaseMapLoadBuffer( buf );
 					buf = NULL;
 					length = 0;

@@ -4438,6 +4438,29 @@ static void Mod_LoadSubmodels( model_t *mod, dbspmodel_t *bmod )
 	}
 }
 
+#if XASH_GAMECUBE
+/* Half-Life worldspawn lists a handful of WADs. Growing that list on the
+ * zone fails once the heap is under a kilobyte (c0a0e, 408 bytes free). */
+#define GC_WADLIST_SLOTS 16
+static wadentry_t gc_wadlist_slot[GC_WADLIST_SLOTS];
+
+static void Mod_ClearWadList( void )
+{
+	if( world.wadlist && world.wadlist != gc_wadlist_slot )
+		Mem_Free( world.wadlist );
+	memset( gc_wadlist_slot, 0, sizeof( gc_wadlist_slot ));
+	world.wadlist = NULL;
+	world.wadcount = 0;
+}
+#else
+static void Mod_ClearWadList( void )
+{
+	Mem_Free( world.wadlist );
+	world.wadlist = NULL;
+	world.wadcount = 0;
+}
+#endif
+
 static int Mod_LoadEntities_splitstr_handler( char *prev, char *next, void *userdata )
 {
 	world_static_t *w = userdata;
@@ -4468,6 +4491,24 @@ static int Mod_LoadEntities_splitstr_handler( char *prev, char *next, void *user
 		int num = w->wadcount++;
 
 		// FIXME: that's right, it goes into host.mempool!
+#if XASH_GAMECUBE
+		if( GC_MapLoadMemoryOpt() )
+		{
+			if( w->wadcount > GC_WADLIST_SLOTS )
+			{
+				w->wadcount--;
+				Con_Reportf( S_WARN "Xash3D GameCube: wad list full, skipped %s\n", wad );
+				return 0;
+			}
+			if( w->wadlist != gc_wadlist_slot )
+			{
+				if( w->wadlist )
+					Mem_Free( w->wadlist );
+				w->wadlist = gc_wadlist_slot;
+			}
+		}
+		else
+#endif
 		w->wadlist = Mem_Realloc( host.mempool, w->wadlist, w->wadcount * sizeof( *w->wadlist ));
 
 		Q_strncpy( w->wadlist[num].name, wad, sizeof( w->wadlist[num].name ));
@@ -4646,9 +4687,7 @@ static void Mod_LoadEntities( model_t *mod, const dbspmodel_t *bmod )
 		char *wfile = (char *)mod->entities;
 		qboolean in_world = false;
 
-		Mem_Free( world.wadlist );
-		world.wadlist = NULL;
-		world.wadcount = 0;
+		Mod_ClearWadList();
 		while(( wfile = COM_ParseFile( wfile, token, sizeof( token ))) != NULL )
 		{
 			if( !in_world )
@@ -4684,9 +4723,7 @@ static void Mod_LoadEntities( model_t *mod, const dbspmodel_t *bmod )
 	Mem_Free( world.message );
 	world.message = NULL;
 
-	Mem_Free( world.wadlist );
-	world.wadlist = NULL;
-	world.wadcount = 0;
+	Mod_ClearWadList();
 
 	world.litwater_minlight = -1;
 	world.litwater_scale = -1.0f;
