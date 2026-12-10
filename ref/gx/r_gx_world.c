@@ -6685,7 +6685,19 @@ typedef struct
 } gc_prop_model_t;
 
 static unsigned gc_prop_aram;
-static int gc_prop_state;	/* 0 untried, 1 ready, -1 absent */
+static int gc_prop_state;	/* 0 untried, 2 copying the pack, 3 copying textures, 1 ready, -1 absent */
+/* The pack is about 3.8 MB and the textures 1.2 MB. Copying both in the first
+ * world frame held the shoreline (watchdog: stage still "pre-CapFaces").
+ * One slice a picture, and not until the second picture is up: a slice
+ * between those two pictures was the opening gap. */
+#define GC_PROP_SLICE		(128u * 1024u)
+static file_t *gc_prop_file;
+static u32 gc_prop_hdr[8];
+static u32 gc_prop_file_size;
+static u32 gc_prop_copied;
+static int gc_prop_slices;
+static u64 gc_prop_copy_t0;
+static int gc_prop_pump_frame = -1;
 static u16 gc_prop_ninst;
 static u32 gc_prop_ntris, gc_prop_dl_base;
 /* Far-LOD region: the tail of the pack. Kept resident in the map arena
@@ -6878,8 +6890,10 @@ static byte gc_prop_grey[32] __attribute__(( aligned( 32 ))) = {
 static GXTexObj gc_prop_grey_obj;
 static qboolean gc_prop_grey_ready;
 
-static void R_GXPropLoad( void );
-static void R_GXPropLoadTex( void );
+static void R_GXPropPump( void );
+static qboolean R_GXPropTexOpen( void );
+static void R_GXPropTexSlice( void );
+int R_GXOpeningPictures( void );
 
 static float R_GXPropD2( const float *org, const s16 mins[3], const s16 maxs[3] )
 {
@@ -7022,80 +7036,144 @@ static void R_GXPropMapCheck( void )
 	memset( gc_prop_slot_hint, 0, sizeof( gc_prop_slot_hint ));
 	Q_strncpy( gc_prop_map, base, sizeof( gc_prop_map ));
 	gc_prop_map_owned = Q_stricmp( base, "d2_lostcoast" ) != 0;
+	if( gc_prop_file )
+	{
+		gEngfuncs.fsapi->Close( gc_prop_file );
+		gc_prop_file = NULL;
+	}
+	gc_prop_copied = 0;
+	gc_prop_slices = 0;
+	gc_prop_pump_frame = -1;
 	gc_prop_state = 0;
 }
 
-static void R_GXPropLoad( void )
+static void R_GXPropCopyFail( void )
 {
-	file_t *f;
-	u32 hdr[8];
-	u32 size, off;
+	if( gc_prop_file )
+	{
+		gEngfuncs.fsapi->Close( gc_prop_file );
+		gc_prop_file = NULL;
+	}
+	gc_prop_aram = 0;
+	gc_prop_state = -1;
+}
 
+static void R_GXPropPump( void )
+{
+	u32 hdr[8];
+	u32 size;
 	char path[96];
 
-	gc_prop_state = -1;
-	if( gc_prop_map_owned && gEngfuncs.Sys_CheckParm( "-gcnoproppack" ))
+	if( gc_prop_state == 1 || gc_prop_state < 0 )
 		return;
-	Q_snprintf( path, sizeof( path ), "media/gp_%s.gcp", gc_prop_map );
-	f = gEngfuncs.fsapi->Open( path, "rb", false );
-	if( !f )
+	/* The first two pictures stay clear of this file. A slice between them
+	 * was measured: the shoreline came back 443 ms after the plaque. */
+	if( R_GXOpeningPictures() )
 	{
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack missing (%s)\n", path );
-		return;
-	}
-	if( gEngfuncs.fsapi->Read( f, hdr, 32 ) != 32
-		|| hdr[0] != GC_PROP_MAGIC || (( hdr[1] >> 16 ) < 6 || ( hdr[1] >> 16 ) > 10 ))
-	{
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack reject (want v6 to v9)\n" );
-		gEngfuncs.fsapi->Close( f );
-		return;
-	}
-	gc_prop_ninst = (u16)( hdr[1] & 0xffffu );
-	gc_prop_nmodels = (u16)( hdr[2] >> 16 );
-	gc_prop_dl_base = hdr[5];
-	gc_prop_far_base = hdr[7];
-	gc_prop_far_mem = NULL;
-	gc_prop_far_tried = false;
-	gc_prop_flight_model = (u16)( hdr[6] >> 16 );
-	gc_prop_walk_model = (u16)( hdr[6] & 0xffffu );
-	gEngfuncs.fsapi->Seek( f, 0, SEEK_END );
-	size = (u32)gEngfuncs.fsapi->Tell( f );
-	if( gc_prop_ninst == 0 || gc_prop_ninst > ( gc_prop_map_owned ? GC_PROP_MAX_INST_BIG : GC_PROP_MAX_INST )
-		|| gc_prop_nmodels == 0 || gc_prop_nmodels > GC_PROP_MAX_MODELS
-		|| hdr[3] != 32u || ( hdr[4] & 31u ) || ( gc_prop_dl_base & 31u )
-		|| ( size & 31u ) || gc_prop_dl_base > size
-		|| ( gc_prop_far_base & 31u ) || gc_prop_far_base < gc_prop_dl_base || gc_prop_far_base > size )
-	{
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack bad layout\n" );
-		gEngfuncs.fsapi->Close( f );
-		return;
-	}
-	gc_prop_far_size = size - gc_prop_far_base;
-	/* Lost Coast keeps its pack for the session. Any other map's pack is
-	 * this map's only: its block goes back when the map changes. */
-	gc_prop_aram = gc_prop_map_owned ? GC_AramAllocTagged( size, false, "props" ) : GC_AramReserve( size );
-	if( !gc_prop_aram )
-	{
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack no ARAM (%u Kb)\n", size / 1024u );
-		gEngfuncs.fsapi->Close( f );
-		return;
-	}
-	gEngfuncs.fsapi->Seek( f, 0, SEEK_SET );
-	for( off = 0; off < size; off += sizeof( gc_prop_bounce ))
-	{
-		u32 n = size - off;
+		static int waited;
 
-		if( n > sizeof( gc_prop_bounce ))
-			n = sizeof( gc_prop_bounce );
-		if( gEngfuncs.fsapi->Read( f, gc_prop_bounce, n ) != (fs_offset_t)n )
+		if( !waited )
 		{
-			gEngfuncs.fsapi->Close( f );
-			gc_prop_aram = 0;
+			waited = 1;
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack waits for the second picture\n" );
+		}
+		return;
+	}
+	if( gc_prop_pump_frame == tr.framecount )
+		return;
+	gc_prop_pump_frame = tr.framecount;
+	GC_WatchdogMark( "prop pack" );
+	if( gc_prop_state == 3 )
+	{
+		R_GXPropTexSlice();
+		return;
+	}
+	if( gc_prop_state == 0 )
+	{
+		file_t *f;
+
+		gc_prop_state = -1;
+		if( gc_prop_map_owned && gEngfuncs.Sys_CheckParm( "-gcnoproppack" ))
+			return;
+		Q_snprintf( path, sizeof( path ), "media/gp_%s.gcp", gc_prop_map );
+		f = gEngfuncs.fsapi->Open( path, "rb", false );
+		if( !f )
+		{
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack missing (%s)\n", path );
 			return;
 		}
-		GC_AramTransfer( gc_prop_aram + off, gc_prop_bounce, n, true );
+		if( gEngfuncs.fsapi->Read( f, hdr, 32 ) != 32
+			|| hdr[0] != GC_PROP_MAGIC || (( hdr[1] >> 16 ) < 6 || ( hdr[1] >> 16 ) > 10 ))
+		{
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack reject (want v6 to v9)\n" );
+			gEngfuncs.fsapi->Close( f );
+			return;
+		}
+		gc_prop_ninst = (u16)( hdr[1] & 0xffffu );
+		gc_prop_nmodels = (u16)( hdr[2] >> 16 );
+		gc_prop_dl_base = hdr[5];
+		gc_prop_far_base = hdr[7];
+		gc_prop_far_mem = NULL;
+		gc_prop_far_tried = false;
+		gc_prop_flight_model = (u16)( hdr[6] >> 16 );
+		gc_prop_walk_model = (u16)( hdr[6] & 0xffffu );
+		gEngfuncs.fsapi->Seek( f, 0, SEEK_END );
+		size = (u32)gEngfuncs.fsapi->Tell( f );
+		if( gc_prop_ninst == 0 || gc_prop_ninst > ( gc_prop_map_owned ? GC_PROP_MAX_INST_BIG : GC_PROP_MAX_INST )
+			|| gc_prop_nmodels == 0 || gc_prop_nmodels > GC_PROP_MAX_MODELS
+			|| hdr[3] != 32u || ( hdr[4] & 31u ) || ( gc_prop_dl_base & 31u )
+			|| ( size & 31u ) || gc_prop_dl_base > size
+			|| ( gc_prop_far_base & 31u ) || gc_prop_far_base < gc_prop_dl_base || gc_prop_far_base > size )
+		{
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack bad layout\n" );
+			gEngfuncs.fsapi->Close( f );
+			return;
+		}
+		gc_prop_far_size = size - gc_prop_far_base;
+		/* Lost Coast keeps its pack for the session. Any other map's pack is
+		 * this map's only: its block goes back when the map changes. */
+		gc_prop_aram = gc_prop_map_owned ? GC_AramAllocTagged( size, false, "props" ) : GC_AramReserve( size );
+		if( !gc_prop_aram )
+		{
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: prop pack no ARAM (%u Kb)\n", size / 1024u );
+			gEngfuncs.fsapi->Close( f );
+			return;
+		}
+		memcpy( gc_prop_hdr, hdr, sizeof( gc_prop_hdr ));
+		gc_prop_file_size = size;
+		gc_prop_file = f;
+		gc_prop_copied = 0;
+		gc_prop_slices = 0;
+		gc_prop_copy_t0 = gettime();
+		gc_prop_state = 2;
+		gEngfuncs.fsapi->Seek( f, 0, SEEK_SET );
 	}
-	gEngfuncs.fsapi->Close( f );
+	{
+		u32 ncopy = 0;
+
+		gc_prop_slices++;
+		while( gc_prop_copied < gc_prop_file_size && ncopy < GC_PROP_SLICE )
+		{
+			u32 n = gc_prop_file_size - gc_prop_copied;
+
+			if( n > sizeof( gc_prop_bounce ))
+				n = sizeof( gc_prop_bounce );
+			if( gEngfuncs.fsapi->Read( gc_prop_file, gc_prop_bounce, n ) != (fs_offset_t)n )
+			{
+				R_GXPropCopyFail();
+				return;
+			}
+			GC_AramTransfer( gc_prop_aram + gc_prop_copied, gc_prop_bounce, n, true );
+			gc_prop_copied += n;
+			ncopy += n;
+		}
+		if( gc_prop_copied < gc_prop_file_size )
+			return;
+		gEngfuncs.fsapi->Close( gc_prop_file );
+		gc_prop_file = NULL;
+	}
+	memcpy( hdr, gc_prop_hdr, sizeof( hdr ));
+	size = gc_prop_file_size;
 	{
 		u32 bytes = gc_prop_ninst * (u32)sizeof( gc_prop_inst_t );
 		u32 i;
@@ -7237,12 +7315,14 @@ static void R_GXPropLoad( void )
 		? gc_prop_models[gc_prop_flight_model].tris : 0;
 	gc_prop_walk_count = gc_prop_walk_model < gc_prop_nmodels
 		? gc_prop_models[gc_prop_walk_model].tris : 0;
-	gc_prop_state = 1;
 	gEngfuncs.Con_Reportf(
-		"Xash3D GameCube: prop pack %s v%u inst=%u models=%u tris=%u aram=%u Kb flight=%u walk=%u\n",
+		"Xash3D GameCube: prop pack %s v%u inst=%u models=%u tris=%u aram=%u Kb flight=%u walk=%u over %d slices in %u ms\n",
 		gc_prop_map, hdr[1] >> 16, gc_prop_ninst, gc_prop_nmodels, gc_prop_ntris, size / 1024u,
-		gc_prop_flight_count, gc_prop_walk_count );
-	R_GXPropLoadTex();
+		gc_prop_flight_count, gc_prop_walk_count, gc_prop_slices,
+		(unsigned)ticks_to_millisecs( diff_ticks( gc_prop_copy_t0, gettime() )));
+	/* Textures stream on the following pictures. Props draw once they are in. */
+	if( !R_GXPropTexOpen() )
+		gc_prop_state = 1;
 }
 
 static u32 R_GXPropCmprBytes( u16 w, u16 h )
@@ -7252,31 +7332,30 @@ static u32 R_GXPropCmprBytes( u16 w, u16 h )
 
 /* pt_d2_lostcoast.gct: one CMPR chain per prop material. The whole file
  * stays in ARAM. A drawn material copies its 64×64 mip into a slot. */
-static void R_GXPropLoadTex( void )
+static qboolean R_GXPropTexOpen( void )
 {
 	file_t *f;
 	u32 hdr[3];
-	u32 size, off, data_ofs, i;
-	int s;
+	u32 size, data_ofs, i;
 
 	char path[96];
 
 	Q_snprintf( path, sizeof( path ), "media/pt_%s.gct", gc_prop_map );
 	f = gEngfuncs.fsapi->Open( path, "rb", false );
 	if( !f )
-		return;
+		return false;
 	if( gEngfuncs.fsapi->Read( f, hdr, 12 ) != 12 || hdr[0] != GC_WT_MAGIC
 		|| hdr[1] == 0 || hdr[1] > 127 )
 	{
 		gEngfuncs.fsapi->Close( f );
-		return;
+		return false;
 	}
 	gc_prop_nmat = (u16)hdr[1];
 	if( gEngfuncs.fsapi->Read( f, gc_prop_bounce, gc_prop_nmat * 28u ) != (fs_offset_t)( gc_prop_nmat * 28u ))
 	{
 		gEngfuncs.fsapi->Close( f );
 		gc_prop_nmat = 0;
-		return;
+		return false;
 	}
 	data_ofs = ( 12u + gc_prop_nmat * 28u + 31u ) & ~31u;
 	for( i = 0; i < gc_prop_nmat; i++ )
@@ -7297,30 +7376,58 @@ static void R_GXPropLoadTex( void )
 	{
 		gEngfuncs.Con_Reportf( "Xash3D GameCube: prop tex no ARAM (%u Kb)\n", size / 1024u );
 		gEngfuncs.fsapi->Close( f );
-		return;
+		return false;
 	}
 	gEngfuncs.fsapi->Seek( f, 0, SEEK_SET );
-	for( off = 0; off < size; off += sizeof( gc_prop_bounce ))
+	gc_prop_file = f;
+	gc_prop_file_size = size;
+	gc_prop_copied = 0;
+	gc_prop_slices = 0;
+	gc_prop_copy_t0 = gettime();
+	gc_prop_state = 3;
+	return true;
+}
+
+static void R_GXPropTexSlice( void )
+{
+	u32 ncopy = 0;
+	int s;
+
+	gc_prop_slices++;
+	while( gc_prop_copied < gc_prop_file_size && ncopy < GC_PROP_SLICE )
 	{
-		u32 n = size - off;
+		u32 n = gc_prop_file_size - gc_prop_copied;
 		fs_offset_t got;
 
 		if( n > sizeof( gc_prop_bounce ))
 			n = sizeof( gc_prop_bounce );
 		memset( gc_prop_bounce, 0, n );
-		got = gEngfuncs.fsapi->Read( f, gc_prop_bounce, n );
+		got = gEngfuncs.fsapi->Read( gc_prop_file, gc_prop_bounce, n );
 		if( got <= 0 )
+		{
+			gc_prop_copied = gc_prop_file_size;
 			break;
-		GC_AramTransfer( gc_prop_tex_aram + off, gc_prop_bounce, n, true );
+		}
+		GC_AramTransfer( gc_prop_tex_aram + gc_prop_copied, gc_prop_bounce, n, true );
+		gc_prop_copied += n;
+		ncopy += n;
 	}
-	gEngfuncs.fsapi->Close( f );
+	if( gc_prop_copied < gc_prop_file_size )
+		return;
+	if( gc_prop_file )
+	{
+		gEngfuncs.fsapi->Close( gc_prop_file );
+		gc_prop_file = NULL;
+	}
 	for( s = 0; s < GC_PROP_TEX_SLOTS_MAX; s++ )
 		gc_prop_slot_mat[s] = -1;
 	gc_prop_tex_nslots = GC_PROP_TEX_SLOTS;
 	gc_prop_texmem_extra = NULL;
 	gc_prop_texmem_tried = false;
-	gEngfuncs.Con_Reportf( "Xash3D GameCube: prop tex mats=%u aram=%u Kb\n",
-		gc_prop_nmat, size / 1024u );
+	gc_prop_state = 1;
+	gEngfuncs.Con_Reportf( "Xash3D GameCube: prop tex mats=%u aram=%u Kb over %d slices in %u ms\n",
+		gc_prop_nmat, gc_prop_file_size / 1024u, gc_prop_slices,
+		(unsigned)ticks_to_millisecs( diff_ticks( gc_prop_copy_t0, gettime() )));
 }
 
 
@@ -8794,8 +8901,7 @@ void R_GXPropDrawHorizon( const float *org )
 	float ftmp;
 
 	R_GXPropMapCheck();
-	if( gc_prop_state == 0 )
-		R_GXPropLoad();
+	R_GXPropPump();
 	if( gc_prop_state != 1 || !org || gEngfuncs.Sys_CheckParm( "-gcpropnohorizon" ))
 		return;
 	order = gc_prop_order;
@@ -8936,8 +9042,7 @@ static void R_GXPropDraw( const float *org )
 	int i, drawn = 0, near = 0;
 
 	R_GXPropMapCheck();
-	if( gc_prop_state == 0 )
-		R_GXPropLoad();
+	R_GXPropPump();
 	if( gc_prop_state != 1 || !org || gEngfuncs.Sys_CheckParm( "-gcpropnonear" ))
 		return;
 	R_GXPropCellsUpdate( org );
@@ -10850,6 +10955,9 @@ int R_GXDrawNewGameCapFaces( void )
 	/* Prefer full PVS cluster DLs over CapFaces lean densify / live emit. */
 	if( GC_UseGxWorldDraw() && WORLDMODEL && R_GXWorldDLActive())
 	{
+		/* The world DL file is in. The prop pack used to copy in this same
+		 * stretch, and the two together tripped the 5s stall line. */
+		GC_WatchdogMark( "GX world: world DL" );
 		if( !logged_route )
 		{
 			logged_route = true;
