@@ -511,7 +511,8 @@ static void GC_EnableProbeInputFallback( void )
 		GC_PAD_PREFERRED + 1 );
 	Con_Reportf( "Xash3D GameCube: input polling active\n" );
 	gc_input_logged = true;
-	Cvar_SetValue( "gc_menu_probe_auto", Sys_CheckParm( "-gcmenuauto" ) ? 1.0f : 0.0f );
+	/* -gcmenuauto dwells on the title and presses New Game itself.
+	 * gc_menu_probe_auto opens Options instead, which covered that plate. */
 }
 
 /*
@@ -1357,9 +1358,14 @@ int Platform_JoyInit( void )
 	 * "localization begin resource/valve_english.txt".  Dropped in 69246f37ba. */
 	Cvar_Get( "gc_menuplaystart", "0", 0,
 		"1 when -gcmenuplaystart: lean menu art so New Game fits MEM1 tip" );
+	/* Retail title (-gcmenuauto) still opens the main menu. The bulky
+	 * localisation files stay off; the coast plate does not. */
+	Cvar_Get( "gc_menuauto", "0", 0,
+		"1 when -gcmenuauto: retail title is up, so valve/mainui localisation stays off" );
 	Cvar_SetValue( "gc_menu_ready", 0.0f );
 	Cvar_SetValue( "gc_menu_probe_auto", 0.0f );
 	Cvar_SetValue( "gc_menuplaystart", Sys_CheckParm( "-gcmenuplaystart" ) ? 1.0f : 0.0f );
+	Cvar_SetValue( "gc_menuauto", Sys_CheckParm( "-gcmenuauto" ) ? 1.0f : 0.0f );
 	gc_bindings_applied = false;
 	gc_probe_action_stage = 0;
 	gc_probe_action_time = 0.0;

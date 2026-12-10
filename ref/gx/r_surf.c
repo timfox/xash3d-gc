@@ -1143,6 +1143,9 @@ void R_DrawSurfaceBlock8_mip3( void )
 }
 
 // ============================================================================
+#if XASH_GAMECUBE
+static void R_FreeGameCubeSurfaceCache( void );
+#endif
 /*
 ================
 R_InitCaches
@@ -1193,6 +1196,24 @@ void R_InitCaches( void )
 		if( gEngfuncs.Sys_CheckParm( "-gcmap" ))
 			R_TryInitGcmapSurfaceCache();
 		return;
+	}
+	/* Retail title (-gcmenuauto): the first call is the menu. The software
+	 * surface cache stays off until the map load asks again, so the coast
+	 * plate can decode. A later call (after New Game) allocates as usual. */
+	if( gEngfuncs.Sys_CheckParm( "-gcmenuauto" ))
+	{
+		static qboolean gc_title_cache_deferred;
+
+		if( !gc_title_cache_deferred )
+		{
+			gc_title_cache_deferred = true;
+			R_FreeGameCubeSurfaceCache();
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: title menu defers surface cache\n" );
+			return;
+		}
+		/* Map is in. Same compact cache as the worldrender smoke boot. */
+		if( R_TryInitGcmapSurfaceCache() )
+			return;
 	}
 #endif
 
@@ -1252,7 +1273,8 @@ qboolean R_TryInitGcmapSurfaceCache( void )
 	if( sc_base )
 		return true;
 
-	if( !gEngfuncs.Sys_CheckParm( "-gcmap" ) && !gEngfuncs.Sys_CheckParm( "-gcmenuplaystart" ))
+	if( !gEngfuncs.Sys_CheckParm( "-gcmap" ) && !gEngfuncs.Sys_CheckParm( "-gcmenuplaystart" )
+		&& !gEngfuncs.Sys_CheckParm( "-gcmenuauto" ))
 		return false;
 
 	size = GC_SURFACE_CACHE_DEFAULT;
