@@ -13,7 +13,7 @@ def load(path, limit=None):
     cmd = ["ffmpeg", "-v", "error", "-i", path] + (["-t", str(limit)] if limit else []) + ["-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
     return np.frombuffer(subprocess.run(cmd, check=True, capture_output=True).stdout, dtype="f4")
 
-rec = load(sys.argv[1]); ref = load(sys.argv[2], 215)
+rec = load(sys.argv[1], 230); ref = load(sys.argv[2], 215)
 step = float(sys.argv[3]) if len(sys.argv) > 3 else 4.0
 n = 1 << int(np.ceil(np.log2(len(ref) + 4 * SR)))
 R = rfft(ref, n)
