@@ -1281,6 +1281,7 @@ static qboolean GC_G380NpcRoomHoriz( const mplane_t *pl, const mtexinfo_t *tx,
 void GC_CaptureIntroTrainFaces( model_t *wmodel ); /* G277: also called from mod_bmodel */
 static int GC_BakeCapVertsFromModel( model_t *wmodel, int firstedge, int numedges,
 	signed short out[][3], int maxverts );
+static void GC_BakeWorldAheadOfCabin( model_t *wmodel, const dface_t *faces, int numfaces );
 static int GC_BakeCapVertsFromModelDecimated( model_t *wmodel, int firstedge, int numedges,
 	const mplane_t *pl, signed short out[][3], int maxverts );
 static float GC_BakePolyArea3( const signed short pts[][3], int n );
@@ -1335,6 +1336,8 @@ static qboolean gc_menu_fill_bss_active;
 #define GC_TRAM_MAX_VERTS 4 /* quads; decimate n>4 at bake (caps still use 5) */
 #define GC_TRAM_LM_SLOT0 320	/* reserve slots 320..575 in the 128×128 atlas */
 #define GC_TRAM_FACE_EXTERIOR 0x01
+#define GC_TRAM_FACE_WORLD 0x04 /* station faces in slots the cabin eye does not draw */
+#define GC_TRAM_WORLD_KEEP 48
 typedef struct
 {
 	byte		nverts;
@@ -1348,6 +1351,7 @@ typedef struct
 } gc_tram_face_t;
 static gc_tram_face_t gc_tram_faces[GC_TRAM_MAX_FACES];
 static int gc_tram_face_count;
+static int gc_tram_world_drawn;
 static qboolean gc_tram_lm_ready;
 static int gc_tram_diffuse_texnum;
 static int gc_recorded_world_texnum;
@@ -1442,12 +1446,13 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 {
 	vec3_t org, eye, aim, forward, right, up;
 	float focal;
-	int i, n, drawn;
+	int i, n, drawn, world_drawn;
 	/* Stack, not BSS. The smoke boot has a few hundred bytes of heap left;
 	 * a static copy of every projected vert would take that. */
 	int order[GC_TRAM_MAX_FACES];
 	int depth_i[GC_TRAM_MAX_FACES];
 
+	gc_tram_world_drawn = 0;
 	if( out_eye )
 		VectorClear( out_eye );
 	if( out_aim )
@@ -1556,6 +1561,7 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 	}
 
 	drawn = 0;
+	world_drawn = 0;
 	for( i = 0; i < n; i++ )
 	{
 		int f = order[i];
@@ -1597,9 +1603,19 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		if( nd < 0.0f )
 			nd = 0.0f;
 		shade = 70 + (int)( nd * 150.0f );
-		r = shade + 30;
-		g = ( shade * 72 ) / 100 + 18;
-		b = ( shade * 42 ) / 100 + 10;
+		if( face->flags & GC_TRAM_FACE_WORLD )
+		{
+			/* Station beyond the car, cooler than the cabin's amber. */
+			r = ( shade * 55 ) / 100 + 28;
+			g = ( shade * 62 ) / 100 + 32;
+			b = ( shade * 58 ) / 100 + 30;
+		}
+		else
+		{
+			r = shade + 30;
+			g = ( shade * 72 ) / 100 + 18;
+			b = ( shade * 42 ) / 100 + 10;
+		}
 		if( r > 255 ) r = 255;
 		if( g > 255 ) g = 255;
 		if( b > 255 ) b = 255;
@@ -1633,8 +1649,11 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 			GC_FillTri565( dst, width, height, stride,
 				psx[0], psy[0], psx[2], psy[2], psx[3], psy[3], color );
 		}
+		if( face->flags & GC_TRAM_FACE_WORLD )
+			world_drawn++;
 		drawn++;
 	}
+	gc_tram_world_drawn = world_drawn;
 	return drawn;
 }
 
@@ -2701,6 +2720,229 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 		bm->numfaces, (unsigned)sizeof( gc_tram_face_t ),
 		gc_tram_model_origin[0], gc_tram_model_origin[1], gc_tram_model_origin[2],
 		gc_tram_submodel );
+	GC_BakeWorldAheadOfCabin( wmodel, faces, numfaces );
+}
+
+/* Average depth of a baked face, or -1 when the cabin eye would not draw it. */
+static int GC_TramFaceDepth( const gc_tram_face_t *face, const vec3_t eye, const vec3_t forward )
+{
+	vec3_t p0, e1, e2, fn, to_eye, d, p;
+	int v, vn;
+	float cz, czsum;
+
+	if( !face )
+		return -1;
+	vn = (int)face->nverts;
+	if( vn < 3 )
+		return -1;
+	if( vn > GC_TRAM_MAX_VERTS )
+		vn = GC_TRAM_MAX_VERTS;
+	p0[0] = (float)face->pts_s16[0][0];
+	p0[1] = (float)face->pts_s16[0][1];
+	p0[2] = (float)face->pts_s16[0][2];
+	e1[0] = (float)face->pts_s16[1][0] - p0[0];
+	e1[1] = (float)face->pts_s16[1][1] - p0[1];
+	e1[2] = (float)face->pts_s16[1][2] - p0[2];
+	e2[0] = (float)face->pts_s16[2][0] - p0[0];
+	e2[1] = (float)face->pts_s16[2][1] - p0[1];
+	e2[2] = (float)face->pts_s16[2][2] - p0[2];
+	CrossProduct( e1, e2, fn );
+	if( DotProduct( fn, fn ) < 1.0f )
+		return -1;
+	VectorNormalizeFast( fn );
+	VectorSubtract( eye, p0, to_eye );
+	if( DotProduct( fn, to_eye ) <= 0.0f )
+		return -1;
+	czsum = 0.0f;
+	for( v = 0; v < vn; v++ )
+	{
+		p[0] = (float)face->pts_s16[v][0];
+		p[1] = (float)face->pts_s16[v][1];
+		p[2] = (float)face->pts_s16[v][2];
+		VectorSubtract( p, eye, d );
+		cz = DotProduct( d, forward );
+		if( cz < 8.0f )
+			return -1;
+		czsum += cz;
+	}
+	return (int)( czsum / (float)vn );
+}
+
+/*
+ * The open end of the car faces away from the eye, so that part of the
+ * picture is empty. Reuse cabin slots the eye does not draw and put the
+ * station faces that land in the opening there. No heap.
+ */
+static void GC_BakeWorldAheadOfCabin( model_t *wmodel, const dface_t *faces, int numfaces )
+{
+	const dmodel_t *world;
+	vec3_t org, eye, aim, forward, right, up;
+	float focal;
+	int free_i[GC_TRAM_MAX_FACES];
+	int slot_at[GC_TRAM_WORLD_KEEP];
+	float slot_score[GC_TRAM_WORLD_KEEP];
+	int nfree, kept, i;
+
+	if( !wmodel || !faces || numfaces < 1 || gc_tram_face_count < 1 )
+		return;
+	if( !wmodel->submodels || wmodel->numsubmodels < 1 || !wmodel->planes )
+		return;
+	world = &wmodel->submodels[0];
+	if( world->firstface < 0 || world->numfaces < 1
+		|| world->firstface + world->numfaces > numfaces )
+		return;
+
+	VectorCopy( gc_tram_model_origin, org );
+	GC_TramCabinEye( org, eye, aim );
+	VectorSubtract( aim, eye, forward );
+	VectorNormalizeFast( forward );
+	up[0] = 0.0f;
+	up[1] = 0.0f;
+	up[2] = 1.0f;
+	CrossProduct( forward, up, right );
+	VectorNormalizeFast( right );
+	CrossProduct( right, forward, up );
+	VectorNormalizeFast( up );
+	/* Same focal as the 320-wide smoke stage. */
+	focal = 320.0f * 0.85f;
+
+	nfree = 0;
+	for( i = 0; i < gc_tram_face_count && i < GC_TRAM_MAX_FACES; i++ )
+	{
+		if( gc_tram_faces[i].flags & GC_TRAM_FACE_EXTERIOR )
+			continue;
+		if( GC_TramFaceDepth( &gc_tram_faces[i], eye, forward ) >= 0 )
+			continue;
+		free_i[nfree++] = i;
+	}
+	if( nfree < 1 )
+	{
+		Con_Reportf( "Xash3D GameCube: gcmap world bake kept=0 free=0\n" );
+		return;
+	}
+
+	kept = 0;
+	for( i = 0; i < world->numfaces; i++ )
+	{
+		const dface_t *df = &faces[world->firstface + i];
+		mplane_t pl;
+		gc_tram_face_t trial;
+		vec3_t p0, e1, e2, fn, to_eye, d, p;
+		int n, v, vn, worst, k;
+		float area, cz, czsum, score;
+		qboolean on_screen, behind;
+
+		if( df->numedges < 3 )
+			continue;
+		if( (int)df->planenum < 0 || (int)df->planenum >= wmodel->numplanes )
+			continue;
+		if( df->texinfo >= 0 && wmodel->texinfo && df->texinfo < wmodel->numtexinfo )
+		{
+			int flags = wmodel->texinfo[df->texinfo].flags;
+
+			if( flags & ( SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+				continue;
+		}
+		pl = wmodel->planes[df->planenum];
+		if( df->side )
+		{
+			pl.normal[0] = -pl.normal[0];
+			pl.normal[1] = -pl.normal[1];
+			pl.normal[2] = -pl.normal[2];
+			pl.dist = -pl.dist;
+		}
+		memset( &trial, 0, sizeof( trial ));
+		if( df->numedges <= GC_TRAM_MAX_VERTS )
+			n = GC_BakeCapVertsFromModel( wmodel, df->firstedge, df->numedges,
+				trial.pts_s16, GC_TRAM_MAX_VERTS );
+		else
+			n = GC_BakeCapVertsFromModelDecimated( wmodel, df->firstedge, df->numedges,
+				&pl, trial.pts_s16, GC_TRAM_MAX_VERTS );
+		if( n < 3 )
+			continue;
+		trial.nverts = (byte)n;
+		trial.flags = GC_TRAM_FACE_WORLD;
+		trial.surf_index = world->firstface + i;
+		area = GC_BakePolyArea3( trial.pts_s16, n );
+		if( area < 80.0f )
+			continue;
+
+		vn = n;
+		p0[0] = (float)trial.pts_s16[0][0];
+		p0[1] = (float)trial.pts_s16[0][1];
+		p0[2] = (float)trial.pts_s16[0][2];
+		e1[0] = (float)trial.pts_s16[1][0] - p0[0];
+		e1[1] = (float)trial.pts_s16[1][1] - p0[1];
+		e1[2] = (float)trial.pts_s16[1][2] - p0[2];
+		e2[0] = (float)trial.pts_s16[2][0] - p0[0];
+		e2[1] = (float)trial.pts_s16[2][1] - p0[1];
+		e2[2] = (float)trial.pts_s16[2][2] - p0[2];
+		CrossProduct( e1, e2, fn );
+		if( DotProduct( fn, fn ) < 1.0f )
+			continue;
+		VectorNormalizeFast( fn );
+		VectorSubtract( eye, p0, to_eye );
+		if( DotProduct( fn, to_eye ) <= 0.0f )
+			continue;
+
+		czsum = 0.0f;
+		on_screen = false;
+		behind = false;
+		for( v = 0; v < vn; v++ )
+		{
+			float cx, cy, sx, sy;
+
+			p[0] = (float)trial.pts_s16[v][0];
+			p[1] = (float)trial.pts_s16[v][1];
+			p[2] = (float)trial.pts_s16[v][2];
+			VectorSubtract( p, eye, d );
+			cz = DotProduct( d, forward );
+			if( cz < 8.0f )
+			{
+				behind = true;
+				break;
+			}
+			cx = DotProduct( d, right );
+			cy = DotProduct( d, up );
+			sx = 160.0f + ( cx / cz ) * focal;
+			sy = 120.0f - ( cy / cz ) * focal;
+			if( sx >= -10.0f && sx <= 330.0f && sy >= -10.0f && sy <= 250.0f )
+				on_screen = true;
+			czsum += cz;
+		}
+		if( behind || !on_screen )
+			continue;
+		cz = czsum / (float)vn;
+		if( cz > 2200.0f )
+			continue;
+		score = area / ( cz * cz );
+
+		if( kept < GC_TRAM_WORLD_KEEP && kept < nfree )
+		{
+			int slot = free_i[kept];
+
+			gc_tram_faces[slot] = trial;
+			slot_at[kept] = slot;
+			slot_score[kept] = score;
+			kept++;
+			continue;
+		}
+		if( kept < 1 )
+			continue;
+		worst = 0;
+		for( k = 1; k < kept; k++ )
+		{
+			if( slot_score[k] < slot_score[worst] )
+				worst = k;
+		}
+		if( score <= slot_score[worst] )
+			continue;
+		gc_tram_faces[slot_at[worst]] = trial;
+		slot_score[worst] = score;
+	}
+
+	Con_Reportf( "Xash3D GameCube: gcmap world bake kept=%d free=%d eye=(%.0f,%.0f,%.0f)\n",
+		kept, nfree, eye[0], eye[1], eye[2] );
 }
 
 /*
@@ -12884,8 +13126,8 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			SYS_Report( "Xash3D GameCube: present frame=%u sampled_nonblack=%u frame time=%.2fms\n",
 				(unsigned int)( sample + 1 ), nonblack ? 1u : 0u, ms );
 		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)\n",
-			gc_tram_face_count, drawn, paint_ms,
+		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)\n",
+			gc_tram_face_count, drawn, gc_tram_world_drawn, paint_ms,
 			tram_eye[0], tram_eye[1], tram_eye[2],
 			tram_aim[0], tram_aim[1], tram_aim[2] );
 		if( nonblack && rmode && xfb[0] )
