@@ -350,8 +350,12 @@ static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspritefr
 	int gl_texturenum = 0;
 	char texname[128];
 	int bytes = 1;
+	int frame_file_w, frame_file_h;
 
 	memcpy( &pinframe, pin, sizeof( dspriteframe_t ));
+	/* File walk uses the on-disc frame. A HUD crop below may change pinframe. */
+	frame_file_w = pinframe.width;
+	frame_file_h = pinframe.height;
 
 	if( sprite_version == SPRITE_VERSION_32 )
 		bytes = 4;
@@ -366,6 +370,35 @@ static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspritefr
 
 		Q_snprintf( texname, sizeof( texname ), "#HUD/%s(%s:%i%i).spr", sprite_name, group_suffix, num / 10, num % 10 );
 #if XASH_GAMECUBE
+		/* The .357 center mark is four orange texels in the 24x24 rect at
+		 * (48, 0) of crosshairs.spr. The token 8x8 upload of that 128 sheet
+		 * drops them: a 16x16 block keeps an opaque texel only when it holds
+		 * at least 16, and this mark has four. Pack that rect as the whole
+		 * frame. SPR_DrawHoles then clamps the 48..72 rect onto it. */
+		if( bytes == 1 && pinframe.width >= 72 && pinframe.height >= 24
+			&& Q_stristr( texname, "crosshairs" ))
+		{
+			byte *px = (byte *)pin + sizeof( dspriteframe_t );
+			byte cell[24 * 24];
+			int y, opaque = 0;
+
+			for( y = 0; y < 24; y++ )
+			{
+				int x;
+
+				memcpy( cell + y * 24, px + (size_t)y * pinframe.width + 48, 24 );
+				for( x = 0; x < 24; x++ )
+					if( cell[y * 24 + x] != 255 )
+						opaque++;
+			}
+			pinframe.width = 24;
+			pinframe.height = 24;
+			memcpy( (void *)pin, &pinframe, sizeof( pinframe ));
+			memcpy( px, cell, sizeof( cell ));
+			load_bytes = sizeof( cell );
+			Con_Reportf( "Xash3D GameCube: crosshair cell kept 24x24 at 48,0 (%d opaque texels, sheet was %dx%d)\n",
+				opaque, frame_file_w, frame_file_h );
+		}
 		/* DoD's clip sheets are 256x256 and load mid-match, when MEM1 can no
 		 * longer hold their RGBA expansion (texture=0, never drawn). The HUD
 		 * is laid out at 640 and drawn at 320, so a sheet past 128 px is
@@ -514,7 +547,7 @@ static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspritefr
 	pspriteframe->gl_texturenum = gl_texturenum;
 	*ppframe = pspriteframe;
 
-	return (const byte *)pin + sizeof( dspriteframe_t ) + pinframe.width * pinframe.height * bytes;
+	return (const byte *)pin + sizeof( dspriteframe_t ) + frame_file_w * frame_file_h * bytes;
 }
 
 static const byte *Mod_SpriteLoadGroup( model_t *mod, const void *pin, mspriteframe_t **ppframe, int framenum )
