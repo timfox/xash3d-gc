@@ -360,7 +360,7 @@ probe_collect_exit_status "$child"
 		fn = vid.split("void GC_RunGcmapSmokeFrames", 1)[1].split("void GC_EnableGxWorldLive", 1)[0]
 		stub = fn.split("#else", 1)[0]
 		self.assertIn("GC_PaintTramFrame", stub)
-		self.assertIn("gcmap tram frame faces=%d drawn=%d paint=%.2fms", stub)
+		self.assertIn("gcmap tram frame faces=%d drawn=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)", stub)
 		self.assertIn("for( sample = 0; sample < samples; sample++ )", stub)
 		self.assertIn("GC_SampleBufferNonBlack", stub)
 		self.assertIn("GC_BlitSoftwareBufferScaled", stub)
@@ -379,10 +379,12 @@ probe_collect_exit_status "$child"
 		self.assertIn("GC_CeilF( xmin - 0.5f )", fill)
 		self.assertIn("rowdst[x] = color", fill)
 		self.assertIn('GC_DrawLoadingStatus( "MAP LOADED", details )', fn)
-		paint = vid.split("Side view of the baked intro car", 1)[1].split("return drawn;\n}", 1)[0]
+		paint = vid.split("Inside the baked intro car", 1)[1].split("return drawn;\n}", 1)[0]
 		self.assertNotIn("Mem_Alloc", paint)
 		self.assertNotIn("malloc", paint)
 		self.assertIn("GC_FillTri565", paint)
+		self.assertIn("GC_TramCabinEye", paint)
+		self.assertNotIn("org[1] - 220.0f", paint)
 		self.assertIn("int order[GC_TRAM_MAX_FACES]", paint)
 		finder = vid.split("static model_t *GC_FindIntroTramBrush", 1)[1].split("void GC_CaptureIntroTrainFaces", 1)[0]
 		self.assertIn("GC_SpanIsIntroTram", finder)

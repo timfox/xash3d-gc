@@ -1360,14 +1360,87 @@ static void GC_FillTri565( unsigned short *dst, int width, int height, int strid
 	float x0, float y0, float x1, float y1, float x2, float y2, unsigned short color );
 
 /*
- * Side view of the baked intro car, into the static stage. No heap: the
- * verts already live in gc_tram_faces. Returns how many faces were drawn.
- * Camera matches the c0a0e *1 local box (center near 0,0,62): from the
- * -Y side, far enough to show the roof, pillars, and floor.
+ * Standing eye inside the baked intro car, looking down the long axis at
+ * the heavier end wall. The old eye sat outside on -Y and showed the roof.
  */
-static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int stride )
+static void GC_TramCabinEye( const vec3_t org, vec3_t eye, vec3_t aim )
 {
-	vec3_t org, eye, forward, right, up;
+	float pos_area, neg_area, pos_x, neg_x, aim_x, back;
+	int i;
+
+	pos_area = neg_area = 0.0f;
+	pos_x = neg_x = 0.0f;
+	for( i = 0; i < gc_tram_face_count && i < GC_TRAM_MAX_FACES; i++ )
+	{
+		const gc_tram_face_t *face = &gc_tram_faces[i];
+		vec3_t p0, e1, e2, fn;
+		float mag, cx;
+		int v, vn;
+
+		if( !( face->flags & GC_TRAM_FACE_EXTERIOR ) || face->nverts < 3 )
+			continue;
+		vn = (int)face->nverts;
+		if( vn > GC_TRAM_MAX_VERTS )
+			vn = GC_TRAM_MAX_VERTS;
+		p0[0] = (float)face->pts_s16[0][0];
+		p0[1] = (float)face->pts_s16[0][1];
+		p0[2] = (float)face->pts_s16[0][2];
+		e1[0] = (float)face->pts_s16[1][0] - p0[0];
+		e1[1] = (float)face->pts_s16[1][1] - p0[1];
+		e1[2] = (float)face->pts_s16[1][2] - p0[2];
+		e2[0] = (float)face->pts_s16[2][0] - p0[0];
+		e2[1] = (float)face->pts_s16[2][1] - p0[1];
+		e2[2] = (float)face->pts_s16[2][2] - p0[2];
+		CrossProduct( e1, e2, fn );
+		mag = VectorLength( fn );
+		if( mag < 1.0f )
+			continue;
+		if( fn[0] > -0.70f * mag && fn[0] < 0.70f * mag )
+			continue;
+		cx = 0.0f;
+		for( v = 0; v < vn; v++ )
+			cx += (float)face->pts_s16[v][0];
+		cx /= (float)vn;
+		if( cx >= org[0] )
+		{
+			pos_area += mag;
+			pos_x += cx * mag;
+		}
+		else
+		{
+			neg_area += mag;
+			neg_x += cx * mag;
+		}
+	}
+	if( pos_area >= neg_area && pos_area > 0.0f )
+		aim_x = pos_x / pos_area;
+	else if( neg_area > 0.0f )
+		aim_x = neg_x / neg_area;
+	else
+		aim_x = org[0] + 96.0f;
+	back = org[0] - aim_x;
+	if( back > -16.0f && back < 16.0f )
+		back = ( aim_x >= org[0] ) ? -64.0f : 64.0f;
+	if( back > 96.0f )
+		back = 96.0f;
+	if( back < -96.0f )
+		back = -96.0f;
+	eye[0] = org[0] + back * 0.65f;
+	eye[1] = org[1];
+	eye[2] = org[2];
+	aim[0] = aim_x;
+	aim[1] = org[1];
+	aim[2] = org[2] + 4.0f;
+}
+
+/*
+ * Inside the baked intro car, into the static stage. No heap: the verts
+ * already live in gc_tram_faces. Returns how many faces were drawn.
+ */
+static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int stride,
+	vec3_t out_eye, vec3_t out_aim )
+{
+	vec3_t org, eye, aim, forward, right, up;
 	float focal;
 	int i, n, drawn;
 	/* Stack, not BSS. The smoke boot has a few hundred bytes of heap left;
@@ -1375,6 +1448,10 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 	int order[GC_TRAM_MAX_FACES];
 	int depth_i[GC_TRAM_MAX_FACES];
 
+	if( out_eye )
+		VectorClear( out_eye );
+	if( out_aim )
+		VectorClear( out_aim );
 	if( !dst || width < 16 || height < 16 || stride < width || gc_tram_face_count <= 0 )
 		return 0;
 	n = gc_tram_face_count;
@@ -1382,10 +1459,12 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		n = GC_TRAM_MAX_FACES;
 
 	VectorCopy( gc_tram_model_origin, org );
-	eye[0] = org[0] + 40.0f;
-	eye[1] = org[1] - 220.0f;
-	eye[2] = org[2] + 40.0f;
-	VectorSubtract( org, eye, forward );
+	GC_TramCabinEye( org, eye, aim );
+	if( out_eye )
+		VectorCopy( eye, out_eye );
+	if( out_aim )
+		VectorCopy( aim, out_aim );
+	VectorSubtract( aim, eye, forward );
 	VectorNormalizeFast( forward );
 	up[0] = 0.0f;
 	up[1] = 0.0f;
@@ -1510,9 +1589,9 @@ static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int st
 		if( DotProduct( fn, fn ) < 1.0f )
 			continue;
 		VectorNormalizeFast( fn );
-		to_light[0] = org[0] - p0[0];
-		to_light[1] = ( org[1] - 100.0f ) - p0[1];
-		to_light[2] = ( org[2] + 80.0f ) - p0[2];
+		to_light[0] = aim[0] - p0[0];
+		to_light[1] = org[1] - p0[1];
+		to_light[2] = ( org[2] + 70.0f ) - p0[2];
 		VectorNormalizeFast( to_light );
 		nd = DotProduct( fn, to_light );
 		if( nd < 0.0f )
@@ -12717,7 +12796,8 @@ static void GC_FillTri565( unsigned short *dst, int width, int height, int strid
 	}
 }
 
-static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int stride );
+static int GC_PaintTramFrame( unsigned short *dst, int width, int height, int stride,
+	vec3_t out_eye, vec3_t out_aim );
 
 void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 {
@@ -12725,7 +12805,7 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 #if XASH_GAMECUBE
 	/* The software world probe stays out of this DOL. The heap is under a
 	 * kilobyte, so this uses the static stage. When the intro car was baked
-	 * at map load, paint that side view. Otherwise keep the map-ready panel. */
+	 * at map load, paint the inside of that car. Otherwise keep the map-ready panel. */
 	{
 		const int stage_w = GC_EARLY_XFB_STAGE_W;
 		const int stage_h = GC_EARLY_XFB_STAGE_H;
@@ -12735,6 +12815,10 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 		int drawn = 0;
 		qboolean nonblack = false;
 		double paint_ms = 0.0;
+		vec3_t tram_eye, tram_aim;
+
+		VectorClear( tram_eye );
+		VectorClear( tram_aim );
 
 		if( count < 1 )
 			count = 1;
@@ -12748,7 +12832,8 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			qboolean shown = false;
 
 			t0 = Sys_FloatTime();
-			drawn = GC_PaintTramFrame( gc_early_xfb_stage, stage_w, stage_h, stage_w );
+			drawn = GC_PaintTramFrame( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+				tram_eye, tram_aim );
 			if( drawn < 1 )
 			{
 				unsigned short fill = GC_RGB8To565( 12, 28, 36 );
@@ -12799,8 +12884,10 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			SYS_Report( "Xash3D GameCube: present frame=%u sampled_nonblack=%u frame time=%.2fms\n",
 				(unsigned int)( sample + 1 ), nonblack ? 1u : 0u, ms );
 		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d paint=%.2fms\n",
-			gc_tram_face_count, drawn, paint_ms );
+		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f)\n",
+			gc_tram_face_count, drawn, paint_ms,
+			tram_eye[0], tram_eye[1], tram_eye[2],
+			tram_aim[0], tram_aim[1], tram_aim[2] );
 		if( nonblack && rmode && xfb[0] )
 		{
 			VIDEO_SetNextFramebuffer( xfb[0] );
