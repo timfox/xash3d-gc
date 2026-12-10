@@ -390,7 +390,12 @@ static void R_GXFacePump( const model_t *mod )
 	byte buf[1024];
 	u32 budget;
 
+	extern int R_GXOpeningPictures( void );
+
 	if( !mod || R_GXGestureBusy( mod ))
+		return;
+	/* Same window as the gesture file: not during the second picture. */
+	if( gf.state != 2 && R_GXOpeningPictures() )
 		return;
 	if(( gf.state == 1 || gf.state == -1 ) && gf.model == mod )
 		return;

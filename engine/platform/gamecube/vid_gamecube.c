@@ -17689,6 +17689,15 @@ static qboolean GC_G376AimDumpAtLeanNpc( const float *ref_org )
 	return true;
 }
 
+#if XASH_GAMECUBE
+static int gc_second_picture;
+
+int GC_SecondPicturePresented( void )
+{
+	return gc_second_picture;
+}
+#endif
+
 qboolean GC_RenderNewGameWorldFrames( int count )
 {
 #if XASH_GAMECUBE
@@ -19032,6 +19041,10 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 				Con_Reportf( "Xash3D GameCube: opening gap %u ms (present 1 to present 2)\n",
 					(unsigned)ticks_to_millisecs( diff_ticks( open_stamp, gettime() )));
 			}
+			/* Soundscape's first open sits in this function after the frame.
+			 * Hold it until the second picture has been copied. */
+			if( frame_trace >= 2 )
+				gc_second_picture = 1;
 		}
 	}
 	GC_EnsureDrawViewmodelCvar();

@@ -10653,9 +10653,21 @@ static void R_GXWaterMirrorPass( void )
 	gc_mirror_valid = true;
 }
 
+/* Pictures drawn since the map came up. The fisherman's gesture and face
+ * files stay off the disc while this is still the first or second picture:
+ * their first slices were the long part of the gap after the loading plaque. */
+static int gc_world_pictures;
+
+int R_GXOpeningPictures( void )
+{
+	return gc_world_pictures > 0 && gc_world_pictures < 3;
+}
+
 static int R_GXDrawWorldDLFrame( void )
 {
 	int drawn;
+
+	gc_world_pictures++;
 	R_GXMemBalance();
 	r_gx_cmpr_prev_frame_clock = r_gx_cmpr_frame_clock;
 	r_gx_cmpr_frame_clock = r_gx_cmpr_clock;

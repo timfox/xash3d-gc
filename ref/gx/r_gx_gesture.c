@@ -380,8 +380,22 @@ static void R_GXGesturePump( const model_t *mod, const studiohdr_t *hdr )
 	byte buf[1024];
 	u32 budget;
 
+	extern int R_GXOpeningPictures( void );
+
 	if( !mod || !hdr )
 		return;
+	/* Still drawing the first two pictures. The file starts on the next one. */
+	if( gst.state != 2 && R_GXOpeningPictures() )
+	{
+		static qboolean waited;
+
+		if( !waited )
+		{
+			waited = true;
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: gestures wait for the second picture\n" );
+		}
+		return;
+	}
 	if(( gst.state == 1 || gst.state == -1 ) && gst.model == mod )
 		return;
 	if( gst.state == 2 && gst.model != mod )

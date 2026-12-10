@@ -398,11 +398,27 @@ void GC_CapFacesSoundscapeArm( void )
 
 void GC_CapFacesSoundscapeFrame( void )
 {
+	extern int GC_SecondPicturePresented( void );
 	static int tick;
 	const float now = (float)host.realtime;
 	const float *eye = refState.vieworg;
 	int i, best = -1;
 	float best_d = 0.0f;
+
+	/* The first call falls between the first picture and the second.
+	 * Opening the pack and moving its first slice was most of that gap.
+	 * The pack still streams, starting once that picture is up. */
+	if( !GC_SecondPicturePresented() )
+	{
+		static int waited;
+
+		if( !waited )
+		{
+			waited = 1;
+			Con_Reportf( "Xash3D GameCube: soundscape waits for the second picture\n" );
+		}
+		return;
+	}
 
 	if( cls.state != ca_active || !GC_SoundscapePump( ))
 		return;
