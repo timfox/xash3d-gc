@@ -396,6 +396,7 @@ probe_collect_exit_status "$child"
 		self.assertIn("48, 96, 160", sky)
 		self.assertIn("te = ( ti * ti ) / 256", sky)
 		self.assertIn("ti <= 256", sky)
+		self.assertIn("ramp_edge[t]", sky)
 		self.assertIn("span <= 0 || dy >= span", sky)
 		self.assertLess(sky.find("GC_TramPixelStation"), sky.find("48, 96, 160"))
 		self.assertLess(sky.find("= mark"), sky.find("48, 96, 160"))

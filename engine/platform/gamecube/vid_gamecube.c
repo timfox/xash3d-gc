@@ -1567,6 +1567,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	 * pixel on the station stays the sentinel. */
 	{
 		unsigned short ramp[257];
+		unsigned short ramp_edge[257];
 		unsigned int inv[320];
 		int ti;
 
@@ -1579,6 +1580,8 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 			int b = 160 + (( 188 - 160 ) * te ) / 256;
 
 			ramp[ti] = GC_RGB8To565( r, g, b );
+			/* Sky near the left and right edges of the opening is 12% darker. */
+			ramp_edge[ti] = GC_RGB8To565(( r * 225 ) >> 8, ( g * 225 ) >> 8, ( b * 225 ) >> 8 );
 		}
 		for( x = 0; x < 320; x++ )
 		{
@@ -1617,7 +1620,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 					n++;
 				if( t < 256 )
 					graded++;
-				row[x] = ramp[t];
+				row[x] = ( x < 48 || x >= 272 ) ? ramp_edge[t] : ramp[t];
 			}
 		}
 	}
