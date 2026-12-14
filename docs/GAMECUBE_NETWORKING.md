@@ -15,6 +15,23 @@ SP1 Ethernet adapters (eth2sp1 W5500/ENC28J60 class); classic libogc supports th
 Behind NAT, a client can join any public server and play. To host over the internet,
 forward the server UDP port (default 27015) to the console's IP.
 
+## When it does not work on a console
+
+The game shows a panel while the adapter comes up and when it fails (adapter name
+and port, or why not), and appends `network ...` lines to `swiss-evidence.txt` on
+the SD card. A DHCP reply that arrives after the timeout is picked up the next
+time multiplayer starts.
+
+`utils/gc-netdiag/` builds a stand-alone `netdiag.dol` that needs no game data. It
+reports adapter, link, address, MAC, DNS, TCP, LAN servers and UDP loss by packet
+size (with `netdiag_peer.py` running on a PC), and saves `netdiag.txt` to the SD
+card. Build it against the DoD GC network toolchain to test the same patched
+drivers the game links:
+
+```bash
+DEVKITPPC=/opt/devkitpro/devkitPPC DEVKITPRO=/path/to/dod-gc/out/network-toolchain/devkitpro utils/gc-netdiag/build.sh
+```
+
 ## Verification status
 
 Host unit tests (`python3 -m unittest tests.test_gamecube_net_dns`) cover DNS query
