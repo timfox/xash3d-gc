@@ -3864,6 +3864,13 @@ void CL_EmitEntities( void )
 
 	// evaluate temp entities
 	CL_TempEntUpdate ();
+#if XASH_GAMECUBE
+	{
+		extern void CL_GCFlushMuzzleFlashes( void );
+
+		CL_GCFlushMuzzleFlashes();	/* the game code's muzzle flashes (cl_tent.c) */
+	}
+#endif
 
 	// fire events (client and server)
 	CL_FireEvents ();

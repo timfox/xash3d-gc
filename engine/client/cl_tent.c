@@ -1545,6 +1545,37 @@ void GAME_EXPORT R_MuzzleFlash( const vec3_t pos, int type )
 	CL_TempEntAddEntity( &pTemp->entity );
 }
 
+#if XASH_GAMECUBE
+/* A muzzle flash the game code asks for (Lost Coast's Combine soldiers, from
+ * their weapon's muzzle attachment): on the world-render route no client
+ * reads its temp entity messages, and game and engine are one binary. The
+ * server thinks before the client clears its scene, and a flash lives one
+ * client frame, so it waits here and is made after the frame's temp entity
+ * update (CL_GCFlushMuzzleFlashes), as an event-fired one would be. */
+#define GC_FLASH_QUEUE	8
+static vec3_t gc_flash_pos[GC_FLASH_QUEUE];
+static int gc_flash_type[GC_FLASH_QUEUE];
+static int gc_flash_n;
+
+void GC_MuzzleFlash( const float *pos, int type )
+{
+	if( gc_flash_n >= GC_FLASH_QUEUE )
+		return;
+	VectorCopy( pos, gc_flash_pos[gc_flash_n] );
+	gc_flash_type[gc_flash_n++] = type;
+}
+
+void CL_GCFlushMuzzleFlashes( void )
+{
+	int i;
+
+	if( cls.state == ca_active )
+		for( i = 0; i < gc_flash_n; i++ )
+			R_MuzzleFlash( gc_flash_pos[i], gc_flash_type[i] );
+	gc_flash_n = 0;
+}
+#endif
+
 /*
 ==============
 R_BloodSprite
