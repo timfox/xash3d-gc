@@ -1581,7 +1581,11 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		unsigned short ramp_edge[257];
 		unsigned int inv[320];
 		int ti;
+		/* The darker table is only read for columns x<48 or x>=272. */
+		int need_edge = ( fx0 <= 48 || fx1 >= 271 || fx1 < 0 || width > 320 );
 
+		if( !need_edge )
+			ramp_edge[0] = 0;
 		for( ti = 0; ti <= 256; ti++ )
 		{
 			/* Eased: deep blue stays high, the haze gathers near the station. */
@@ -1592,7 +1596,8 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 
 			ramp[ti] = GC_RGB8To565( r, g, b );
 			/* Sky near the left and right edges of the opening is 12% darker. */
-			ramp_edge[ti] = GC_RGB8To565(( r * 225 ) >> 8, ( g * 225 ) >> 8, ( b * 225 ) >> 8 );
+			if( need_edge )
+				ramp_edge[ti] = GC_RGB8To565(( r * 225 ) >> 8, ( g * 225 ) >> 8, ( b * 225 ) >> 8 );
 		}
 		for( x = 0; x < 320; x++ )
 		{
