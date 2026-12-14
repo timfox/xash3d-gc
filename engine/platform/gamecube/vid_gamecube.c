@@ -1618,8 +1618,9 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 			for( x = ( fx0 > 0 ) ? fx0 - 1 : 0; x < width && x <= fx1 + 1; x++ )
 			{
 				int t = 256;
+				unsigned short c = row[x];
 
-				if( row[x] != mark && row[x] != sky )
+				if( c != mark && c != sky )
 					continue;
 				/* inv[x] is 0 for a run of one pixel (the pixel on the station). */
 				if( x < 320 && sky_y0[x] >= 0 && inv[x] )
@@ -1632,7 +1633,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 						t = (int)(( (unsigned)dy * inv[x] ) >> 16 );
 				}
 				/* t is already 0..256: dy < span, so dy * inv >> 16 stays under 256. */
-				if( row[x] == mark )
+				if( c == mark )
 					n++;
 				if( t < 256 )
 					graded++;
