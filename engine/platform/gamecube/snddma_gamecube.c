@@ -163,6 +163,16 @@ static void GC_AudioCopyChunk( int16_t *dest, int bytes )
 	ring = (byte *)snd.buffer;
 	size = snd.samples << 1;
 	pos = snd.samplepos << 1;
+	/* A bad play cursor or a chunk bigger than the ring would read past the
+	 * ring. Restart at the top and pad with silence instead. */
+	if( size <= 0 || pos < 0 || pos >= size || bytes > size )
+	{
+		memset( dest, 0, bytes );
+		snd.samplepos = 0;
+		gc_audio_last_peak = 0;
+		gc_audio_chunks_submitted++;
+		return;
+	}
 	wrapped = pos + bytes - size;
 
 	if( wrapped < 0 )
