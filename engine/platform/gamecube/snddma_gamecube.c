@@ -33,6 +33,7 @@ static qboolean gc_audio_reported_nonzero;
 static unsigned int gc_audio_submit_polls;
 static unsigned int gc_audio_callbacks;
 static unsigned int gc_audio_add_failures;
+static unsigned int gc_audio_ring_resets;	/* bad play cursor restarts */
 static u32 gc_audio_counter_base;
 static qboolean gc_audio_counter_valid;
 static int16_t gc_audio_chunk[2][GC_AUDIO_CHUNK_SAMPLES * 2] __attribute__((aligned( 32 )));
@@ -169,6 +170,7 @@ static void GC_AudioCopyChunk( int16_t *dest, int bytes )
 	{
 		memset( dest, 0, bytes );
 		snd.samplepos = 0;
+		gc_audio_ring_resets++;
 		gc_audio_last_peak = 0;
 		gc_audio_chunks_submitted++;
 		return;
@@ -379,8 +381,9 @@ void SNDDMA_Shutdown( void )
 		if( gc_voice_started )
 			ASND_StopVoice( GC_AUDIO_VOICE );
 		Con_Reportf(
-			"Xash3D GameCube: audio shutdown chunks=%u nonzero=%u last_peak=%d max_peak=%d\n",
-			gc_audio_chunks_submitted, gc_audio_nonzero_chunks, gc_audio_last_peak, gc_audio_max_peak );
+			"Xash3D GameCube: audio shutdown chunks=%u nonzero=%u last_peak=%d max_peak=%d ring_resets=%u\n",
+			gc_audio_chunks_submitted, gc_audio_nonzero_chunks, gc_audio_last_peak, gc_audio_max_peak,
+			gc_audio_ring_resets );
 		ASND_End();
 	}
 
