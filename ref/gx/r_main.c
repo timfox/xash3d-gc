@@ -2860,6 +2860,36 @@ void R_SetupRefParams( const ref_viewpass_t *rvp )
 
 /*
 ===============
+R_ClientRenderFrame
+
+Hands the view to the client's GL_RenderFrame (HUD_GetRenderInterface).
+Returns true when the client drew it. On GameCube the client drives GX
+directly, so every GX binding the renderer caches is dropped afterwards.
+===============
+*/
+static qboolean R_ClientRenderFrame( const ref_viewpass_t *rvp )
+{
+	int drawn;
+
+	if( gEngfuncs.drawFuncs == NULL || gEngfuncs.drawFuncs->GL_RenderFrame == NULL )
+		return false;
+
+	tr.fCustomRendering = true;
+	drawn = gEngfuncs.drawFuncs->GL_RenderFrame( rvp );
+#if XASH_GAMECUBE
+	R_GXInvalidateForeignState();
+#endif
+	if( !drawn )
+		return false;
+
+	// R_GatherPlayerLight( tr.viewent );
+	tr.realframecount++;
+	tr.fResetVis = true;
+	return true;
+}
+
+/*
+===============
 R_RenderFrame
 ===============
 */
@@ -2903,6 +2933,10 @@ void GAME_EXPORT R_RenderFrame( const ref_viewpass_t *rvp )
 				|| tr.draw_list->num_trans_entities > 0 )))
 			R_ClearScene();
 		R_SetupRefParams( rvp );
+		/* A client render interface owns the 3D view on the probe routes
+		 * too (the -gcmap boot is how a non-HLSDK game starts a map). */
+		if( R_ClientRenderFrame( rvp ))
+			return;
 		tr.fCustomRendering = false;
 		tr.realframecount++;
 		R_RenderScene();
@@ -2921,18 +2955,8 @@ void GAME_EXPORT R_RenderFrame( const ref_viewpass_t *rvp )
 	R_SetupRefParams( rvp );
 
 	// completely override rendering
-	if( gEngfuncs.drawFuncs != NULL && gEngfuncs.drawFuncs->GL_RenderFrame != NULL )
-	{
-		tr.fCustomRendering = true;
-
-		if( gEngfuncs.drawFuncs->GL_RenderFrame( rvp ))
-		{
-			// R_GatherPlayerLight( tr.viewent );
-			tr.realframecount++;
-			tr.fResetVis = true;
-			return;
-		}
-	}
+	if( R_ClientRenderFrame( rvp ))
+		return;
 
 	tr.fCustomRendering = false;
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
