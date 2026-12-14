@@ -1510,7 +1510,8 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		return 0;
 	n = 0;
 	graded = 0;
-	for( x = 0; x < 320; x++ )
+	/* Only columns the pass can reach need clearing; 160 is read for the top color. */
+	for( x = 0; x < 320 && ( x < width || x <= 160 ); x++ )
 	{
 		sky_y0[x] = -1;
 		sky_y1[x] = -1;
