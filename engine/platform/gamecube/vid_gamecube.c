@@ -1616,20 +1616,17 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 			for( x = ( fx0 > 0 ) ? fx0 - 1 : 0; x < width && x <= fx1 + 1; x++ )
 			{
 				int t = 256;
-				int span, dy;
 
 				if( row[x] != mark && row[x] != sky )
 					continue;
-				if( x < 320 && sky_y0[x] >= 0 )
+				/* inv[x] is 0 for a run of one pixel (the pixel on the station). */
+				if( x < 320 && sky_y0[x] >= 0 && inv[x] )
 				{
-					span = (int)sky_y1[x] - (int)sky_y0[x];
-					dy = y - (int)sky_y0[x];
-					/* A one-pixel run is the pixel on the station. */
-					if( span <= 0 || dy >= span )
-						t = 256;
-					else if( dy <= 0 )
+					int dy = y - (int)sky_y0[x];
+
+					if( dy <= 0 )
 						t = 0;
-					else
+					else if( dy < (int)sky_y1[x] - (int)sky_y0[x] )
 						t = (int)(( (unsigned)dy * inv[x] ) >> 16 );
 				}
 				/* t is already 0..256: dy < span, so dy * inv >> 16 stays under 256. */
