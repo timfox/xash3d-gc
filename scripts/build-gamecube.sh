@@ -5,7 +5,7 @@
 # Named DOL releases (one statically linked title per DOL):
 #   HLSDK_GAMECUBE_GAMEDIR=valve  → OUT/bin/halflife1.dol (+ boot.dol alias)
 #   HLSDK_GAMECUBE_GAMEDIR=dod    → OUT/bin/dodgc.dol
-# Or: scripts/build-gamecube.sh --game-profile=halflife1|dod
+# Or: scripts/build-gamecube.sh --game-profile=halflife1|dod|jetski
 set -e
 
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -37,6 +37,7 @@ gamecube_normalize_profile() {
 	case "$1" in
 		""|valve|halflife1|hl1|hl) echo "valve" ;;
 		dod|dodgc|dayofdefeat) echo "dod" ;;
+		jetski|jetskigc) echo "jetski" ;;
 		*) echo "$1" ;;
 	esac
 }
@@ -120,9 +121,19 @@ echo "GameCube build lock: $BUILD_LOCK"
 
 # dll_gamecube.c includes these wrappers next to the HLSDK archives; their old
 # generator is gone, so install the tracked copies (fresh clones need them).
+# A game whose export set differs (for example a client that exports
+# HUD_GetRenderInterface) keeps its own copy under gamecube-exports/<gamedir>/.
+# waf does not track these includes, so a changed table forces a rebuild of
+# dll_gamecube.c by touching it.
 for gc_exp in dlls/gamecube_server_exports.inc cl_dlls/gamecube_client_exports.inc; do
 	if [ -d "$HLSDK_DESTDIR/$HLSDK_GAMEDIR/$(dirname "$gc_exp")" ]; then
-		cp -f "$ROOT/scripts/gamecube-exports/$(basename "$gc_exp")" "$HLSDK_DESTDIR/$HLSDK_GAMEDIR/$gc_exp"
+		gc_exp_src="$ROOT/scripts/gamecube-exports/$HLSDK_GAMEDIR/$(basename "$gc_exp")"
+		[ -f "$gc_exp_src" ] || gc_exp_src="$ROOT/scripts/gamecube-exports/$(basename "$gc_exp")"
+		gc_exp_dst="$HLSDK_DESTDIR/$HLSDK_GAMEDIR/$gc_exp"
+		if ! cmp -s "$gc_exp_src" "$gc_exp_dst"; then
+			cp -f "$gc_exp_src" "$gc_exp_dst"
+			touch "$ROOT/engine/platform/gamecube/dll_gamecube.c"
+		fi
 	fi
 done
 

@@ -11126,6 +11126,24 @@ void R_GXInvalidateTriApiLayout( void )
 	r_gx_studio_layout = false;
 }
 
+/* A client GL_RenderFrame override drew with its own GX state: forget every
+ * binding this file caches so the next HUD, TriAPI or world draw sets its
+ * state again instead of trusting what it thinks Flipper still holds. */
+void R_GXInvalidateForeignState( void )
+{
+	r_gx_studio_layout = false;
+	r_gx_studio_bound_tex = 0;
+	r_gx_studio_pending_tex = 0;
+	r_gx_face_mode = GC_GX_FACE_MODE_NONE;
+	r_gx_bound_texnum = 0;
+	r_gx_bound_fmt = 0;
+	r_gx_cull_none = false;
+	r_gx_lm_atlas_bound = false;
+	r_gx_live_lm_bound = false;
+	r_gx_cmpr_cur_slot = -1;
+	R_GXWorldDLInvalidateTev();
+}
+
 void R_GXStudioBegin( qboolean viewmodel )
 {
 	if( !GC_UseGxWorldDraw() )
@@ -12273,6 +12291,7 @@ void R_GXStudioForceBegin( qboolean viewmodel ) { (void)viewmodel; }
 void R_GXStudioEnd( void ) {}
 void R_GXStudioRebindPending( void ) {}
 void R_GXInvalidateTriApiLayout( void ) {}
+void R_GXInvalidateForeignState( void ) {}
 void R_GXArmBeginTrace( int count ) { (void)count; }
 void R_GXTraceBegin( const char *where, int line, int prim, int count, int studio )
 {

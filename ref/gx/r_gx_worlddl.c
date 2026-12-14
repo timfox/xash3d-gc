@@ -747,6 +747,15 @@ static void R_GXWorldDLUnload( void )
 	gc_wd_pvs_cluster = -2;
 }
 
+/* Called after foreign GX drawing (client GL_RenderFrame): the next world
+ * face must reload its TEV material instead of trusting the cached index. */
+void R_GXWorldDLInvalidateTev( void )
+{
+	gc_tev_bound = -1;
+	gc_tev_envmask_bound = -1;
+	gc_tev_emboss_bound = -1;
+}
+
 static void R_GXMatPackLoad( void )
 {
 	file_t *f;
