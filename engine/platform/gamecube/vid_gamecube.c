@@ -1632,10 +1632,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 					else
 						t = (int)(( (unsigned)dy * inv[x] ) >> 16 );
 				}
-				if( t < 0 )
-					t = 0;
-				if( t > 256 )
-					t = 256;
+				/* t is already 0..256: dy < span, so dy * inv >> 16 stays under 256. */
 				if( row[x] == mark )
 					n++;
 				if( t < 256 )
