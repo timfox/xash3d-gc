@@ -1577,27 +1577,28 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	 * count does not move. The top of the run is RGB(48, 96, 160). The
 	 * pixel on the station stays the sentinel. */
 	{
-		unsigned short ramp[257];
-		unsigned short ramp_edge[257];
+		/* The ramps never change, so build them once, not every frame. */
+		static unsigned short ramp[257];
+		static unsigned short ramp_edge[257];
+		static qboolean ramp_ready;
 		unsigned int inv[320];
 		int ti;
-		/* The darker table is only read for columns x<48 or x>=272. */
-		int need_edge = ( fx0 <= 48 || fx1 >= 271 || fx1 < 0 || width > 320 );
 
-		if( !need_edge )
-			ramp_edge[0] = 0;
-		for( ti = 0; ti <= 256; ti++ )
+		if( !ramp_ready )
 		{
-			/* Eased: deep blue stays high, the haze gathers near the station. */
-			int te = ( ti * ti ) / 256;
-			int r = 48 + (( 96 - 48 ) * te ) / 256;
-			int g = 96 + (( 148 - 96 ) * te ) / 256;
-			int b = 160 + (( 188 - 160 ) * te ) / 256;
+			for( ti = 0; ti <= 256; ti++ )
+			{
+				/* Eased: deep blue stays high, the haze gathers near the station. */
+				int te = ( ti * ti ) / 256;
+				int r = 48 + (( 96 - 48 ) * te ) / 256;
+				int g = 96 + (( 148 - 96 ) * te ) / 256;
+				int b = 160 + (( 188 - 160 ) * te ) / 256;
 
-			ramp[ti] = GC_RGB8To565( r, g, b );
-			/* Sky near the left and right edges of the opening is 12% darker. */
-			if( need_edge )
+				ramp[ti] = GC_RGB8To565( r, g, b );
+				/* Sky near the left and right edges of the opening is 12% darker. */
 				ramp_edge[ti] = GC_RGB8To565(( r * 225 ) >> 8, ( g * 225 ) >> 8, ( b * 225 ) >> 8 );
+			}
+			ramp_ready = true;
 		}
 		/* inv is only read for columns that have a sky run (fx0..fx1). */
 		for( x = ( fx0 > 0 ) ? fx0 : 0; x < 320 && x <= fx1; x++ )
