@@ -1502,6 +1502,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	short sky_y1[320];
 	int x, y, n, graded;
 	int fy0 = height, fy1 = -1;
+	int fx0 = width, fx1 = -1;
 
 	gc_tram_sky_grade = 0;
 	gc_tram_sky_top565 = 0;
@@ -1543,6 +1544,10 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 					if( sky_y0[x] < 0 )
 						sky_y0[x] = (short)y0;
 					sky_y1[x] = (short)( y - 1 );
+					if( x < fx0 )
+						fx0 = x;
+					if( x > fx1 )
+						fx1 = x;
 					if( y0 < fy0 )
 						fy0 = y0;
 					if( y - 1 > fy1 )
@@ -1553,10 +1558,10 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	}
 	/* One pixel of air beside the station edge, still inside the opening.
 	 * mark is not sky, so this pass cannot walk into a ceiling gap. */
-	/* Only rows touching a sky run (plus one above and below) can have fringe. */
+	/* Only rows and columns touching a sky run (plus one around) can have fringe. */
 	for( y = ( fy0 > 0 ) ? fy0 - 1 : 0; y < height && y <= fy1 + 1; y++ )
 	{
-		for( x = 0; x < width; x++ )
+		for( x = ( fx0 > 0 ) ? fx0 - 1 : 0; x < width && x <= fx1 + 1; x++ )
 		{
 			if( !GC_TramPixelEmpty( dst[y * stride + x], clear ) )
 				continue;
@@ -1600,7 +1605,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		{
 			unsigned short *row = dst + y * stride;
 
-			for( x = 0; x < width; x++ )
+			for( x = ( fx0 > 0 ) ? fx0 - 1 : 0; x < width && x <= fx1 + 1; x++ )
 			{
 				int t = 256;
 				int span, dy;
