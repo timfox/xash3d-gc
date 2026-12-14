@@ -1568,15 +1568,17 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	/* Only rows and columns touching a sky run (plus one around) can have fringe. */
 	for( y = ( fy0 > 0 ) ? fy0 - 1 : 0; y < height && y <= fy1 + 1; y++ )
 	{
+		unsigned short *row = dst + y * stride;
+
 		for( x = ( fx0 > 0 ) ? fx0 - 1 : 0; x < width && x <= fx1 + 1; x++ )
 		{
-			if( !GC_TramPixelEmpty( dst[y * stride + x], clear ) )
+			if( !GC_TramPixelEmpty( row[x], clear ) )
 				continue;
-			if( ( x + 1 < width && dst[y * stride + ( x + 1 )] == sky )
-				|| ( x > 0 && dst[y * stride + ( x - 1 )] == sky )
-				|| ( y + 1 < height && dst[( y + 1 ) * stride + x] == sky )
-				|| ( y > 0 && dst[( y - 1 ) * stride + x] == sky ))
-				dst[y * stride + x] = mark;
+			if( ( x + 1 < width && row[x + 1] == sky )
+				|| ( x > 0 && row[x - 1] == sky )
+				|| ( y + 1 < height && row[stride + x] == sky )
+				|| ( y > 0 && row[-stride + x] == sky ))
+				row[x] = mark;
 		}
 	}
 	/* The sentinel stayed one color through the station and fringe tests.
