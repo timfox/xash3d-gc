@@ -1529,8 +1529,15 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 				continue;
 			}
 			y0 = y;
-			while( y < height && GC_TramPixelEmpty( dst[y * stride + x], clear ) )
-				y++;
+			{
+				const unsigned short *scan = dst + y * stride + x;
+
+				while( y < height && GC_TramPixelEmpty( *scan, clear ))
+				{
+					y++;
+					scan += stride;
+				}
+			}
 			if( y < height && GC_TramPixelStation( dst[y * stride + x], clear, sky ) )
 			{
 				unsigned short *fill = dst + y0 * stride + x;
