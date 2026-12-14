@@ -487,6 +487,8 @@ qboolean R_GXActorDrawBodyLists( const byte *base, const mstudiomodel_t *sub, co
 	const mstudiomesh_t *pmesh, const mstudiotexture_t *ptexture, const short *pskinref, const float *lightvec,
 	const float *amb, const float *shade, void (*bind)( int texture ), unsigned serial ); /* r_gx_actor.c */
 void R_GXInvalidateTriApiLayout( void );
+void R_GXInvalidateForeignState( void ); /* after a client GL_RenderFrame */
+void R_GXWorldDLInvalidateTev( void );
 int R_GXDrawBrushModel( cl_entity_t *e );
 int R_GXDrawTramBaked( const float *origin, const float *angles );
 void R_GXHoldEfbForDump( int frames );
