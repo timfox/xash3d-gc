@@ -1356,6 +1356,7 @@ static int gc_tram_world_drawn;
 static int gc_tram_shade_drawn;
 static int gc_tram_sky_pixels;
 static int gc_tram_sky_grade;
+static unsigned int gc_tram_sky_top565;
 static qboolean gc_tram_lm_ready;
 static int gc_tram_diffuse_texnum;
 static int gc_recorded_world_texnum;
@@ -1502,6 +1503,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 	int x, y, n, graded;
 
 	gc_tram_sky_grade = 0;
+	gc_tram_sky_top565 = 0;
 	if( !dst || width < 16 || height < 16 || stride < width )
 		return 0;
 	n = 0;
@@ -1570,9 +1572,11 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 
 		for( ti = 0; ti <= 256; ti++ )
 		{
-			int r = 48 + (( 96 - 48 ) * ti ) / 256;
-			int g = 96 + (( 148 - 96 ) * ti ) / 256;
-			int b = 160 + (( 188 - 160 ) * ti ) / 256;
+			/* Eased: deep blue stays high, the haze gathers near the station. */
+			int te = ( ti * ti ) / 256;
+			int r = 48 + (( 96 - 48 ) * te ) / 256;
+			int g = 96 + (( 148 - 96 ) * te ) / 256;
+			int b = 160 + (( 188 - 160 ) * te ) / 256;
 
 			ramp[ti] = GC_RGB8To565( r, g, b );
 		}
@@ -1618,6 +1622,8 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		}
 	}
 	gc_tram_sky_grade = graded;
+	if( sky_y0[160] >= 0 )
+		gc_tram_sky_top565 = dst[sky_y0[160] * stride + 160];
 	return n;
 }
 
@@ -13678,11 +13684,11 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 			SYS_Report( "Xash3D GameCube: present frame=%u sampled_nonblack=%u frame time=%.2fms\n",
 				(unsigned int)( sample + 1 ), nonblack ? 1u : 0u, ms );
 		}
-		Con_Reportf( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d sky=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f) shade=%d\n",
+		SYS_Report( "Xash3D GameCube: gcmap tram frame faces=%d drawn=%d world=%d sky=%d paint=%.2fms eye=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f) shade=%d\n",
 			gc_tram_face_count, drawn, gc_tram_world_drawn, gc_tram_sky_pixels, paint_ms,
 			tram_eye[0], tram_eye[1], tram_eye[2],
 			tram_aim[0], tram_aim[1], tram_aim[2], gc_tram_shade_drawn );
-		Con_Reportf( "Xash3D GameCube: gcmap tram sky grade=%d\n", gc_tram_sky_grade );
+		SYS_Report( "Xash3D GameCube: gcmap tram sky grade=%d edge=%d top565=0x%04x\n", gc_tram_sky_grade, gc_tram_sky_pixels - gc_tram_sky_grade, gc_tram_sky_top565 );
 		if( nonblack && rmode && xfb[0] )
 		{
 			VIDEO_SetNextFramebuffer( xfb[0] );
