@@ -1595,7 +1595,8 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 
 			inv[x] = ( span > 0 ) ? ( 256u << 16 ) / (unsigned)span : 0u;
 		}
-		for( y = 0; y < height; y++ )
+		/* Sky and fringe only exist in rows fy0-1 .. fy1+1. */
+		for( y = ( fy0 > 0 ) ? fy0 - 1 : 0; y < height && y <= fy1 + 1; y++ )
 		{
 			unsigned short *row = dst + y * stride;
 
