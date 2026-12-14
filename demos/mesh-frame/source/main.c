@@ -97,6 +97,14 @@ static void init_video(void)
 	/* Test build: 50 Hz PAL output even where the console or emulator reports NTSC. */
 	rmode = &TVPal528IntDf;
 #endif
+	/* A 640-wide picture sent through a 640-wide VI window is squeezed to about
+	 * 91% on a 4:3 screen (the VI scans 720 pixels). Scale it across the full
+	 * 720 so the picture fills the screen like the 4:3 ATI movie. */
+	static GXRModeObj full_width;
+	full_width = *rmode;
+	full_width.viWidth = 720;
+	full_width.viXOrigin = 0;
+	rmode = &full_width;
 	fb = SYS_AllocateFramebuffer(rmode);
 	xfbs[0] = MEM_K0_TO_K1(fb);
 	fb = SYS_AllocateFramebuffer(rmode);
@@ -135,6 +143,9 @@ static void init_gx(void)
 	GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
 	/* One full image per vsync. Field copies left the other field at the clear color. */
 	GX_SetFieldMode(GX_FALSE, GX_DISABLE);
+#ifdef NO_DITHER
+	GX_SetDither(GX_FALSE);
+#endif
 	GX_SetCullMode(GX_CULL_NONE);
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 	GX_SetColorUpdate(GX_TRUE);
@@ -208,6 +219,30 @@ static void light_rgb(u32 i, f32 song, u8 *r, u8 *g, u8 *b)
 	*b = (u8)((f32)a[2] + ((f32)c[2] - (f32)a[2]) * u);
 }
 
+/* Test build: scale the purple ambient wash (percent) to compare lighting with the ATI movie. */
+/* Test option: scales only the green of the ambient wash (ATI wall is less saturated). */
+#ifndef AMB_G_PCT
+#define AMB_G_PCT 100
+#endif
+#ifndef AMB_PCT
+#define AMB_PCT 100
+#endif
+/* Test build: scale the white top light (percent). */
+#ifndef WHITE_PCT
+#define WHITE_PCT 100
+#endif
+/* Test build: scale the salmon key light (percent). */
+#ifndef KEY_PCT
+#define KEY_PCT 100
+#endif
+#ifndef DA_KIND
+#define DA_KIND GX_DA_MEDIUM
+#endif
+/* Test build: scale the blue room fill light (percent). */
+#ifndef ROOM_PCT
+#define ROOM_PCT 100
+#endif
+#define KEYC(v) ((v) * KEY_PCT / 100 > 255 ? 255 : (v) * KEY_PCT / 100)
 static void put_point(GXLightObj *obj, u32 index, f32 song, const Mtx view,
 	f32 fx, f32 fy, f32 fz, u8 cr, u8 cg, u8 cb, f32 fade, u32 lightid)
 {
@@ -239,7 +274,7 @@ static void put_point(GXLightObj *obj, u32 index, f32 song, const Mtx view,
 		GX_InitLightSpot(obj, lites[index].cone, GX_SP_COS);
 	}
 	if (index < lite_n && lites[index].range > 1)
-		GX_InitLightDistAttn(obj, lites[index].range, 0.75f, GX_DA_MEDIUM);
+		GX_InitLightDistAttn(obj, lites[index].range, 0.75f, DA_KIND);
 	GX_LoadLightObj(obj, (u8)lightid);
 }
 
@@ -261,14 +296,14 @@ static void setup_warm_tev(const Mtx view, f32 song, f32 fade)
 	 * light 5 is the orange spot over the north end until two minutes in,
 	 * and the red spot sits on the west banks. Light 3 is the green that
 	 * arrives with the marimba. The purple wash stays in the ambient. */
-	put_point(&key, 0, song, view, -3.8f, 193.3f, 9.7f, 255, 115, 97, fade, GX_LIGHT0);
+	put_point(&key, 0, song, view, -3.8f, 193.3f, 9.7f, KEYC(255), KEYC(115), KEYC(97), fade, GX_LIGHT0);
 	/* Reserve the seventh diffuse slot for the animated salmon spotlight. */
 	put_point(&fill, 6, song, view, -54.8f, 178.2f, 40.4f, 255, 115, 96, fade, GX_LIGHT2);
 	put_point(&warm, 5, song, view, -183.4f, 159.2f, 286.5f, 255, 135, 77, fade, GX_LIGHT4);
 	put_point(&green, 3, song, view, 3.6f, 204.3f, 205.1f, 199, 255, 122, fade, GX_LIGHT5);
 
 	put_point(&gold, 1, song, view, -133, 279, 59, 255, 219, 77, fade, GX_LIGHT3);
-	put_point(&white, 4, song, view, -104, 420, 267, 255, 250, 232, fade, GX_LIGHT6);
+	put_point(&white, 4, song, view, -104, 420, 267, 255 * WHITE_PCT / 100 > 255 ? 255 : 255 * WHITE_PCT / 100, 250 * WHITE_PCT / 100 > 255 ? 255 : 250 * WHITE_PCT / 100, 232 * WHITE_PCT / 100 > 255 ? 255 : 232 * WHITE_PCT / 100, fade, GX_LIGHT6);
 	put_point(&rim, 2, song, view, 53, 96, 298, 255, 240, 155, fade, GX_LIGHT7);
 
 	guMtxCopy(view, rot);
@@ -281,7 +316,7 @@ static void setup_warm_tev(const Mtx view, f32 song, f32 fade)
 	GX_InitLightShininess(&instrument_spec, 12.0f);
 	GX_InitLightColor(&instrument_spec, scale_rgb(255, 236, 220, fade));
 	GX_LoadLightObj(&instrument_spec, GX_LIGHT1);
-	GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(57, 53, 92, fade));
+	GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(57 * AMB_PCT / 100, 53 * AMB_PCT / 100 * AMB_G_PCT / 100, 92 * AMB_PCT / 100, fade));
 
 	if (chans_ready)
 		return;
@@ -289,7 +324,7 @@ static void setup_warm_tev(const Mtx view, f32 song, f32 fade)
 	GX_SetNumChans(2);
 	GX_SetChanCtrl(GX_COLOR0A0, GX_ENABLE, GX_SRC_REG, GX_SRC_REG,
 		GX_LIGHT0 | GX_LIGHT2 | GX_LIGHT3 | GX_LIGHT4 | GX_LIGHT5 | GX_LIGHT6 | GX_LIGHT7, GX_DF_CLAMP, GX_AF_SPOT);
-	GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(57, 53, 92, fade));
+	GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(57 * AMB_PCT / 100, 53 * AMB_PCT / 100 * AMB_G_PCT / 100, 92 * AMB_PCT / 100, fade));
 	GX_SetChanMatColor(GX_COLOR0A0, (GXColor){230, 170, 80, 255});
 	GX_SetChanCtrl(GX_COLOR1A1, GX_ENABLE, GX_SRC_REG, GX_SRC_REG,
 		GX_LIGHT1, GX_DF_NONE, GX_AF_SPEC);
@@ -534,8 +569,16 @@ static void apply_material(u32 mat, f32 fade)
 		br = 198; bg = 194; bb = 206;
 	} else if (mat == 4) {
 		/* oStrings_am.ssh vColor (1, 1, 0.6). */
+#ifdef STRING_GOLD
+		kr = 255; kg = 190; kb = 40;
+		br = 255; bg = 200; bb = 50;
+#elif defined(STRING_GRAY)
+		kr = 150; kg = 145; kb = 130;
+		br = 170; bg = 165; bb = 150;
+#else
 		kr = 230; kg = 220; kb = 120;
 		br = 255; bg = 244; bb = 150;
+#endif
 	} else if (mat == 5) {
 		kr = 74; kg = 68; kb = 8;
 		br = 236; bg = 204; bb = 72;
@@ -1332,6 +1375,11 @@ static struct {
 	const u8 *normals, *uvs;
 } room_arrays[ROOM_MAX_PARTS];
 static u8 room_split_arrays;
+/* Test option: positive WALL_LOD_BIAS softens room textures (mip level bias). */
+#ifndef WALL_LOD_BIAS
+#define WALL_LOD_BIAS 0
+#endif
+
 static GXTexObj room_tex[ROOM_MAX_TEX] ATTRIBUTE_ALIGN(32);
 static u32 room_ntex, room_nparts;
 static struct mesh_part room_parts[ROOM_MAX_PARTS];
@@ -1451,7 +1499,7 @@ static int load_bank(const u8 *bin, const u8 *end, GXTexObj *tex, u32 max_tex,
 		if (split && total != bytes) goto fail;
 		GX_InitTexObj(&tex[i], (void *)texels, w, h, GX_TF_CMPR, wrap, wrap, levels != 0);
 		if (levels)
-			GX_InitTexObjLOD(&tex[i], GX_LIN_MIP_LIN, GX_LINEAR, 0, levels, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+			GX_InitTexObjLOD(&tex[i], GX_LIN_MIP_LIN, GX_LINEAR, 0, levels, WALL_LOD_BIAS, GX_FALSE, GX_FALSE, GX_ANISO_1);
 		else
 			GX_InitTexObjFilterMode(&tex[i], GX_LINEAR, GX_LINEAR);
 	}
@@ -2177,7 +2225,7 @@ static __attribute__((noinline)) void draw_room(Mtx view, const guVector *eye, f
 	GX_SetArray(GX_VA_CLR0, (void *)room_palette, 4);
 	/* The room has no specular stage. Its eighth slot can carry the blue fill. */
 	static GXLightObj room_fill ATTRIBUTE_ALIGN(32);
-	put_point(&room_fill, 8, song, view, -310, 43, 3, 136, 109, 255, fade, GX_LIGHT1);
+	put_point(&room_fill, 8, song, view, -310, 43, 3, 136 * ROOM_PCT / 100 > 255 ? 255 : 136 * ROOM_PCT / 100, 109 * ROOM_PCT / 100 > 255 ? 255 : 109 * ROOM_PCT / 100, 255 * ROOM_PCT / 100 > 255 ? 255 : 255 * ROOM_PCT / 100, fade, GX_LIGHT1);
 	GX_SetChanCtrl(GX_COLOR0A0, GX_ENABLE, GX_SRC_VTX, GX_SRC_REG,
 		GX_LIGHT0 | GX_LIGHT1 | GX_LIGHT2 | GX_LIGHT3 | GX_LIGHT4 | GX_LIGHT5 | GX_LIGHT6 | GX_LIGHT7,
 		GX_DF_CLAMP, GX_AF_SPOT);
@@ -2304,7 +2352,7 @@ static __attribute__((noinline)) void draw_room(Mtx view, const guVector *eye, f
 		GX_DF_CLAMP, GX_AF_SPOT);
 	/* Heads and cymbals use the same light, with their own clamped maps. */
 	if (cv_r_lighting_extended >= 1.0f) {
-		GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(57, 53, 92, fade));
+		GX_SetChanAmbColor(GX_COLOR0A0, scale_rgb(57 * AMB_PCT / 100, 53 * AMB_PCT / 100 * AMB_G_PCT / 100, 92 * AMB_PCT / 100, fade));
 		GX_SetChanMatColor(GX_COLOR0A0, (GXColor){176, 176, 176, 255});
 		GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
 			GX_TRUE, GX_TEVPREV);
@@ -2328,7 +2376,7 @@ static __attribute__((noinline)) void draw_room(Mtx view, const guVector *eye, f
 		    surf_parts[i-1].crash != surf_parts[i].crash))) {
 			last_slot = (s32)surf_parts[i].slot;
 			int head = last_slot == 2 || last_slot == 3;
-			GX_SetChanAmbColor(GX_COLOR0A0,head ? scale_rgb(38,34,71,fade) : scale_rgb(57,53,92,fade));
+			GX_SetChanAmbColor(GX_COLOR0A0,head ? scale_rgb(38 * AMB_PCT / 100, 34 * AMB_PCT / 100, 71 * AMB_PCT / 100, fade) : scale_rgb(57 * AMB_PCT / 100, 53 * AMB_PCT / 100 * AMB_G_PCT / 100, 92 * AMB_PCT / 100, fade));
 			GX_SetChanCtrl(GX_COLOR0A0,GX_ENABLE,GX_SRC_REG,GX_SRC_REG,
 				head ? 255u : (255u ^ GX_LIGHT1),GX_DF_CLAMP,GX_AF_SPOT);
 			GX_LoadTexObj(&surf_tex[last_slot], GX_TEXMAP0);
@@ -2399,7 +2447,7 @@ static __attribute__((noinline)) void draw_room(Mtx view, const guVector *eye, f
 	}
 	draw_kit_shadows(view,song,(u8)(key_g*.40f*fade));
 	GX_LoadLightObj(&instrument_spec,GX_LIGHT1);
-	GX_SetChanAmbColor(GX_COLOR0A0,scale_rgb(57,53,92,fade));
+	GX_SetChanAmbColor(GX_COLOR0A0,scale_rgb(57 * AMB_PCT / 100, 53 * AMB_PCT / 100 * AMB_G_PCT / 100, 92 * AMB_PCT / 100, fade));
 	GX_SetChanCtrl(GX_COLOR0A0,GX_ENABLE,GX_SRC_REG,GX_SRC_REG,255u ^ GX_LIGHT1,GX_DF_CLAMP,GX_AF_SPOT);
 }
 
@@ -2565,8 +2613,16 @@ int main(void)
 	{
 		/* Sushi2.ini fov is horizontal. guPerspective wants the vertical angle. */
 		f32 aspect = (f32)rmode->fbWidth / (f32)rmode->efbHeight;
+#ifdef FOV_HFOV
+		f32 hfov = (f32)(FOV_HFOV) * (f32)(M_PI / 180.0);
+#else
 		f32 hfov = fov * (f32)(M_PI / 180.0);
+#endif
+#ifdef FOV_IS_VERTICAL
+		f32 vfov = fov;
+#else
 		f32 vfov = atanf(tanf(hfov * 0.5f) / aspect) * 2.0f * (f32)(180.0 / M_PI);
+#endif
 
 		guPerspective(proj, vfov, aspect, 1.0f, 5000.0f);
 		GX_LoadProjectionMtx(proj, GX_PERSPECTIVE);

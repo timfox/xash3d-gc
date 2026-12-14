@@ -23,6 +23,45 @@ CFLAGS	:=	-g -O2 -Wall -Wextra $(MACHDEP) $(INCLUDE)
 ifdef FORCE_PAL
 CFLAGS	+=	-DFORCE_PAL
 endif
+ifdef FOV_IS_VERTICAL
+CFLAGS	+=	-DFOV_IS_VERTICAL
+endif
+ifdef FOV_HFOV
+# Test build: replace the horizontal field of view (degrees) to sweep for the ATI framing.
+CFLAGS	+=	-DFOV_HFOV=$(FOV_HFOV)
+endif
+ifdef STRING_GRAY
+CFLAGS	+=	-DSTRING_GRAY=1
+endif
+ifdef STRING_GOLD
+CFLAGS	+=	-DSTRING_GOLD=1
+endif
+ifdef WHITE_PCT
+CFLAGS	+=	-DWHITE_PCT=$(WHITE_PCT)
+endif
+ifdef KEY_PCT
+CFLAGS	+=	-DKEY_PCT=$(KEY_PCT)
+endif
+ifdef AMB_G_PCT
+CFLAGS	+=	-DAMB_G_PCT=$(AMB_G_PCT)
+endif
+ifdef AMB_PCT
+CFLAGS	+=	-DAMB_PCT=$(AMB_PCT)
+endif
+ifdef ROOM_PCT
+CFLAGS	+=	-DROOM_PCT=$(ROOM_PCT)
+endif
+ifdef DA_KIND
+# Test build: light distance falloff curve (GX_DA_GENTLE/MEDIUM/STEEP).
+CFLAGS	+=	-DDA_KIND=$(DA_KIND)
+endif
+ifdef WALL_LOD_BIAS
+CFLAGS	+=	-DWALL_LOD_BIAS=$(WALL_LOD_BIAS)
+endif
+ifdef NO_DITHER
+# Test build: turn GX colour dithering off.
+CFLAGS	+=	-DNO_DITHER=1
+endif
 ifdef FREEZE_SONG
 # Test build: hold the picture at one song second (for exact frame comparison with the ATI movie).
 CFLAGS	+=	-DFREEZE_SONG=$(FREEZE_SONG)
@@ -110,7 +149,12 @@ HFILES		:=	$(addsuffix .h,$(subst .,_,$(BINFILES)))
 
 $(OUTPUT).dol: $(OUTPUT).elf
 $(OUTPUT).elf: $(OFILES)
-$(OFILES_SOURCES) : $(HFILES)
+$(OFILES_SOURCES) : $(HFILES) cflags.stamp
+
+# Rebuild the C files when a test option (FREEZE_SONG, KEY_PCT, ...) changes.
+cflags.stamp: FORCE
+	@echo '$(CFLAGS)' | cmp -s - $@ || echo '$(CFLAGS)' > $@
+FORCE:
 
 %.bin.o %_bin.h : %.bin
 	@echo $(notdir $<)
