@@ -21139,6 +21139,10 @@ void GC_FrameHeartbeat( void )
 	if( ++frames % 120 )
 		return;
 	beats++;
+	/* A pad that is not connected never reaches the replay load in the
+	 * input code; load it here once so a missing replay is reported. */
+	if( beats == 1 && Sys_CheckParm( "-gctas" ))
+		GC_TasTryLoad();
 	SYS_Report( "Xash3D GameCube: frame heartbeat n=%u cl.time=%.2f presents=%u probe=%d warmup=%u samples=%u world_ready=%d light_left=%u\n",
 		frames, cl.time, gc_present_count, gc_budget_probe_active ? 1 : 0,
 		gc_budget_warmup_left, gc_budget_sample_count, gc_newgame_world_ready ? 1 : 0,
