@@ -1533,13 +1533,12 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 				y++;
 			if( y < height && GC_TramPixelStation( dst[y * stride + x], clear, sky ) )
 			{
-				int yy;
+				unsigned short *fill = dst + y0 * stride + x;
+				unsigned short *end = dst + y * stride + x;
 
-				for( yy = y0; yy < y; yy++ )
-				{
-					dst[yy * stride + x] = sky;
-					n++;
-				}
+				n += y - y0;
+				for( ; fill < end; fill += stride )
+					*fill = sky;
 				if( x < 320 )
 				{
 					if( sky_y0[x] < 0 )
