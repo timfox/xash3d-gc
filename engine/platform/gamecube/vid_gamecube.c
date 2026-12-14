@@ -1583,6 +1583,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		static unsigned short ramp_edge[257];
 		static qboolean ramp_ready;
 		unsigned int inv[320];
+		short span_x[320];
 		int ti;
 
 		if( !ramp_ready )
@@ -1606,6 +1607,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 		{
 			int span = ( sky_y0[x] >= 0 ) ? (int)sky_y1[x] - (int)sky_y0[x] : 0;
 
+			span_x[x] = (short)span;
 			inv[x] = ( span > 0 ) ? ( 256u << 16 ) / (unsigned)span : 0u;
 		}
 		/* Sky and fringe only exist in rows fy0-1 .. fy1+1. */
@@ -1626,7 +1628,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 
 					if( dy <= 0 )
 						t = 0;
-					else if( dy < (int)sky_y1[x] - (int)sky_y0[x] )
+					else if( dy < (int)span_x[x] )
 						t = (int)(( (unsigned)dy * inv[x] ) >> 16 );
 				}
 				/* t is already 0..256: dy < span, so dy * inv >> 16 stays under 256. */
