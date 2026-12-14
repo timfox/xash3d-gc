@@ -1620,7 +1620,7 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 					n++;
 				if( t < 256 )
 					graded++;
-				row[x] = ( x < 48 || x >= 272 ) ? ramp_edge[t] : ramp[t];
+				row[x] = (( unsigned int )( x - 48 ) < 224u ) ? ramp[t] : ramp_edge[t];
 			}
 		}
 	}
