@@ -69,9 +69,10 @@ void S_GCLogAudioTelemetry( const char *tag )
 
 	S_GCGetAudioTelemetry( &chunks, &nonzero, &counter, &callbacks,
 		&add_failures, &peak, &max_peak );
-	Con_Reportf( "Xash3D GameCube: audio telemetry %s chunks=%u nonzero=%u callbacks=%u addfail=%u peak=%d maxpeak=%d asnd=%u voice=%d initialized=%d\n",
+	Con_Reportf( "Xash3D GameCube: audio telemetry %s chunks=%u nonzero=%u callbacks=%u addfail=%u peak=%d maxpeak=%d asnd=%u voice=%d initialized=%d ring_resets=%u\n",
 		tag ? tag : "?", chunks, nonzero, callbacks, add_failures,
-		peak, max_peak, counter, gc_voice_started ? 1 : 0, snd.initialized ? 1 : 0 );
+		peak, max_peak, counter, gc_voice_started ? 1 : 0, snd.initialized ? 1 : 0,
+		gc_audio_ring_resets );
 }
 
 /*
