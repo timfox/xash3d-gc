@@ -1481,9 +1481,7 @@ static qboolean GC_TramPixelEmpty( unsigned short c, unsigned short clear )
 
 static qboolean GC_TramPixelStation( unsigned short c, unsigned short clear, unsigned short sky )
 {
-	if( c == clear || c == sky )
-		return false;
-	return ( c & 1 ) ? true : false;
+	return ( c & 1 ) && c != clear && c != sky;
 }
 
 /*
