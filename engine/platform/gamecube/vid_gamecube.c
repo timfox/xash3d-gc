@@ -1599,7 +1599,8 @@ static int GC_PaintTramSky( unsigned short *dst, int width, int height, int stri
 			if( need_edge )
 				ramp_edge[ti] = GC_RGB8To565(( r * 225 ) >> 8, ( g * 225 ) >> 8, ( b * 225 ) >> 8 );
 		}
-		for( x = 0; x < 320; x++ )
+		/* inv is only read for columns that have a sky run (fx0..fx1). */
+		for( x = ( fx0 > 0 ) ? fx0 : 0; x < 320 && x <= fx1; x++ )
 		{
 			int span = ( sky_y0[x] >= 0 ) ? (int)sky_y1[x] - (int)sky_y0[x] : 0;
 
