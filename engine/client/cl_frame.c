@@ -1487,6 +1487,70 @@ void CL_GCClearRemoteStaticProps( void )
 		gc_num_static_props = 0;
 }
 
+/*
+=============
+Snowpack (r_snow 2)
+
+maps/<map>_snow.mdl, a whole map's walkable blanket of snow made offline
+(film-gc tools/film/snowpack.py), drawn at the world origin while r_snow is
+2 or more. Loaded the first frame it is asked for on a map; a map without
+one says so once. It has no collision: boots sink into it.
+=============
+*/
+void CL_GCLinkSnowpack( void )
+{
+	static cl_entity_t ent;
+	static model_t *mod;
+	static const model_t *for_world;
+	static char for_map[64];
+	static qboolean tried;
+	char base[64], path[MAX_QPATH];
+
+	if( Cvar_VariableValue( "r_snow" ) < 2.0f || !cl.worldmodel || !cl.worldmodel->name[0] )
+		return;
+	COM_FileBase( cl.worldmodel->name, base, sizeof( base ));
+	if( for_world != cl.worldmodel || Q_stricmp( base, for_map ))
+	{
+		for_world = cl.worldmodel;
+		Q_strncpy( for_map, base, sizeof( for_map ));
+		mod = NULL;
+		tried = false;
+	}
+	if( !tried )
+	{
+		extern size_t GC_MemHeapFreeBytes( void );
+		const size_t heap0 = GC_MemHeapFreeBytes();
+
+		tried = true;
+		Q_snprintf( path, sizeof( path ), "maps/%s_snow.mdl", base );
+		if( !FS_FileExists( path, false ))
+		{
+			Con_Reportf( "Xash3D GameCube: snowpack: no %s, r_snow 2 draws the snow cover only\n", path );
+			return;
+		}
+		mod = Mod_ForName( path, false, false );
+		if( !mod || mod->type != mod_studio || mod->needload != NL_PRESENT || !mod->cache.data )
+		{
+			Con_Reportf( S_WARN "Xash3D GameCube: snowpack: %s did not load (heap free %u KiB)\n",
+				path, (unsigned)( heap0 >> 10 ));
+			mod = NULL;
+			return;
+		}
+		Con_Reportf( "Xash3D GameCube: snowpack %s loaded, heap free %u -> %u KiB\n",
+			path, (unsigned)( heap0 >> 10 ), (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
+	}
+	if( !mod || mod->needload != NL_PRESENT || !mod->cache.data )
+		return;
+	memset( &ent, 0, sizeof( ent ));
+	ent.model = mod;
+	ent.curstate.scale = 1.0f;
+	ent.curstate.framerate = 1.0f;
+	ent.curstate.rendermode = kRenderNormal;
+	ent.curstate.entityType = ENTITY_NORMAL;
+	ent.prevstate = ent.curstate;
+	ref.dllFuncs.R_AddEntity( &ent, ET_NORMAL );
+}
+
 void CL_GCLinkRemoteStaticProps( void )
 {
 	static cl_entity_t ents[GC_REMOTE_STATIC_DRAW];
@@ -3857,6 +3921,7 @@ void CL_EmitEntities( void )
 #if XASH_GAMECUBE
 	CL_GCDumpStudioEntities( &cl.frames[cl.parsecountmod] );
 	CL_GCLinkRemoteStaticProps();
+	CL_GCLinkSnowpack();
 #endif
 
 	// link custom user temp entities

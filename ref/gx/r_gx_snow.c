@@ -72,7 +72,7 @@ extern unsigned Mod_GCWorldArraySpillGeneration( void );
 #define SNOW_WALL_JUMP 56.0f
 #include "r_gx_snow.h"
 
-CVAR_DEFINE_AUTO( r_snow, "0", 0, "snow cover on the tops of everything the sky sees: 0 off, up to 1 full" );
+CVAR_DEFINE_AUTO( r_snow, "0", 0, "snow cover on the tops of everything the sky sees: 0 off, up to 1 full; 2 adds the map's snowpack model maps/<map>_snow.mdl" );
 CVAR_DEFINE_AUTO( r_snow_fade, "24", FCVAR_ARCHIVE, "how far (units) the snow fades down the sides below the top" );
 CVAR_DEFINE_AUTO( r_snow_color, "232 238 248", FCVAR_ARCHIVE, "snow colour r g b (lit by the surface's own light)" );
 CVAR_DEFINE_AUTO( r_snow_res, "256", FCVAR_ARCHIVE, "snow line map resolution: 128 or 256 texels across the map" );
@@ -809,6 +809,9 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 	if( !R_GXSnowActive() || r_snow_props.value <= 0.0f || !e || !e->model )
 		return false;
 	if( e == tr.viewent || e->player || e->curstate.movetype == MOVETYPE_FOLLOW )
+		return false;
+	/* The r_snow 2 snowpack is snow already, with its own baked light. */
+	if( Q_stristr( e->model->name, "_snow.mdl" ))
 		return false;
 	if( e->curstate.rendermode != kRenderNormal && e->curstate.rendermode != kRenderTransAlpha )
 		return false;

@@ -79,3 +79,18 @@ else snow stays off for that map with `snow off: heap free ..., spill free ...`
 in the log. The build line says where it went and what was left. A dod_kalt
 film capture had only 82 KiB of heap at the first snowy frame, so the heap is
 the last resort. `r_snow 0` drops the map. The wall dilation works in place.
+
+## Snowpack model (`r_snow 2`)
+
+`r_snow 2` keeps the snow cover above and adds one studio model per map,
+`maps/<map>_snow.mdl`: a walkable blanket of snow a couple of units deep over
+every surface the sky reaches, with soft lumps and drifts against walls,
+tapering to nothing at roof edges, drops and doorways. It is made offline
+from the BSP by film-gc `tools/film/snowpack.py` (the same sky walk as the
+snow line, a metaball/SDF depth field, a decimated mesh cut into body parts of
+at most 1000 vertices, and one fullbright skin with the map's lightmaps baked
+in). The client links it at the world origin every frame; it has no
+collision, so boots sink into it. A map without the file logs
+`snowpack: no maps/<map>_snow.mdl` once and draws the cover only. The model's
+size is reported by the tool (about 130 KiB at the default 3000 vertices and a
+128x128 skin); the load line logs the heap before and after.
