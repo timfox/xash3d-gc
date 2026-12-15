@@ -117,6 +117,7 @@ static float snow_x0, snow_y0, snow_cell;	/* column (i,j) centre = x0 + ( i + 0.
 static float snow_z0, snow_zr;		/* tops quantised over [z0, z0 + zr] */
 
 /* Per-draw state */
+static float snow_fade_now = -1.0f;	/* fade for this draw, <= 0 = r_snow_fade */
 static GXColor snow_k3;			/* r margin, g entity top, b amount, a entity top - margin */
 
 /* ------------------------------------------------------------------ */
@@ -703,15 +704,31 @@ void R_GXSnowBindTextures( void )
 /* World draws: margin and no entity top, snow colour lit by the TEV. */
 void R_GXSnowWorldBegin( void )
 {
+	snow_fade_now = -1.0f;
 	SnowSetK3( -1e9f );
 	SnowSetK2( NULL );
 	R_GXSnowLoadMtx( NULL );
 	R_GXSnowBindTextures();
 }
 
+/* Fade for the draw being set up: r_snow_fade on the world, at most a
+ * quarter of the thing's height on a prop, so a present or a snowball gets a
+ * snowy lid instead of going white all over (Christmas Mail Reel). */
+
+static void SnowSetFadeFor( float height )
+{
+	const float step = snow_zr / 255.0f;
+	float f = r_snow_fade.value;
+
+	if( height > 0.0f && f > 0.25f * height )
+		f = 0.25f * height;
+	snow_fade_now = Q_max( f, Q_max( 2.0f, step ));
+}
+
 static int SnowFadeScale( void )
 {
-	float fade = r_snow_fade.value < 4.0f ? 4.0f : r_snow_fade.value;
+	const float want = snow_fade_now > 0.0f ? snow_fade_now : r_snow_fade.value;
+	float fade = want < 2.0f ? 2.0f : want;
 	float k = snow_zr / fade;
 	int p = 1;
 
@@ -987,6 +1004,11 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 		SnowDebugOnce( mod, "skips (under cover)", line, top );
 		return false;
 	}
+	{
+		const float sc = ( mod->type == mod_studio && e->curstate.scale > 0.0f ) ? e->curstate.scale : 1.0f;
+
+		SnowSetFadeFor(( mod->maxs[2] - mod->mins[2] ) * sc );
+	}
 	SnowSetK3( top );
 	if( konst_light )
 	{
@@ -1024,6 +1046,7 @@ qboolean R_GXSnowBoxBegin( const float *mins, const float *maxs, const byte *lig
 	line = R_GXSnowLineAt( 0.5f * ( mins[0] + maxs[0] ), 0.5f * ( mins[1] + maxs[1] ));
 	if( line > top + r_snow_fade.value * 2.0f + snow_zr / 255.0f * 2.0f )
 		return false;
+	SnowSetFadeFor( maxs[2] - mins[2] );
 	SnowSetK3( top );
 	rgb[0] = Q_max( light_rgb[0], 150 );
 	rgb[1] = Q_max( light_rgb[1], 150 );

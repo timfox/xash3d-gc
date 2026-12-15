@@ -46,6 +46,9 @@ The first frame with `r_snow` on builds the map's snow line (log line
 * **Props and brush entities** are not in the snow line (it is built from the
   world only). Their line is the higher of the column's and their own top, so
   an outdoor crate is capped and the same crate under a roof is not.
+* **Small props get a lid.** On a prop the fade is at most a quarter of its
+  height (never under 2 units or one height step), so an 8-15 unit present, a
+  snowball or a turkey gets a snowy top instead of going white all over.
 * **Baked map props** (the prop pack: env_models without a targetname, such as
   dod_kalt's Sherman) take the snow stages in the prop-pack draw, by their
   world box.
