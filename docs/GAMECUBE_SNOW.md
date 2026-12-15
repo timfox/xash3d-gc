@@ -14,7 +14,7 @@ r_snow_color "232 238 248"
 r_snow_res 256      // snow line map: 256 (128 KiB) or 128 (32 KiB) texels across
 r_snow_props 1      // props and brush entities too
 r_snow_peak 1       // brightest the lit snow gets (1, 0.875 or 0.75); under 1 gives glints headroom but warm light then reads cream
-r_snow_debug 1      // log each model's snow decision once (first 48 models)
+r_snow_debug 1      // log each model's snow decision once (first 48 models); 2 also draws the snowpack flat red
 r_snowfall 400      // falling flakes around the camera, 0 = none (default), up to 768
 r_snowfall_wind "10 4"  // their drift, x y units a second
 r_snowglint 128     // sparkles on the lying snow, most a frame, 0 = none (default), up to 256
@@ -51,7 +51,9 @@ The first frame with `r_snow` on builds the map's snow line (log line
   snowball or a turkey gets a snowy top instead of going white all over.
 * **Baked map props** (the prop pack: env_models without a targetname, such as
   dod_kalt's Sherman) take the snow stages in the prop-pack draw, by their
-  world box.
+  world box. Their vertices carry normals, so faces pointing up (within about
+  45 degrees) snow whatever their height: the tank's deck as well as its
+  turret top (one cap per prop at its highest point left the hull bare).
 * **Vehicles and other studio props** draw on the CPU studio path while they take
   snow (the display-list fast path has no snow stages), so a tank's hull and
   turret are capped.

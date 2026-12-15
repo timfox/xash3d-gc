@@ -8164,6 +8164,7 @@ static int R_GXPropEmitModel( unsigned model, const float *org, float pitch, flo
 					sm[r][3] = mm[r][3];
 				}
 				R_GXSnowLoadMtx( sm );
+				R_GXSnowSetNormalCover( gc_prop_vsize == 11 ? mm : NULL );
 				R_GXSnowBindTextures();
 				snow = R_GXSnowAppend( x2 == 2 ? 2 : 1, 1, SNOW_LIGHT_KONST, GX_CS_SCALE_1, true, false ) > ( x2 == 2 ? 2 : 1 );
 				gc_prop_tev_x2 = -1;

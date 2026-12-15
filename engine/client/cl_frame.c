@@ -1544,8 +1544,16 @@ void CL_GCLinkSnowpack( void )
 			mod = NULL;
 			return;
 		}
-		Con_Reportf( "Xash3D GameCube: snowpack %s loaded, heap free %u -> %u KiB\n",
-			path, (unsigned)( heap0 >> 10 ), (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
+		{
+			/* Map-load skin pass is over by now ("studio skin upload skipped"):
+			 * bind its one skin here, or it draws untextured. */
+			extern qboolean Mod_GCAttachStudioSkins( model_t *m );
+			const qboolean skinned = Mod_GCAttachStudioSkins( mod );
+
+			Con_Reportf( "Xash3D GameCube: snowpack %s loaded, skin %s, heap free %u -> %u KiB, box %.0f %.0f %.0f .. %.0f %.0f %.0f\n",
+				path, skinned ? "bound" : "NOT bound", (unsigned)( heap0 >> 10 ), (unsigned)( GC_MemHeapFreeBytes() >> 10 ),
+				mod->mins[0], mod->mins[1], mod->mins[2], mod->maxs[0], mod->maxs[1], mod->maxs[2] );
+		}
 	}
 	if( !mod || mod->needload != NL_PRESENT || !mod->cache.data )
 		return;
@@ -1555,8 +1563,26 @@ void CL_GCLinkSnowpack( void )
 	ent.curstate.framerate = 1.0f;
 	ent.curstate.rendermode = kRenderNormal;
 	ent.curstate.entityType = ENTITY_NORMAL;
+	/* r_snow_debug 2: the snowpack in flat red, to see it over the snow cover. */
+	if( Cvar_VariableValue( "r_snow_debug" ) >= 2.0f )
+	{
+		ent.curstate.rendermode = kRenderTransColor;
+		ent.curstate.rendercolor.r = 255;
+		ent.curstate.rendercolor.g = 0;
+		ent.curstate.rendercolor.b = 0;
+		ent.curstate.renderamt = 255;
+	}
 	ent.prevstate = ent.curstate;
-	ref.dllFuncs.R_AddEntity( &ent, ET_NORMAL );
+	{
+		static qboolean logged;
+		const qboolean added = ref.dllFuncs.R_AddEntity( &ent, ET_NORMAL );
+
+		if( !logged )
+		{
+			logged = true;
+			Con_Reportf( "Xash3D GameCube: snowpack entity %s the draw list\n", added ? "on" : "REFUSED by" );
+		}
+	}
 }
 
 void CL_GCLinkRemoteStaticProps( void )

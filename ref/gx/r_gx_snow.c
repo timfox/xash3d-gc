@@ -117,6 +117,7 @@ static float snow_x0, snow_y0, snow_cell;	/* column (i,j) centre = x0 + ( i + 0.
 static float snow_z0, snow_zr;		/* tops quantised over [z0, z0 + zr] */
 
 /* Per-draw state */
+static qboolean snow_nrm_now;		/* this draw's vertices carry normals: up-facing faces snow too */
 static float snow_fade_now = -1.0f;	/* fade for this draw, <= 0 = r_snow_fade */
 static GXColor snow_k3;			/* r margin, g entity top, b amount, a entity top - margin */
 
@@ -694,6 +695,33 @@ void R_GXSnowLoadMtx( Mtx model )
 	}
 }
 
+/*
+ * For a draw whose vertices carry normals (the prop pack): faces pointing up
+ * take snow whatever their height, so a tank's deck snows under its turret's
+ * cap (one top per prop left the hull bare, dod_kalt v11). model: the
+ * instance's model-to-world rotation (scale is fine, it is renormalised by
+ * the ramp's range only roughly; props are near unit scale). The normal goes
+ * through the identity, then a post-transform (DTT) matrix: s = ( world n.z
+ * - 0.55 ) / 0.3 into the height ramp, clamped: none at 57 degrees from up,
+ * full at 30 degrees. NULL: off.
+ */
+void R_GXSnowSetNormalCover( Mtx model )
+{
+	Mtx d;
+	int c;
+
+	snow_nrm_now = model != NULL;
+	if( !model )
+		return;
+	memset( d, 0, sizeof( d ));
+	for( c = 0; c < 3; c++ )
+		d[0][c] = model[2][c] / 0.3f;
+	d[0][3] = -0.55f / 0.3f;
+	d[1][3] = 0.5f;
+	d[2][3] = 1.0f;
+	GX_LoadTexMtxImm( d, GX_DTTMTX0, GX_MTX3x4 );
+}
+
 void R_GXSnowBindTextures( void )
 {
 	GX_LoadTexObj( &snow_h_obj, SNOW_TEXMAP_H );
@@ -704,6 +732,7 @@ void R_GXSnowBindTextures( void )
 /* World draws: margin and no entity top, snow colour lit by the TEV. */
 void R_GXSnowWorldBegin( void )
 {
+	snow_nrm_now = false;
 	snow_fade_now = -1.0f;
 	SnowSetK3( -1e9f );
 	SnowSetK2( NULL );
@@ -758,7 +787,8 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 	/* Ground line (the street up to a wall's foot): world only. Props and
 	 * brush entities have their own top, and their ground is the world's. */
 	const qboolean ground = !ent && !overlay;
-	int need = 1 + ( ent ? 1 : 0 ) + 1 + 1 + 2 + ( ground ? 1 : 0 );
+	const qboolean nrm = ent && !overlay && snow_nrm_now;
+	int need = 1 + ( ent ? 1 : 0 ) + 1 + 1 + 2 + ( ground ? 1 : 0 ) + ( nrm ? 1 : 0 );
 	int st = stage, p;
 	u8 s;
 
@@ -766,7 +796,7 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 
 	for( p = prod; p > 4; p >>= 2 )
 		need++;
-	if( gens + 3 > SNOW_MAX_GENS || stage + need > SNOW_MAX_STAGES )
+	if( gens + 3 + ( nrm ? 1 : 0 ) > SNOW_MAX_GENS || stage + need > SNOW_MAX_STAGES )
 		return stage;
 	/* Lit snow clipped to white in sunlight, so the glints had nothing to
 	 * add (dod_kalt v9). Scale it down a step when a stage is to spare. */
@@ -775,7 +805,13 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 	GX_SetTexCoordGen( tch, GX_TG_MTX2x4, GX_TG_POS, SNOW_TEXMTX_H );
 	GX_SetTexCoordGen( tcz, GX_TG_MTX2x4, GX_TG_POS, SNOW_TEXMTX_Z );
 	GX_SetTexCoordGen( tcn, GX_TG_MTX2x4, GX_TG_POS, SNOW_TEXMTX_N );
-	GX_SetNumTexGens( (u8)( gens + 3 ));
+	if( nrm )
+	{
+		GX_SetTexCoordGen2( (u16)( tch + 3 ), GX_TG_MTX3x4, GX_TG_NRM, GX_IDENTITY, GX_FALSE, GX_DTTMTX0 );
+		GX_SetNumTexGens( (u8)( gens + 4 ));
+	}
+	else
+		GX_SetNumTexGens( (u8)( gens + 3 ));
 
 #define SNOW_COLOR_PASS( s ) do { \
 		GX_SetTevColorIn( s, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, overlay ? GX_CC_ZERO : GX_CC_CPREV ); \
@@ -830,6 +866,16 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 		GX_SetTevAlphaIn( s, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
 		GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, p >= 4 ? GX_CS_SCALE_4 : GX_CS_SCALE_2, GX_TRUE, GX_TEVREG1 );
 		p = p >= 4 ? p / 4 : 1;
+	}
+	if( nrm )
+	{
+		/* A1 -= up-facing: a face that looks at the sky is not "below the line". */
+		s = (u8)( GX_TEVSTAGE0 + st++ );
+		GX_SetTevDirect( s );
+		GX_SetTevOrder( s, (u8)( tch + 3 ), SNOW_TEXMAP_Z, GX_COLORNULL );
+		SNOW_COLOR_PASS( s );
+		GX_SetTevAlphaIn( s, GX_CA_TEXA, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
+		GX_SetTevAlphaOp( s, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
 	}
 	/* A1 = grain * ( 1 - A1 ) * 2: full on the tops, broken up down the fade.
 	 * C1 = grain * C1 * 2: ground cover is already "more = whiter". */
@@ -957,6 +1003,7 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 	float top, line, cx, cy;
 	byte rgb[3];
 
+	snow_nrm_now = false;
 	if( !R_GXSnowActive() || r_snow_props.value <= 0.0f || !e || !e->model )
 		return false;
 	mod = e->model;
@@ -1040,6 +1087,7 @@ qboolean R_GXSnowBoxBegin( const float *mins, const float *maxs, const byte *lig
 	byte rgb[3];
 	static int logged;
 
+	snow_nrm_now = false;
 	if( !R_GXSnowActive() || r_snow_props.value <= 0.0f )
 		return false;
 	top = maxs[2];
