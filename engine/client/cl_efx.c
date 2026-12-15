@@ -2092,6 +2092,35 @@ void GAME_EXPORT R_Implosion( const vec3_t end, float radius, int count, float l
 }
 
 
+#if XASH_GAMECUBE
+/*
+==============
+CL_GCCheckParticlePalette
+
+Every particle colour is clgame.palette[p->color] (the renderer's tr.palette). On the GameCube
+capture route it read (0,0,0) for every index by the time particles drew (dod_avalanche A/B,
+2026-12-15) although gfx/palette.lmp had loaded: blended, blood drew as black squares; added,
+explosion and fire particles drew nothing. Whatever clears it, a palette whose blood, fire and
+white entries are all black is not the game's: put it back, and say so.
+==============
+*/
+static void CL_GCCheckParticlePalette( void )
+{
+	static int reinstalls;
+	const color24 *pal = clgame.palette;
+
+	if( pal[70].r | pal[70].g | pal[70].b | pal[111].r | pal[111].g | pal[111].b
+		| pal[254].r | pal[254].g | pal[254].b )
+		return;
+	SCR_InstallParticlePalette();
+	if( reinstalls++ < 4 )
+		Con_Reportf( S_WARN "Xash3D GameCube: particle palette was black, reinstalled (blood %d,%d,%d)\n",
+			clgame.palette[70].r, clgame.palette[70].g, clgame.palette[70].b );
+}
+#else
+#define CL_GCCheckParticlePalette() ((void)0)
+#endif
+
 /*
 ==============
 R_FreeDeadParticles
@@ -2348,6 +2377,7 @@ void CL_DrawEFX( float time, qboolean fTrans )
 		}
 #endif
 		GC_WatchdogMark( "EFX draw particles" );
+		CL_GCCheckParticlePalette();
 		GC_EFX_TRACE( cl_active_particles ? "draw particles" : "no particles" );
 		if( cl_draw_particles.value )
 			ref.dllFuncs.CL_DrawParticles( time, cl_active_particles, PART_SIZE );
