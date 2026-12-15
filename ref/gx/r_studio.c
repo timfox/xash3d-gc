@@ -3321,10 +3321,18 @@ static void R_StudioDrawPoints( void )
 			int c;
 
 			VectorSet( at, pv[v][0], pv[v][1], pv[v][2] + 8.0f );
+			float lum;
+
 			if( !R_GXLightGridSample( at, rgb ))
 				rgb[0] = rgb[1] = rgb[2] = 200;
+			// brightness only: the grid's hue made shaded snow green and snow at wall feet and on the
+			// skirts lavender (dod_kalt v16). Snow takes the colour of r_snow_color, lit by how bright
+			// the spot is, with a floor so shade reads as grey snow, not mud.
+			lum = 0.30f * rgb[0] + 0.59f * rgb[1] + 0.11f * rgb[2];
+			lum = Q_max( lum, 110.0f ) / 255.0f;
+			if( lum > 1.0f ) lum = 1.0f;
 			for( c = 0; c < 3; c++ )
-				g_studio.lightvalues[v][c] = ( Q_max( rgb[c], 90 ) / 255.0f ) * ( sc[c] / 255.0f );
+				g_studio.lightvalues[v][c] = lum * ( sc[c] / 255.0f );
 		}
 	}
 #endif
