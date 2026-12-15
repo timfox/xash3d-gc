@@ -11,9 +11,11 @@ Put these in a session cfg (or type them in the console):
 r_snow 1            // amount, 0 = off (default), 0.5 = a light dusting
 r_snow_fade 24      // how far down the sides the snow fades, in units
 r_snow_color "232 238 248"
-r_snow_res 256      // snow line map: 256 (64 KiB) or 128 (16 KiB) texels across
+r_snow_res 256      // snow line map: 256 (128 KiB) or 128 (32 KiB) texels across
 r_snow_props 1      // props and brush entities too
 r_snow_debug 1      // log per-entity decisions (first 16)
+r_snowfall 400      // falling flakes around the camera, 0 = none (default), up to 768
+r_snowfall_wind "10 4"  // their drift, x y units a second
 ```
 
 The first frame with `r_snow` on builds the map's snow line (log line
@@ -31,10 +33,20 @@ The first frame with `r_snow` on builds the map's snow line (log line
   fades out over `r_snow_fade` units. A wall, a crate or a sandbag gets a white
   cap that runs a little way down its sides; the underside of a thick roof
   gets none.
+* **Right up to the walls.** Next to a tall wall the snow line takes the roof's
+  height (so the wall itself is not white top to bottom), which used to leave
+  the street a bare strip one cell wide at the wall's foot and narrow alleys
+  bare. Each column also keeps a ground line, the lowest line of its 3x3
+  neighbours plus half the fade and 8 units, and any world pixel at or under
+  it takes cover too: the street is white right to the wall and the snow
+  drifts a little way up its foot.
 * **Props and brush entities** are not in the snow line (it is built from the
   world only). Their line is the higher of the column's and their own top, so
   an outdoor crate is capped and the same crate under a roof is not.
-* **Never on:** players, film soldiers (studio models with 16+ bones),
+* **Vehicles and other props** draw on the CPU studio path while they take
+  snow (the display-list fast path has no snow stages), so a tank's hull and
+  turret are capped.
+* **Never on:** flags (any model with `flag` in its name), players, film soldiers (studio models with 16+ bones),
   attachments (`MOVETYPE_FOLLOW`), see-through entities, water and `$envmap`
   materials, the view model, particles and sprites.
 
@@ -44,7 +56,7 @@ Three planar texgens from the vertex position (GX_TG_POS):
 
 | texgen | texture | what |
 | --- | --- | --- |
-| x, y over the map | snow line, I8 N x N, TEXMAP5 | height of the column's snow line |
+| x, y over the map | snow line, IA8 N x N, TEXMAP5 | alpha: the column's snow line; intensity: its ground line |
 | z over the tops' range | ramp, I8 256 x 4, TEXMAP6 | the pixel's own height in the same 8-bit scale |
 | x, y skewed by z | grain, I8 64 x 64, TEXMAP7 | breaks up the fade edge; the skew stands in for triplanar on walls |
 
@@ -52,8 +64,10 @@ Coverage is built in TEVREG1 alpha: `line - margin - z`, scaled up by 2..256 in
 x4/x2 stages so the fade spans `r_snow_fade` units, inverted and multiplied by
 the grain. The snow colour is lit by the surface's own light (lightmap page on
 the world, vertex light on CPU studios, the light grid on DL props and brush
-entities) and lerped over the lit colour; alpha passes through, so masked
-textures keep their holes. World batches add 7-9 stages after their material
+entities) and lerped over the lit colour. On the world, the ground cover runs
+beside it in TEVREG1's colour (`ground line - z`, the same scaling, times the
+grain) and the two are added before the lerp; alpha passes through, so masked
+textures keep their holes. World batches add 8-10 stages after their material
 stages; a material that would pass 16 stages or 8 texgens is left without snow.
 Brush entities get a blended second pass of their faces at equal depth.
 
@@ -65,13 +79,14 @@ entity top, amount) are the snow's.
 * 8 bits of height over the tops' range: about 4 units a step on a typical DoD
   map; a step is the smallest fade the snow can show.
 * One snow line per column: an overhang thinner than the fade gets a little
-  snow on its underside, and the ground within one cell of a tall wall takes
-  some of the wall's line (reads like the snow shadow beside a building).
+  snow on its underside. The ground line works by height alone, so a floor
+  indoors at street level within one cell of an outside wall takes it too (a
+  little snow just inside a door).
 * Brush entities used as roofs are not in the snow line.
 
 ## Memory
 
-The snow line map takes 64 KiB at 256 or 16 KiB at 128, plus 5 KiB of ramp
+The snow line map takes 128 KiB at 256 or 32 KiB at 128, plus 5 KiB of ramp
 and grain on the heap. It goes in the world-array spill when the spill keeps
 64 KiB free after it (it dies with the map and is built again on the next),
 else on the MEM1 heap when 48 KiB stays free after it, else at a smaller size,
@@ -79,6 +94,19 @@ else snow stays off for that map with `snow off: heap free ..., spill free ...`
 in the log. The build line says where it went and what was left. A dod_kalt
 film capture had only 82 KiB of heap at the first snowy frame, so the heap is
 the last resort. `r_snow 0` drops the map. The wall dilation works in place.
+
+## Falling snow (`r_snowfall`)
+
+`r_snowfall N` keeps N flakes in a box that rides with the camera (448 units
+each way across, 320 over the eye, 192 under it). A flake draws only while it
+is above its column's snow line in a column under the sky, so nothing falls
+inside a building, under a roof or through an arcade; one that lands starts
+again at the top, one that drifts out of a side comes back in the other, and a
+camera cut refills the box. Small blended dots with the particle texture in the
+snow colour, drawn after the Christmas lights in the effects pass; none nearer
+than 16 units to the lens. It needs `r_snow` on (it reads the snow line) and
+takes 12 KiB of heap only while it is on (`snowfall N flakes (heap free ...)`
+in the log, or `snowfall off: heap free ...`).
 
 ## Snowpack model (`r_snow 2`)
 

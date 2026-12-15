@@ -12489,6 +12489,13 @@ void R_GXStudioForceBegin( qboolean viewmodel )
 		R_GXPrepareStudioState( viewmodel );
 }
 
+/* The entity being drawn takes snow (R_GXSnowEntityBegin said yes at Begin):
+ * r_studio.c keeps it off the actor fast path, which has no snow stages. */
+qboolean R_GXStudioSnowOn( void )
+{
+	return r_gx_studio_active && r_gx_snow_studio;
+}
+
 void R_GXStudioEnd( void )
 {
 	GXRModeObj *rmode;

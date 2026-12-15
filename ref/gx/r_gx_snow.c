@@ -11,9 +11,11 @@ the map packs and no per-vertex work:
    down from above the map, through the sky brushes and the open air under
    them, to the first thing a falling flake would land on. A column whose air
    is not under the sky (inside a building, a tunnel) is marked covered, so
-   floors there stay bare. The map is one I8 texture (256x256 = 64 KiB, or
-   128x128 when the heap is short), its 8 bits spread over the height range
-   the tops actually use.
+   floors there stay bare. The map is one IA8 texture (256x256 = 128 KiB,
+   or 128x128 when memory is short), its 8 bits spread over the height range
+   the tops actually use: alpha is the snow line, intensity the ground line
+   (lowest of the 3x3 around, plus a band) that takes the street up to a
+   wall's foot.
 
  * The TEV compares each pixel's own height with that column's snow line:
    two planar texgens from the vertex position (x,y into the heightmap, z
@@ -57,6 +59,7 @@ extern void *Mod_GCWorldArraySpillTryAlloc( size_t bytes, const char *what );
 extern size_t Mod_GCWorldArraySpillFreeLasting( void );
 extern qboolean Mod_GCWorldArraySpillHolds( const void *ptr, size_t bytes );
 extern unsigned Mod_GCWorldArraySpillGeneration( void );
+qboolean R_GXCaptureMode( void );
 
 /* The snow line map goes in the world-array spill when it has room (the
  * world DL has already taken its tables and cache by the first snowy frame),
@@ -78,6 +81,8 @@ CVAR_DEFINE_AUTO( r_snow_color, "232 238 248", FCVAR_ARCHIVE, "snow colour r g b
 CVAR_DEFINE_AUTO( r_snow_res, "256", FCVAR_ARCHIVE, "snow line map resolution: 128 or 256 texels across the map" );
 CVAR_DEFINE_AUTO( r_snow_props, "1", FCVAR_ARCHIVE, "snow on studio props and brush entities too" );
 CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-entity decisions" );
+CVAR_DEFINE_AUTO( r_snowfall, "0", 0, "falling snow where the sky is overhead: flakes around the camera (0 off, up to 768); needs r_snow" );
+CVAR_DEFINE_AUTO( r_snowfall_wind, "10 4", FCVAR_ARCHIVE, "falling snow drift x y, units a second" );
 
 #define SNOW_TEXMAP_H		GX_TEXMAP5
 #define SNOW_TEXMAP_Z		GX_TEXMAP6
@@ -119,6 +124,13 @@ static inline u32 SnowI8Offset( int x, int y, int w )
 {
 	/* I8: 8x4 texel tiles, 32 bytes each, row-major tiles. */
 	return (u32)((( y >> 2 ) * ( w >> 3 ) + ( x >> 3 )) * 32 + (( y & 3 ) << 3 ) + ( x & 7 ));
+}
+
+/* IA8: 4x4 texel tiles, 32 bytes each; a texel is two bytes, alpha then
+ * intensity. Returns the alpha byte (the roof line), +1 is the ground line. */
+static inline u32 SnowIA8Offset( int x, int y, int w )
+{
+	return (u32)((( y >> 2 ) * ( w >> 2 ) + ( x >> 2 )) * 32 + ((( y & 3 ) << 2 ) + ( x & 3 )) * 2 );
 }
 
 static u32 SnowHash( u32 x, u32 y )
@@ -323,6 +335,15 @@ static void SnowDropMap( void )
 	snow_n = 0;
 }
 
+/* How far above the lowest line of its neighbours a pixel still takes
+ * ground cover: the street right up to a wall, and a drift up its foot. */
+static float SnowGroundBand( void )
+{
+	const float fade = r_snow_fade.value < 4.0f ? 4.0f : r_snow_fade.value;
+
+	return 0.5f * fade + 8.0f;
+}
+
 static void R_GXSnowBuild( const model_t *world )
 {
 	const u64 t0 = gettime();
@@ -349,7 +370,7 @@ static void R_GXSnowBuild( const model_t *world )
 	spill0 = Mod_GCWorldArraySpillFreeLasting();
 	for( ; !snow_h && want >= 64; want >>= 1 )
 	{
-		const size_t bytes = (size_t)want * want;
+		const size_t bytes = (size_t)want * want * 2;
 
 		if( spill0 >= bytes + SNOW_SPILL_KEEP )
 		{
@@ -432,26 +453,33 @@ static void R_GXSnowBuild( const model_t *world )
 				v = SNOW_COVERED;
 				n_cov++;
 			}
-			snow_h[SnowI8Offset( i, j, snow_n )] = (u8)v;
+			snow_h[SnowIA8Offset( i, j, snow_n )] = (u8)v;
 		}
 	/* Walls stand on the edge between a roof's column and the street's, and
 	 * the filtered read there took the street's line: a wall stood above its
 	 * own snow line and went white from eave to footing (dod_kalt test).
-	 * Each open column takes the highest open line of its 3x3 neighbours,
-	 * so a wall reads its roof's line and only its top fades white; the
-	 * street keeps a one-cell bare strip at the foot of the wall.
+	 * Each open column takes the highest open line of its 3x3 neighbours
+	 * (the roof line, alpha), so a wall reads its roof's line and only its
+	 * top fades white.
 	 * Only a jump of a wall's height counts: on a roof slope the next cell
 	 * up is a cell's width higher, and taking it put the whole slope under
-	 * its line, bare tiles with hard-edged white blocks (dod_kalt v4). */
-	/* In place, three saved rows (no second map on the heap). */
+	 * its line, bare tiles with hard-edged white blocks (dod_kalt v4).
+	 * That left the street a one-cell bare strip at the foot of every wall
+	 * and narrow alleys bare (Tim, dod_kalt v5). So each column also keeps
+	 * the lowest open line of its 3x3 (the ground line, intensity), raised
+	 * by a band: the TEV adds cover for any pixel at or a little above it,
+	 * which reaches the street right up to the wall and drifts a hand's
+	 * height up its foot. A covered column's ground line is 0 (none). */
+	/* In place, three saved rows of the raw lines (no second map on the heap). */
 	{
 		u8 rows[3][256];
 		const int wall_jump = (int)ceilf( SNOW_WALL_JUMP * 255.0f / snow_zr );
+		const int band = (int)ceilf( SnowGroundBand() * 255.0f / snow_zr );
 
 		for( i = 0; i < snow_n; i++ )
 		{
-			rows[1][i] = snow_h[SnowI8Offset( i, 0, snow_n )];
-			rows[2][i] = snow_n > 1 ? snow_h[SnowI8Offset( i, 1, snow_n )] : SNOW_COVERED;
+			rows[1][i] = snow_h[SnowIA8Offset( i, 0, snow_n )];
+			rows[2][i] = snow_n > 1 ? snow_h[SnowIA8Offset( i, 1, snow_n )] : SNOW_COVERED;
 		}
 		for( j = 0; j < snow_n; j++ )
 		{
@@ -460,16 +488,20 @@ static void R_GXSnowBuild( const model_t *world )
 				memcpy( rows[0], rows[1], snow_n );
 				memcpy( rows[1], rows[2], snow_n );
 				for( i = 0; i < snow_n; i++ )
-					rows[2][i] = j + 1 < snow_n ? snow_h[SnowI8Offset( i, j + 1, snow_n )] : SNOW_COVERED;
+					rows[2][i] = j + 1 < snow_n ? snow_h[SnowIA8Offset( i, j + 1, snow_n )] : SNOW_COVERED;
 			}
 			else
 				memset( rows[0], SNOW_COVERED, snow_n );
 			for( i = 0; i < snow_n; i++ )
 			{
-				int best = rows[1][i], di, dj;
+				const u32 o = SnowIA8Offset( i, j, snow_n );
+				int best = rows[1][i], low = rows[1][i], di, dj;
 
 				if( best == SNOW_COVERED )
+				{
+					snow_h[o + 1] = 0;
 					continue;
+				}
 				for( dj = 0; dj < 3; dj++ )
 					for( di = -1; di <= 1; di++ )
 					{
@@ -479,15 +511,20 @@ static void R_GXSnowBuild( const model_t *world )
 						if( x < 0 || x >= snow_n )
 							continue;
 						v = rows[dj][x];
-						if( v != SNOW_COVERED && v > best && v - rows[1][i] >= wall_jump )
+						if( v == SNOW_COVERED )
+							continue;
+						if( v > best && v - rows[1][i] >= wall_jump )
 							best = v;
+						if( v < low )
+							low = v;
 					}
-				snow_h[SnowI8Offset( i, j, snow_n )] = (u8)best;
+				snow_h[o] = (u8)best;
+				snow_h[o + 1] = (u8)Q_min( low + band, 254 );
 			}
 		}
 	}
-	DCFlushRange( snow_h, (u32)snow_n * snow_n );
-	GX_InitTexObj( &snow_h_obj, snow_h, snow_n, snow_n, GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE );
+	DCFlushRange( snow_h, (u32)snow_n * snow_n * 2 );
+	GX_InitTexObj( &snow_h_obj, snow_h, snow_n, snow_n, GX_TF_IA8, GX_CLAMP, GX_CLAMP, GX_FALSE );
 	GX_InitTexObjFilterMode( &snow_h_obj, GX_LINEAR, GX_LINEAR );
 	GX_InvalidateTexAll();
 	snow_state = 1;
@@ -507,6 +544,8 @@ void R_GXSnowInit( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_res );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_props );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_debug );
+	gEngfuncs.Cvar_RegisterVariable( &r_snowfall );
+	gEngfuncs.Cvar_RegisterVariable( &r_snowfall_wind );
 }
 
 /* Once a frame, before the world: (re)build on a new map or a new resolution. */
@@ -517,7 +556,7 @@ void R_GXSnowFrame( void )
 
 	/* A spill map dies when the spill rewinds (new map): build again. */
 	if( snow_h && snow_h_spill && ( snow_h_gen != Mod_GCWorldArraySpillGeneration()
-		|| !Mod_GCWorldArraySpillHolds( snow_h, (size_t)snow_n * snow_n )))
+		|| !Mod_GCWorldArraySpillHolds( snow_h, (size_t)snow_n * snow_n * 2 )))
 	{
 		snow_h = NULL;
 		snow_h_spill = false;
@@ -558,7 +597,7 @@ static float R_GXSnowLineAt( float x, float y )
 
 	i = bound( 0, i, snow_n - 1 );
 	j = bound( 0, j, snow_n - 1 );
-	v = snow_h[SnowI8Offset( i, j, snow_n )];
+	v = snow_h[SnowIA8Offset( i, j, snow_n )];
 	if( v == SNOW_COVERED )
 		return 1e9f;
 	return snow_z0 + v * snow_zr / 255.0f;
@@ -693,7 +732,10 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 {
 	const u8 tch = (u8)( GX_TEXCOORD0 + gens ), tcz = (u8)( tch + 1 ), tcn = (u8)( tch + 2 );
 	int prod = SnowFadeScale();
-	int need = 1 + ( ent ? 1 : 0 ) + 1 + 1 + 2;
+	/* Ground line (the street up to a wall's foot): world only. Props and
+	 * brush entities have their own top, and their ground is the world's. */
+	const qboolean ground = !ent && !overlay;
+	int need = 1 + ( ent ? 1 : 0 ) + 1 + 1 + 2 + ( ground ? 1 : 0 );
 	int st = stage, p;
 	u8 s;
 
@@ -711,12 +753,21 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 		GX_SetTevColorIn( s, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, overlay ? GX_CC_ZERO : GX_CC_CPREV ); \
 		GX_SetTevColorOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV ); } while( 0 )
 
-	/* A1 = H - margin (world) or H - E (entity), clamped. */
+	/* Ground cover rides in TEVREG1's colour beside the roof line's in its
+	 * alpha, step for step: C1 = ground line, then ( C1 - z ) scaled, then
+	 * x grain. The colour output goes to REG1, so CPREV is left as it was. */
+#define SNOW_GROUND_PASS( s, a, b, c, d, op, scale ) do { \
+		if( ground ) { \
+			GX_SetTevColorIn( s, a, b, c, d ); \
+			GX_SetTevColorOp( s, op, GX_TB_ZERO, scale, GX_TRUE, GX_TEVREG1 ); \
+		} else SNOW_COLOR_PASS( s ); } while( 0 )
+
+	/* A1 = H - margin (world) or H - E (entity), clamped. C1 = ground line. */
 	s = (u8)( GX_TEVSTAGE0 + st++ );
 	GX_SetTevDirect( s );
 	GX_SetTevOrder( s, tch, SNOW_TEXMAP_H, GX_COLORNULL );
 	GX_SetTevKAlphaSel( s, ent ? GX_TEV_KASEL_K3_G : GX_TEV_KASEL_K3_R );
-	SNOW_COLOR_PASS( s );
+	SNOW_GROUND_PASS( s, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC, GX_TEV_ADD, GX_CS_SCALE_1 );
 	GX_SetTevAlphaIn( s, GX_CA_KONST, GX_CA_ZERO, GX_CA_ZERO, GX_CA_TEXA );
 	GX_SetTevAlphaOp( s, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
 	if( ent )
@@ -730,12 +781,14 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 		GX_SetTevAlphaIn( s, GX_CA_KONST, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
 		GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
 	}
-	/* A1 = ( line - z ) * first scale: how far below the snow line, 0 at or above it. */
+	/* A1 = ( line - z ) * first scale: how far below the snow line, 0 at or above it.
+	 * C1 = ( ground line - z ) * the same: how far under the ground band's top. */
 	p = prod;
 	s = (u8)( GX_TEVSTAGE0 + st++ );
 	GX_SetTevDirect( s );
 	GX_SetTevOrder( s, tcz, SNOW_TEXMAP_Z, GX_COLORNULL );
-	SNOW_COLOR_PASS( s );
+	SNOW_GROUND_PASS( s, GX_CC_TEXC, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C1, GX_TEV_SUB,
+		p >= 4 ? GX_CS_SCALE_4 : p >= 2 ? GX_CS_SCALE_2 : GX_CS_SCALE_1 );
 	GX_SetTevAlphaIn( s, GX_CA_TEXA, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
 	GX_SetTevAlphaOp( s, GX_TEV_SUB, GX_TB_ZERO, p >= 4 ? GX_CS_SCALE_4 : p >= 2 ? GX_CS_SCALE_2 : GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
 	p = p >= 4 ? p / 4 : 1;
@@ -744,16 +797,18 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 		s = (u8)( GX_TEVSTAGE0 + st++ );
 		GX_SetTevDirect( s );
 		GX_SetTevOrder( s, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL );
-		SNOW_COLOR_PASS( s );
+		SNOW_GROUND_PASS( s, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C1, GX_TEV_ADD,
+			p >= 4 ? GX_CS_SCALE_4 : GX_CS_SCALE_2 );
 		GX_SetTevAlphaIn( s, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
 		GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, p >= 4 ? GX_CS_SCALE_4 : GX_CS_SCALE_2, GX_TRUE, GX_TEVREG1 );
 		p = p >= 4 ? p / 4 : 1;
 	}
-	/* A1 = grain * ( 1 - A1 ) * 2: full on the tops, broken up down the fade. */
+	/* A1 = grain * ( 1 - A1 ) * 2: full on the tops, broken up down the fade.
+	 * C1 = grain * C1 * 2: ground cover is already "more = whiter". */
 	s = (u8)( GX_TEVSTAGE0 + st++ );
 	GX_SetTevDirect( s );
 	GX_SetTevOrder( s, tcn, SNOW_TEXMAP_N, GX_COLORNULL );
-	SNOW_COLOR_PASS( s );
+	SNOW_GROUND_PASS( s, GX_CC_ZERO, GX_CC_TEXC, GX_CC_C1, GX_CC_ZERO, GX_TEV_ADD, GX_CS_SCALE_2 );
 	GX_SetTevAlphaIn( s, GX_CA_TEXA, GX_CA_ZERO, GX_CA_A1, GX_CA_ZERO );
 	GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVREG1 );
 
@@ -794,14 +849,28 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 	GX_SetTevAlphaIn( s, GX_CA_ZERO, GX_CA_KONST, GX_CA_A1, GX_CA_ZERO );
 	GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
 
-	/* Colour = lerp( lit surface, lit snow, A1 ); alpha untouched. */
+	if( ground )
+	{
+		/* C1 = A1 + C1 x amount, clamped: roof-line and ground cover together. */
+		s = (u8)( GX_TEVSTAGE0 + st++ );
+		GX_SetTevDirect( s );
+		GX_SetTevOrder( s, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL );
+		GX_SetTevKColorSel( s, GX_TEV_KCSEL_K3_B );
+		GX_SetTevColorIn( s, GX_CC_ZERO, GX_CC_C1, GX_CC_KONST, GX_CC_A1 );
+		GX_SetTevColorOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
+		GX_SetTevAlphaIn( s, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
+		GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
+	}
+
+	/* Colour = lerp( lit surface, lit snow, cover ); alpha untouched. */
 	s = (u8)( GX_TEVSTAGE0 + st++ );
 	GX_SetTevDirect( s );
 	GX_SetTevOrder( s, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL );
-	GX_SetTevColorIn( s, GX_CC_CPREV, GX_CC_C2, GX_CC_A1, GX_CC_ZERO );
+	GX_SetTevColorIn( s, GX_CC_CPREV, GX_CC_C2, ground ? GX_CC_C1 : GX_CC_A1, GX_CC_ZERO );
 	GX_SetTevColorOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV );
 	GX_SetTevAlphaIn( s, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV );
 	GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV );
+#undef SNOW_GROUND_PASS
 #undef SNOW_COLOR_PASS
 	GX_SetNumTevStages( (u8)st );
 	return st;
@@ -825,6 +894,9 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 		return false;
 	/* The r_snow 2 snowpack is snow already, with its own baked light. */
 	if( Q_stristr( e->model->name, "_snow.mdl" ))
+		return false;
+	/* Cloth: a flag snowed white along its top read as a tint (Tim, dod_kalt). */
+	if( Q_stristr( e->model->name, "flag" ))
 		return false;
 	if( e->curstate.rendermode != kRenderNormal && e->curstate.rendermode != kRenderTransAlpha )
 		return false;
@@ -877,9 +949,190 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 	return true;
 }
 
+/* ------------------------------------------------------------------ */
+/* Falling snow (r_snowfall)                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A box of flakes rides with the camera: SNOWFALL_RADIUS each way across,
+ * SNOWFALL_ABOVE over the eye and SNOWFALL_BELOW under it. A flake that
+ * drifts out of a side comes back in the other, one that lands on the snow
+ * line (or falls out of the bottom) starts again at the top. A flake only
+ * draws while it is above its column's snow line in a column under the sky,
+ * so none fall inside a building, under a roof or through an arcade (the
+ * same line the cover uses; Tim: snow particles wherever the sky brush is
+ * directly above). Small blended dots with the particle texture, the way
+ * the era did it; no heap until r_snowfall is set (16 bytes a flake).
+ */
+
+#define SNOWFALL_MAX		768
+#define SNOWFALL_RADIUS		448.0f
+#define SNOWFALL_ABOVE		320.0f
+#define SNOWFALL_BELOW		192.0f
+
+typedef struct
+{
+	float x, y, z;
+	float phase;	/* sway phase; its fraction picks fall speed and size too */
+} snowflake_t;
+
+static snowflake_t *snowfall;
+static int snowfall_n;
+static u32 snowfall_rng = 0x2545f491u;
+static vec3_t snowfall_cam;
+
+static float SnowfallRand( void )
+{
+	snowfall_rng ^= snowfall_rng << 13;
+	snowfall_rng ^= snowfall_rng >> 17;
+	snowfall_rng ^= snowfall_rng << 5;
+	return ( snowfall_rng & 0xffffff ) / 16777216.0f;
+}
+
+static void SnowfallSpawn( snowflake_t *f, const float *cam, qboolean anywhere )
+{
+	f->x = cam[0] + ( SnowfallRand() * 2.0f - 1.0f ) * SNOWFALL_RADIUS;
+	f->y = cam[1] + ( SnowfallRand() * 2.0f - 1.0f ) * SNOWFALL_RADIUS;
+	if( anywhere )
+		f->z = cam[2] - SNOWFALL_BELOW + SnowfallRand() * ( SNOWFALL_ABOVE + SNOWFALL_BELOW );
+	else
+		f->z = cam[2] + SNOWFALL_ABOVE - SnowfallRand() * 48.0f;
+	f->phase = SnowfallRand() * 6.2831853f;
+}
+
+/* Called from the transparent effects pass, after the lights. */
+void R_GXSnowfallDraw( void )
+{
+	const float *cam = RI.rvp.vieworigin;
+	float dt = tr.frametime, wind[2] = { 10.0f, 4.0f }, c[3] = { 232.0f, 238.0f, 248.0f };
+	const double t = gp_cl ? gp_cl->time : 0.0;
+	const qboolean capture = R_GXCaptureMode();
+	int want, i, drawn = 0;
+	static qboolean logged;
+
+	want = (int)r_snowfall.value;
+	if( want <= 0 || !R_GXSnowActive())
+	{
+		if( want <= 0 && snowfall )
+		{
+			free( snowfall );
+			snowfall = NULL;
+			snowfall_n = 0;
+		}
+		return;
+	}
+	if( !tr.particleTexture )
+		return;
+	want = Q_min( want, SNOWFALL_MAX );
+	if( !snowfall )
+	{
+		const size_t bytes = SNOWFALL_MAX * sizeof( snowflake_t );
+
+		if( GC_MemHeapFreeBytes() < bytes + SNOW_HEAP_KEEP )
+		{
+			if( !logged )
+			{
+				logged = true;
+				gEngfuncs.Con_Reportf( "Xash3D GameCube: snowfall off: heap free %u KiB\n", (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
+			}
+			return;
+		}
+		snowfall = malloc( bytes );
+		if( !snowfall )
+			return;
+		snowfall_n = 0;
+	}
+	/* New flakes, or a cut: fill the whole box. */
+	if( want != snowfall_n || fabsf( cam[0] - snowfall_cam[0] ) > SNOWFALL_RADIUS
+		|| fabsf( cam[1] - snowfall_cam[1] ) > SNOWFALL_RADIUS || fabsf( cam[2] - snowfall_cam[2] ) > SNOWFALL_ABOVE )
+	{
+		for( i = 0; i < want; i++ )
+			SnowfallSpawn( &snowfall[i], cam, true );
+		snowfall_n = want;
+		if( !logged )
+		{
+			logged = true;
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: snowfall %d flakes (heap free %u KiB)\n",
+				want, (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
+		}
+	}
+	VectorCopy( cam, snowfall_cam );
+	dt = bound( 0.0f, dt, 0.1f );
+	sscanf( r_snowfall_wind.string, "%f %f", &wind[0], &wind[1] );
+	sscanf( r_snow_color.string, "%f %f %f", &c[0], &c[1], &c[2] );
+
+	GL_SetRenderMode( kRenderTransTexture );
+	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
+	TriBegin( TRI_TRIANGLES );
+	for( i = 0; i < snowfall_n; i++ )
+	{
+		snowflake_t *f = &snowfall[i];
+		const float k = f->phase * 0.1591549f;	/* 0..1 */
+		const float sway = 9.0f * sinf((float)t * ( 0.9f + 0.6f * k ) + f->phase );
+		float line, depth, size, a, dx, dy, dist;
+		vec3_t p, right, up;
+
+		f->z -= ( 38.0f + 30.0f * k ) * dt;
+		f->x += ( wind[0] + sway ) * dt;
+		f->y += ( wind[1] + 0.6f * sway ) * dt;
+		if( f->x - cam[0] > SNOWFALL_RADIUS ) f->x -= 2.0f * SNOWFALL_RADIUS;
+		else if( f->x - cam[0] < -SNOWFALL_RADIUS ) f->x += 2.0f * SNOWFALL_RADIUS;
+		if( f->y - cam[1] > SNOWFALL_RADIUS ) f->y -= 2.0f * SNOWFALL_RADIUS;
+		else if( f->y - cam[1] < -SNOWFALL_RADIUS ) f->y += 2.0f * SNOWFALL_RADIUS;
+		if( f->z > cam[2] + SNOWFALL_ABOVE )
+			f->z -= SNOWFALL_ABOVE + SNOWFALL_BELOW;
+		line = R_GXSnowLineAt( f->x, f->y );
+		if( f->z < cam[2] - SNOWFALL_BELOW || ( line < 1e8f && f->z <= line ))
+		{
+			SnowfallSpawn( f, cam, false );
+			continue;
+		}
+		if( line > 1e8f )
+			continue;	/* a covered column: no sky over this air */
+		VectorSet( p, f->x, f->y, f->z );
+		depth = ( p[0] - cam[0] ) * RI.cull_vforward[0] + ( p[1] - cam[1] ) * RI.cull_vforward[1]
+			+ ( p[2] - cam[2] ) * RI.cull_vforward[2];
+		/* Inches from the lens a flake is a smear across the frame. */
+		if( depth < 16.0f )
+			continue;
+		dx = p[0] - cam[0];
+		dy = p[1] - cam[1];
+		dist = sqrtf( dx * dx + dy * dy );
+		a = 0.85f;
+		if( depth < 48.0f )
+			a *= ( depth - 16.0f ) / 32.0f;
+		if( dist > SNOWFALL_RADIUS * 0.7f )
+			a *= Q_max( 0.0f, ( SNOWFALL_RADIUS - dist ) / ( SNOWFALL_RADIUS * 0.3f ));
+		if( a <= 0.02f )
+			continue;
+		size = ( 0.8f + 0.7f * k ) * ( 1.0f + depth * 0.002f ) * ( capture ? 1.5f : 1.0f );
+		VectorScale( RI.cull_vright, size, right );
+		VectorScale( RI.cull_vup, size, up );
+		TriColor4f( c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, a );
+		TriTexCoord2f( 0.0f, 1.0f );
+		TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
+		TriTexCoord2f( 0.0f, 0.0f );
+		TriVertex3f( p[0] + right[0] + up[0], p[1] + right[1] + up[1], p[2] + right[2] + up[2] );
+		TriTexCoord2f( 1.0f, 0.0f );
+		TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
+		TriTexCoord2f( 0.0f, 1.0f );
+		TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
+		TriTexCoord2f( 1.0f, 0.0f );
+		TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
+		TriTexCoord2f( 1.0f, 1.0f );
+		TriVertex3f( p[0] - right[0] - up[0], p[1] - right[1] - up[1], p[2] - right[2] - up[2] );
+		drawn++;
+	}
+	TriEnd();
+	R_GXEffectsTriEnd();
+	GL_SetRenderMode( kRenderNormal );
+	(void)drawn;
+}
+
 #else /* !XASH_GAMECUBE */
 
 #include "r_gx_snow.h"
+void R_GXSnowfallDraw( void ) {}
 
 void R_GXSnowInit( void ) {}
 void R_GXSnowFrame( void ) {}

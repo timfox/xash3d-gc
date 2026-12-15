@@ -1351,7 +1351,9 @@ static void R_DrawEntitiesOnList( void )
 #if XASH_GAMECUBE
 			{
 				extern void R_GXLightsDraw( void );
+				extern void R_GXSnowfallDraw( void );
 				R_GXLightsDraw();
+				R_GXSnowfallDraw();
 			}
 #endif
 			gEngfuncs.CL_DrawEFX( tr.frametime, true );
@@ -1415,8 +1417,10 @@ static void R_DrawEntitiesOnList( void )
 				{
 					extern void R_GXDecalRingDraw( void );
 					extern void R_GXLightsDraw( void );
+					extern void R_GXSnowfallDraw( void );
 					R_GXDecalRingDraw();
 					R_GXLightsDraw();
+					R_GXSnowfallDraw();
 				}
 				gEngfuncs.CL_DrawEFX( tr.frametime, true );
 				R_AllowFog( true );

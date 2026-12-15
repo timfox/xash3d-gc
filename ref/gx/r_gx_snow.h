@@ -11,6 +11,7 @@ r_gx_snow.h - GameCube-era snow cover (r_gx_snow.c)
 void R_GXSnowInit( void );
 void R_GXSnowFrame( void );
 qboolean R_GXSnowActive( void );
+void R_GXSnowfallDraw( void );
 
 #if XASH_GAMECUBE
 #include <ogc/gu.h>

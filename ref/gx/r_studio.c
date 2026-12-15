@@ -3065,6 +3065,10 @@ static qboolean R_StudioDrawPointsGX( const mstudiomesh_t *pmesh, const mstudiot
 
 	if( disabled < 0 )
 		disabled = gEngfuncs.Sys_CheckParm( "-gcbodycpu" ) ? 1 : 0;
+	/* A vehicle or prop under snow (two-bone tanks came this way bare, Tim on dod_kalt):
+	 * the CPU path carries the snow stages. */
+	if( R_GXStudioSnowOn())
+		return false;
 	if( disabled || !GC_UseGxWorldDraw() || e == tr.viewent || g_studio.numlocallights
 		|| e->curstate.rendermode != kRenderNormal || e->curstate.renderfx == kRenderFxGlowShell
 		|| g_nForceFaceFlags || FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ))
