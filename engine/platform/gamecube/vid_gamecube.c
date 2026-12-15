@@ -12035,8 +12035,22 @@ static void GC_FatalDrawWrapped( unsigned short *dst, int stride, int width, int
 	int line = 0;
 	while( text && *text && line < max_lines )
 	{
-		int used = GC_StatusDrawLine( dst, stride, width, height,
-			x, y + line * 9 * scale, text, color, scale, max_chars );
+		int fit = 0, used;
+
+		/* Break at the last space that fits. A word longer than a line still splits. */
+		while( fit < max_chars && text[fit] && text[fit] != '\n' )
+			fit++;
+		if( text[fit] && text[fit] != '\n' && text[fit] != ' ' )
+		{
+			int space = fit;
+
+			while( space > 0 && text[space - 1] != ' ' )
+				space--;
+			if( space > 1 )
+				fit = space - 1;
+		}
+		used = GC_StatusDrawLine( dst, stride, width, height,
+			x, y + line * 9 * scale, text, color, scale, fit );
 		text += used;
 		if( *text == '\n' )
 			text++;

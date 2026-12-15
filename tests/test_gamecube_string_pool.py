@@ -35,6 +35,16 @@ int main(void) {
         "A long fatal message that wraps across several lines and has\nnewlines", 0xabcd, 1, 25, 6);
     assert(s.panel[20 * 160 + 4] == 0xabcd);
     for (int i = 0; i < 32; i++) assert(s.before[i] == 0x1234 && s.after[i] == 0x1234);
+    /* "AAAA BBBB" in 7 columns: BBBB moves to the second line whole. */
+    for (int i = 0; i < 160 * 120; i++) s.panel[i] = 0;
+    GC_FatalDrawWrapped(s.panel, 160, 160, 120, 4, 20, "AAAA BBBB", 0xabcd, 1, 7, 3);
+    assert(s.panel[20 * 160 + 4 + 5 * 6] == 0);
+    assert(s.panel[29 * 160 + 4 + 3 * 6] == 0xabcd);
+    /* A word wider than the line still splits. */
+    for (int i = 0; i < 160 * 120; i++) s.panel[i] = 0;
+    GC_FatalDrawWrapped(s.panel, 160, 160, 120, 4, 20, "CCCCCCCCCC", 0xabcd, 1, 7, 3);
+    assert(s.panel[20 * 160 + 4 + 6 * 6] == 0xabcd);
+    assert(s.panel[29 * 160 + 4 + 2 * 6] == 0xabcd);
     return 0;
 }
 '''
