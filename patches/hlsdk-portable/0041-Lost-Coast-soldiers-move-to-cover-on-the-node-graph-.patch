@@ -1,0 +1,1574 @@
+From 69b9b5eaa91e47468d79f88e19b65a58fc472273 Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Tue, 15 Dec 2026 08:55:23 -0800
+Subject: [PATCH] Lost Coast: soldiers move to cover on the node graph, map
+ entity I/O director, makers and rappels
+
+Soldiers pick nodes for cover or sight (hull 1 sight lines: hull 0 is empty
+in the stub), run routes, reload, and take turns to move per squad. lc_io
+runs the map's baked Source entity I/O (relays, timers, counters, cases,
+trigger boxes, templates) from ARAM with a small static state. Scripted
+rappels follow the sequences' own movement. monster_lc_maker is the
+npc_template_maker: destination groups, RenameNPC, destination and maker
+OnSpawnNPC, ChangeDestinationGroup; waitingtorappel soldiers hang until
+BeginRappel, then come down the rope at Source's rappel speeds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 1397 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 1384 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 14400b13..14e9608c 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -1945,6 +1945,64 @@ void CLCCannon::CannonThink( void )
+ extern "C" void GC_MuzzleFlash( const float *pos, int type ) __attribute__(( weak ));
+ #endif
+ 
++// (lc_io, below: a game entity's output, fired through the map's I/O)
++static void LC_IOFire( const char *name, const char *output, int nth = 0 );
++
++#define LC_SOL_ROUTE	8	// waypoints of one move
++#define LC_SOL_CLIP	30	// sk_npc_smg1 clip (weapon_smg1 holds 45; the NPC reloads sooner)
++#define LC_SOL_MAX	24	// soldiers the map can have out at once (23 npc_combine_s)
++
++// Nodes the soldiers are standing in or running to: two never share one
++// (CAI_Hint reservations / the squad's tactical slots).
++static short	g_lcClaim[LC_SOL_MAX];
++static int	g_lcNumClaim;
++// Squads take turns to move, as Source's squad slots keep one of them
++// moving while the others cover him.
++#define LC_SQUADS	8
++static string_t	g_lcSquadName[LC_SQUADS];
++static float	g_lcSquadMove[LC_SQUADS];
++static float	g_lcRouteTime;	// one route search a server frame
++
++static float *LC_SquadSlot( string_t squad )
++{
++	int i;
++
++	for( i = 0; i < LC_SQUADS; i++ )
++		if( g_lcSquadName[i] == squad )
++			return &g_lcSquadMove[i];
++	for( i = 0; i < LC_SQUADS; i++ )
++		if( !g_lcSquadName[i] || g_lcSquadMove[i] < gpGlobals->time - 30.0f )
++		{
++			g_lcSquadName[i] = squad;
++			g_lcSquadMove[i] = 0;
++			return &g_lcSquadMove[i];
++		}
++	return &g_lcSquadMove[0];
++}
++
++static BOOL LC_Claimed( int node )
++{
++	for( int i = 0; i < g_lcNumClaim; i++ )
++		if( g_lcClaim[i] == node )
++			return TRUE;
++	return FALSE;
++}
++
++static void LC_Claim( int node, BOOL on )
++{
++	int i;
++
++	for( i = 0; i < g_lcNumClaim; i++ )
++		if( g_lcClaim[i] == node )
++		{
++			if( !on )
++				g_lcClaim[i] = g_lcClaim[--g_lcNumClaim];
++			return;
++		}
++	if( on && g_lcNumClaim < LC_SOL_MAX )
++		g_lcClaim[g_lcNumClaim++] = (short)node;
++}
++
+ class CLCSoldier : public CBaseAnimating
+ {
+ public:
+@@ -1956,13 +2014,41 @@ public:
+ 	void Killed( entvars_t *pevAttacker, int iGib );
+ 	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
+ private:
++	enum { SS_HOLD, SS_MOVE, SS_COVER };
+ 	void Fight( CBaseEntity *pl, float interval );
+ 	void Seq( const char *label, BOOL restart );
++	BOOL Sees( CBaseEntity *pl, const Vector &from );
++	BOOL PickSpot( CBaseEntity *pl, BOOL seen );
++	BOOL RunRoute( float interval );
++	void Release( void );
+ 	lc_cue_t	m_spawn;
+ 	BOOL		m_bHaveSpawn, m_bOut, m_bAlert;
+ 	string_t	m_iszSquad;
+ 	float		m_flTest, m_flLast;
+ 	float		m_flNextBurst, m_flBurstEnd, m_flNextShot, m_flFlinchEnd;
++	// moving and cover (CAI_TacticalServices, cut down: nodes only)
++	int		m_iState, m_iNode, m_nRoute, m_iRoute, m_nClip;
++	BOOL		m_bLowCover;
++	float		m_flNextMove, m_flLastSeen, m_flHurt, m_flReloadEnd;
++	Vector		m_route[LC_SOL_ROUTE];
++public:
++	// npc_combine_s waitingtorappel: he waits where his maker put him until
++	// the map's BeginRappel, then comes down on his rope (CAI_RappelBehavior)
++	void BeginRappel( void ) { if( m_iDrop == 1 ) m_iDrop = 2; }
++	BOOL		m_bWaitsToRappel;
++private:
++	BOOL Drop( float interval );
++	int		m_iDrop;	// 0 none, 1 waiting, 2 coming down
++	float		m_flDropGround, m_flDropSpeed;
++	// a scripted rappel down the cliff (scripted_sequence rappel_a / rappel_f)
++	BOOL Rappel( float interval );
++	BOOL		m_bRappel;
++	int		m_iRapPhase;
++	char		m_szRapSeq[16];
++	string_t	m_iszRapSS;
++	Vector		m_vecRapAt, m_vecRapPiece;
++	float		m_flRapYaw, m_flRapMoveTo, m_flRapDelay, m_flRapStart;
++	float		m_flRapEnd, m_flRapFrames, m_flRapFps, m_flRapV0, m_flRapV1, m_flRapTurn;
+ };
+ LINK_ENTITY_TO_CLASS( monster_lc_soldier, CLCSoldier )
+ 
+@@ -1978,10 +2064,181 @@ void CLCSoldier::KeyValue( KeyValueData *pkvd )
+ 		m_iszSquad = ALLOC_STRING( pkvd->szValue );
+ 		pkvd->fHandled = TRUE;
+ 	}
++	else if( FStrEq( pkvd->szKeyName, "lc_waitrappel" ))
++	{
++		m_bWaitsToRappel = atoi( pkvd->szValue ) != 0;
++		pkvd->fHandled = TRUE;
++	}
++	else if( FStrEq( pkvd->szKeyName, "lc_rappel" ))
++	{
++		// "soldier seq x y z yaw moveto delay ss endframe frames fps v0 v1 turn px py pz"
++		char who[32], ss[48];
++
++		m_bRappel = sscanf( pkvd->szValue, "%31s %15s %f %f %f %f %f %f %47s %f %f %f %f %f %f %f %f %f",
++			who, m_szRapSeq, &m_vecRapAt.x, &m_vecRapAt.y, &m_vecRapAt.z, &m_flRapYaw, &m_flRapMoveTo, &m_flRapDelay,
++			ss, &m_flRapEnd, &m_flRapFrames, &m_flRapFps, &m_flRapV0, &m_flRapV1, &m_flRapTurn,
++			&m_vecRapPiece.x, &m_vecRapPiece.y, &m_vecRapPiece.z ) == 18;
++		if( m_bRappel )
++			m_iszRapSS = ALLOC_STRING( ss );
++		pkvd->fHandled = TRUE;
++	}
+ 	else
+ 		CBaseAnimating::KeyValue( pkvd );
+ }
+ 
++// The scripted rappel: he goes to the sequence's spot (m_fMoveTo 4: at once,
++// else at a run), waits for its BeginSequence, then plays it while the
++// entity follows the sequence's own movement (Source's motion extraction:
++// one piece, speeds v0 -> v1, turning as it goes). At its end he is a
++// soldier in the fight again.
++BOOL CLCSoldier::Rappel( float interval )
++{
++	float t = gpGlobals->time - m_flRapStart;
++
++	if( m_iRapPhase == 0 )
++	{
++		if( m_flRapMoveTo == 4.0f )
++		{
++			UTIL_SetOrigin( pev, m_vecRapAt );
++			pev->angles.y = m_flRapYaw;
++		}
++		else
++		{
++			Vector d = m_vecRapAt - pev->origin;
++			float dist2 = sqrtf( d.x * d.x + d.y * d.y ), step = 190.0f * interval;
++
++			if( dist2 > 4.0f )
++			{
++				Seq( "run", FALSE );
++				pev->angles.y = UTIL_ApproachAngle( UTIL_VecToYaw( d ), pev->angles.y, 360.0f * interval );
++				if( step > dist2 )
++					step = dist2;
++				pev->origin = pev->origin + d * ( step / dist2 );
++				UTIL_SetOrigin( pev, pev->origin );
++				return FALSE;
++			}
++			pev->angles.y = UTIL_ApproachAngle( m_flRapYaw, pev->angles.y, 360.0f * interval );
++			Seq( "idle", FALSE );
++		}
++		if( t < m_flRapDelay )
++			return FALSE;
++		m_iRapPhase = 1;
++		m_flRapStart = gpGlobals->time;
++		pev->angles.y = m_flRapYaw;
++		Seq( m_szRapSeq, TRUE );
++		LC_IOFire( STRING( m_iszRapSS ), "onbeginsequence" );
++		ALERT( at_console, "Lost Coast: soldier %s rappels (%s, %.0f units down)\n",
++			STRING( pev->targetname ), m_szRapSeq, -m_vecRapPiece.z );
++		return FALSE;
++	}
++	{
++		float frame = t * m_flRapFps, f = m_flRapEnd > 0 ? frame / m_flRapEnd : 1.0f, g;
++		float vs = 0.5f * ( m_flRapV0 + m_flRapV1 );
++		Vector fwd, right, up, local;
++
++		if( f > 1.0f )
++			f = 1.0f;
++		g = vs > 0 ? ( m_flRapV0 * f + 0.5f * ( m_flRapV1 - m_flRapV0 ) * f * f ) / vs : f;
++		local = m_vecRapPiece * g;
++		UTIL_MakeVectorsPrivate( Vector( 0, m_flRapYaw, 0 ), fwd, right, up );
++		pev->origin = m_vecRapAt + fwd * local.x - right * local.y + Vector( 0, 0, local.z );
++		pev->angles.y = m_flRapYaw + m_flRapTurn * f;
++		UTIL_SetOrigin( pev, pev->origin );
++		if( frame < m_flRapFrames - 1 )
++			return FALSE;
++	}
++	m_bRappel = FALSE;
++	LC_IOFire( STRING( m_iszRapSS ), "onendsequence" );
++	ALERT( at_console, "Lost Coast: soldier %s lands at %.0f %.0f %.0f\n", STRING( pev->targetname ),
++		pev->origin.x, pev->origin.y, pev->origin.z );
++	m_bAlert = TRUE;
++	m_flLastSeen = gpGlobals->time;
++	m_flNextBurst = gpGlobals->time + RANDOM_FLOAT( 0.5f, 1.0f );
++	m_flNextMove = gpGlobals->time + RANDOM_FLOAT( 2.0f, 4.0f );
++	Seq( "combatidle", TRUE );
++	return TRUE;
++}
++
++// CAI_RappelBehavior: down the rope at up to 600 units a second, slowing to
++// 60 over the last 240 (RAPPEL_MAX_SPEED, RAPPEL_MIN_SPEED,
++// RAPPEL_DECEL_DIST), on rappelloop; on the ground he fights.
++BOOL CLCSoldier::Drop( float interval )
++{
++	if( m_iDrop == 1 )
++	{
++		Seq( "rappelloop", FALSE );
++		pev->framerate = 0; // hanging at the top until told
++		return FALSE;
++	}
++	if( m_flDropSpeed <= 0 )
++	{
++		TraceResult tr;
++
++		// the ground below: the player's box (hull 1) is the map's collision
++		UTIL_TraceHull( pev->origin + Vector( 0, 0, 40 ), pev->origin - Vector( 0, 0, 4000 ), ignore_monsters,
++			human_hull, ENT( pev ), &tr );
++		// (a hull 1 trace ends on the box's centre, 36 above the feet)
++		m_flDropGround = tr.fStartSolid || tr.flFraction >= 1.0f ? -1e9f : tr.vecEndPos.z - 36.0f;
++		// The stub's hulls are the map's brushes grown by the player's box,
++		// so a rope that hangs close to a wall stops on its grown eave. The
++		// map's nodes stand on the real floor: a node right under him
++		// (within 128 units across) lower than that is where he lands.
++		if( !g_lcNumNodes )
++			LC_LoadNodes( UTIL_VarArgs( "scripts/lc/%s.lcng", STRING( gpGlobals->mapname )));
++		if( g_lcNumNodes )
++		{
++			byte graph[LC_GRAPH_MAX + 32] __attribute__(( aligned( 32 )));
++			float best = 128.0f * 128.0f, z = -1e9f;
++
++			LC_GraphOpen( graph );
++			for( int i = 0; g_lcNodes && i < g_lcNumNodes; i++ )
++			{
++				float dx = g_lcNodes[i][0] - pev->origin.x, dy = g_lcNodes[i][1] - pev->origin.y;
++				float d = dx * dx + dy * dy;
++
++				if( g_lcNodes[i][2] < pev->origin.z - 32.0f && d < best )
++				{
++					best = d;
++					z = g_lcNodes[i][2];
++				}
++			}
++			if( z > -1e8f && z < m_flDropGround - 48.0f )
++				m_flDropGround = z;
++			else if( m_flDropGround < -1e8f )
++				m_flDropGround = z;
++		}
++		if( m_flDropGround < -1e8f || m_flDropGround > pev->origin.z )
++			m_flDropGround = pev->origin.z;
++		m_flDropSpeed = 60.0f;
++		pev->framerate = 1.0f;
++		ALERT( at_console, "Lost Coast: soldier %s rappels down from %.0f %.0f %.0f to %.0f\n",
++			STRING( pev->targetname ), pev->origin.x, pev->origin.y, pev->origin.z, m_flDropGround );
++	}
++	{
++		float left = pev->origin.z - m_flDropGround;
++		float want = left < 240.0f ? 60.0f + ( 600.0f - 60.0f ) * ( left / 240.0f ) : 600.0f;
++
++		m_flDropSpeed = LC_Approach( want, m_flDropSpeed, 1200.0f * interval );
++		pev->origin.z -= m_flDropSpeed * interval;
++		if( pev->origin.z > m_flDropGround )
++		{
++			UTIL_SetOrigin( pev, pev->origin );
++			return FALSE;
++		}
++		pev->origin.z = m_flDropGround;
++		UTIL_SetOrigin( pev, pev->origin );
++	}
++	m_iDrop = 0;
++	m_bAlert = TRUE;
++	m_flLastSeen = gpGlobals->time;
++	m_flNextBurst = gpGlobals->time + RANDOM_FLOAT( 0.5f, 1.0f );
++	m_flNextMove = gpGlobals->time + RANDOM_FLOAT( 1.0f, 3.0f );
++	Seq( "combatidle", TRUE );
++	ALERT( at_console, "Lost Coast: soldier %s is down at %.0f %.0f %.0f\n", STRING( pev->targetname ),
++		pev->origin.x, pev->origin.y, pev->origin.z );
++	return TRUE;
++}
++
+ void CLCSoldier::Spawn( void )
+ {
+ 	Precache();
+@@ -1992,6 +2249,8 @@ void CLCSoldier::Spawn( void )
+ 	pev->takedamage = DAMAGE_NO;
+ 	pev->health = 50;		// sk_combine_s_health
+ 	pev->yaw_speed = 180;
++	m_iNode = -1;
++	m_nClip = LC_SOL_CLIP;
+ 	pev->effects |= EF_NODRAW;	// in the template until his squad is spawned
+ 	pev->sequence = LookupSequence( "idle" );
+ 	if( pev->sequence < 0 )
+@@ -2015,7 +2274,12 @@ void CLCSoldier::SoldierThink( void )
+ 	if( m_bOut )
+ 	{
+ 		StudioFrameAdvance();
+-		Fight( pl, interval > 0.25f ? 0.25f : interval );
++		if( m_iDrop && pev->deadflag == DEAD_NO )
++			Drop( interval > 0.25f ? 0.25f : interval );
++		else if( m_bRappel && pev->deadflag == DEAD_NO )
++			Rappel( interval > 0.25f ? 0.25f : interval );
++		else
++			Fight( pl, interval > 0.25f ? 0.25f : interval );
+ 		return;
+ 	}
+ 
+@@ -2026,6 +2290,9 @@ void CLCSoldier::SoldierThink( void )
+ 	if( !m_spawn.pending )
+ 		return;
+ 	m_bOut = TRUE;
++	m_flRapStart = gpGlobals->time;
++	if( m_bWaitsToRappel )
++		m_iDrop = 1;
+ 	pev->effects &= ~EF_NODRAW;
+ 	pev->solid = SOLID_BBOX;
+ 	pev->takedamage = DAMAGE_YES;
+@@ -2048,37 +2315,207 @@ void CLCSoldier::Seq( const char *label, BOOL restart )
+ 	ResetSequenceInfo();
+ }
+ 
++// Can he see the player from here? The map's only collision on the disc is
++// Source's brushes grown by the player's box (the stub BSP's hulls 1-3;
++// hull 0 is empty), so a sight line is that box swept from where he stands
++// to the player: cliffs, walls and the monastery block it, as they block
++// the player. (A point trace sees through everything.)
++static BOOL LC_SightClear( const Vector &feet, CBaseEntity *pl, edict_t *skip )
++{
++	TraceResult tr;
++	Vector from = feet + Vector( 0, 0, 40 );
++
++	if(( pl->pev->origin - from ).Length() > 2048.0f )
++		return FALSE;
++	UTIL_TraceHull( from, pl->pev->origin, ignore_monsters, human_hull, skip, &tr );
++	return !tr.fStartSolid && ( tr.flFraction >= 1.0f || tr.pHit == pl->edict());
++}
++
++BOOL CLCSoldier::Sees( CBaseEntity *pl, const Vector &from )
++{
++	return LC_SightClear( pev->origin, pl, ENT( pev ));
++}
++
++void CLCSoldier::Release( void )
++{
++	if( m_iNode >= 0 )
++		LC_Claim( m_iNode, FALSE );
++	m_iNode = -1;
++}
++
++// Where to go next (CAI_TacticalServices::FindCoverPos / FindLosNode, on
++// the map's own info_nodes). Seen: a node near him where a crouch hides him
++// from the player and standing up shows him (Combine low cover), else one a
++// few steps aside that still sees the player. Not seen: the nearest node
++// that sees the player again, keeping his distance. Then a route there.
++BOOL CLCSoldier::PickSpot( CBaseEntity *pl, BOOL seen )
++{
++	enum { NCAND = 10 };
++	int cand[NCAND];
++	float cscore[NCAND];
++	int ncand = 0, i, best = -1;
++	BOOL bestLow = FALSE;
++	Vector goal;
++
++	if( !g_lcNumNodes )
++		LC_LoadNodes( UTIL_VarArgs( "scripts/lc/%s.lcng", STRING( gpGlobals->mapname )));
++	if( !g_lcNumNodes || g_lcRouteTime == gpGlobals->time )
++		return FALSE;
++	g_lcRouteTime = gpGlobals->time;
++	{
++		byte graph[LC_GRAPH_MAX + 32] __attribute__(( aligned( 32 )));
++		float bestScore = 1e30f;
++
++		LC_GraphOpen( graph );
++		if( !g_lcNodes )
++			return FALSE;
++		// a cheap first pass on distances only, keeping the best few
++		for( i = 0; i < g_lcNumNodes; i++ )
++		{
++			Vector n( g_lcNodes[i] );
++			Vector dm = n - pev->origin, dp = n - pl->pev->origin;
++			float me = sqrtf( dm.x * dm.x + dm.y * dm.y ), pd = sqrtf( dp.x * dp.x + dp.y * dp.y );
++			float sc;
++			int k;
++
++			if( me > 640.0f || fabs( dm.z ) > 192.0f || pd < 192.0f || pd > 1600.0f )
++				continue;
++			if( seen && me < 96.0f )
++				continue; // a move of a few steps at least
++			if( i == m_iNode || LC_Claimed( i ))
++				continue;
++			sc = me + 0.5f * fabs( pd - 560.0f );
++			for( k = ncand; k > 0 && cscore[k - 1] > sc; k-- )
++			{
++				if( k < NCAND )
++				{
++					cand[k] = cand[k - 1];
++					cscore[k] = cscore[k - 1];
++				}
++			}
++			if( k < NCAND )
++			{
++				cand[k] = i;
++				cscore[k] = sc;
++				if( ncand < NCAND )
++					ncand++;
++			}
++		}
++		// then the traces, on those few: seen, he wants a node the player
++		// cannot see (cover, where he crouches); unseen, one that sees him
++		for( i = 0; i < ncand; i++ )
++		{
++			Vector n( g_lcNodes[cand[i]] );
++			BOOL clear = LC_SightClear( n, pl, ENT( pev ));
++
++			if( clear == seen )
++				continue;
++			if( cscore[i] < bestScore )
++			{
++				bestScore = cscore[i];
++				best = cand[i];
++				bestLow = seen;
++			}
++		}
++		if( best < 0 )
++			return FALSE;
++		goal = Vector( g_lcNodes[best] );
++	}
++	m_nRoute = LC_Route( pev->origin, goal, m_route, LC_SOL_ROUTE );
++	if( m_nRoute <= 0 )
++		return FALSE;
++	Release();
++	m_iNode = best;
++	LC_Claim( best, TRUE );
++	m_bLowCover = bestLow;
++	m_iRoute = 0;
++	m_iState = SS_MOVE;
++	Seq( "run", FALSE );
++	{
++		static int s_logs;
++
++		if( s_logs < 32 )
++		{
++			s_logs++;
++			ALERT( at_console, "Lost Coast: soldier at %.0f %.0f %.0f runs to node %d (%s, %d legs)\n",
++				pev->origin.x, pev->origin.y, pev->origin.z, best,
++				seen ? "into cover" : "to see the player", m_nRoute );
++		}
++	}
++	return TRUE;
++}
++
++// Run the route, waypoint by waypoint on the node graph's floor.
++BOOL CLCSoldier::RunRoute( float interval )
++{
++	float speed = m_flGroundSpeed;
++
++	if( speed < 100.0f || speed > 320.0f )
++		speed = 190.0f; // RunALL
++	while( m_iRoute < m_nRoute )
++	{
++		Vector d = m_route[m_iRoute] - pev->origin;
++		float dist2 = sqrtf( d.x * d.x + d.y * d.y ), step = speed * interval;
++
++		if( dist2 < 8.0f )
++		{
++			m_iRoute++;
++			continue;
++		}
++		pev->angles.y = UTIL_ApproachAngle( UTIL_VecToYaw( d ), pev->angles.y, 360.0f * interval );
++		if( step > dist2 )
++			step = dist2;
++		pev->origin.x += d.x / dist2 * step;
++		pev->origin.y += d.y / dist2 * step;
++		pev->origin.z += d.z * ( step / dist2 );
++		UTIL_SetOrigin( pev, pev->origin );
++		return FALSE;
++	}
++	return TRUE;
++}
++
+ // What an npc_combine_s does once he has seen the player, cut to its core:
+ // he turns to face him, holds his SMG up (CombatIdle1_SMG1) and fires
+ // bursts while he can see him (shootSMG1s), 3 to 5 rounds at sk_npc_dmg_smg1
+-// (3) with the SMG's spread, a second or two apart. He does not move yet.
++// (3) with the SMG's spread, a second or two apart. Every few seconds, when
++// he loses sight of the player or after a hit, he runs to another node:
++// low cover he crouches behind and stands up from to fire, a spot aside,
++// or one that sees the player again. His squad moves one man at a time.
+ void CLCSoldier::Fight( CBaseEntity *pl, float interval )
+ {
+ 	if( pev->deadflag != DEAD_NO || !pl || !pl->IsAlive())
+ 		return;
+-	Vector eye = pev->origin + Vector( 0, 0, 60 );
++	BOOL crouched = m_iState == SS_COVER && m_bLowCover;
++	Vector eye = pev->origin + Vector( 0, 0, 60.0f );
+ 	Vector target = pl->pev->origin + pl->pev->view_ofs * 0.8f;
+ 	Vector to = target - eye;
+ 	float dist = to.Length();
+-	TraceResult tr;
+-	BOOL sees = FALSE;
++	BOOL sees = Sees( pl, eye );
+ 
+-	if( dist < 2048.0f )
+-	{
+-		UTIL_TraceLine( eye, target, ignore_monsters, ENT( pev ), &tr );
+-		sees = tr.flFraction >= 1.0f || tr.pHit == pl->edict();
+-	}
++	if( sees )
++		m_flLastSeen = gpGlobals->time;
+ 	if( sees && !m_bAlert )
+ 	{
+ 		m_bAlert = TRUE;
+ 		m_flNextBurst = gpGlobals->time + RANDOM_FLOAT( 0.6f, 1.2f ); // his reaction time
++		m_flNextMove = gpGlobals->time + RANDOM_FLOAT( 2.0f, 4.0f );
+ 		ALERT( at_console, "Lost Coast: soldier at %.0f %.0f %.0f sees the player (%.0f units)\n",
+ 			pev->origin.x, pev->origin.y, pev->origin.z, dist );
+ 	}
+ 	if( !m_bAlert )
+ 		return;
++	if( m_iState == SS_MOVE )
++	{
++		if( !RunRoute( interval ))
++			return;
++		m_iState = SS_COVER;
++		m_flNextMove = gpGlobals->time + RANDOM_FLOAT( 4.0f, 8.0f );
++		m_flNextBurst = gpGlobals->time + RANDOM_FLOAT( 0.3f, 0.8f );
++		Seq( m_bLowCover ? "crouchidle" : "combatidle", TRUE );
++		return;
++	}
+ 	pev->angles.y = UTIL_ApproachAngle( UTIL_VecToYaw( to ), pev->angles.y, pev->yaw_speed * interval );
+-	if( gpGlobals->time < m_flFlinchEnd )
++	if( gpGlobals->time < m_flFlinchEnd || gpGlobals->time < m_flReloadEnd )
+ 		return;
+ 	float off = fabs( UTIL_AngleDiff( UTIL_VecToYaw( to ), pev->angles.y ));
+ 
+@@ -2089,6 +2526,7 @@ void CLCSoldier::Fight( CBaseEntity *pl, float interval )
+ 			Vector dir = to.Normalize();
+ 
+ 			m_flNextShot = gpGlobals->time + 0.075f; // the SMG1's cycle
++			m_nClip--;
+ 			pev->effects |= EF_MUZZLEFLASH;
+ 			// From the SMG's own muzzle (the bake carries its "muzzle"
+ 			// attachment onto his hand), as Source fires and flashes there.
+@@ -2105,7 +2543,32 @@ void CLCSoldier::Fight( CBaseEntity *pl, float interval )
+ 		}
+ 		return;
+ 	}
+-	Seq( "combatidle", FALSE );
++	if( m_nClip <= 0 || ( crouched && !sees && m_nClip < LC_SOL_CLIP / 2 ))
++	{
++		// reload (behind his cover if he has one)
++		Seq( "reload", TRUE );
++		m_flReloadEnd = gpGlobals->time + 1.5f;
++		m_nClip = LC_SOL_CLIP;
++		return;
++	}
++	// time to move: lost him, hit, or simply a while in one place
++	if(( gpGlobals->time - m_flLastSeen > 1.5f || gpGlobals->time >= m_flNextMove || m_flHurt > gpGlobals->time ))
++	{
++		float *slot = LC_SquadSlot( m_iszSquad );
++
++		if( *slot <= gpGlobals->time )
++		{
++			if( PickSpot( pl, sees ))
++			{
++				*slot = gpGlobals->time + RANDOM_FLOAT( 1.0f, 2.0f );
++				m_flHurt = 0;
++				return;
++			}
++			if( g_lcRouteTime == gpGlobals->time ) // searched, found nothing: hold here a while
++				m_flNextMove = gpGlobals->time + RANDOM_FLOAT( 2.0f, 4.0f );
++		}
++	}
++	Seq( crouched ? "crouchidle" : "combatidle", FALSE );
+ 	if( sees && off < 15.0f && gpGlobals->time >= m_flNextBurst )
+ 	{
+ 		Seq( "shoot", TRUE );
+@@ -2129,7 +2592,8 @@ int CLCSoldier::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, flo
+ 	if( !m_bAlert )
+ 		m_flNextBurst = gpGlobals->time + 0.5f;
+ 	m_bAlert = TRUE; // shot at: he knows where you are
+-	if( flDamage >= 10.0f )
++	m_flHurt = gpGlobals->time + 0.6f; // he moves once he can
++	if( flDamage >= 10.0f && m_iState != SS_MOVE )
+ 	{
+ 		Seq( "flinch", TRUE );
+ 		m_flFlinchEnd = gpGlobals->time + 0.5f;
+@@ -2142,7 +2606,11 @@ void CLCSoldier::Killed( entvars_t *pevAttacker, int iGib )
+ 	pev->deadflag = DEAD_DEAD;
+ 	pev->takedamage = DAMAGE_NO;
+ 	pev->solid = SOLID_NOT;
++	Release();
++	m_iState = SS_HOLD;
+ 	Seq( "dead", TRUE );
++	if( pev->targetname )
++		LC_IOFire( STRING( pev->targetname ), "ondeath" );
+ 	pev->framerate = 0;
+ 	ALERT( at_console, "Lost Coast: soldier at %.0f %.0f %.0f is down\n", pev->origin.x, pev->origin.y, pev->origin.z );
+ }
+@@ -2164,10 +2632,14 @@ public:
+ 	void KeyValue( KeyValueData *pkvd );
+ 	void EXPORT SquadThink( void );
+ 	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	// the map's ForceSpawn of its point_template (lc_io)
++	void Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value ) { m_spawn.pending = TRUE; }
+ private:
+ 	lc_cue_t	m_spawn;
+ 	BOOL		m_bHaveSpawn;
+ 	float		m_sol[LC_SQUAD_MAX][4];
++	char		m_name[LC_SQUAD_MAX][24];
++	string_t	m_iszRappel;	// lc_rappel: "soldier ...;soldier ..."
+ 	int		m_nSol;
+ 	float		m_flTest;
+ };
+@@ -2180,6 +2652,11 @@ void CLCSquad::KeyValue( KeyValueData *pkvd )
+ 		m_bHaveSpawn = LC_ParseCue( &m_spawn, pkvd->szValue, NULL, 0 );
+ 		pkvd->fHandled = TRUE;
+ 	}
++	else if( FStrEq( pkvd->szKeyName, "lc_rappel" ))
++	{
++		m_iszRappel = ALLOC_STRING( pkvd->szValue );
++		pkvd->fHandled = TRUE;
++	}
+ 	else if( FStrEq( pkvd->szKeyName, "lc_soldiers" ))
+ 	{
+ 		const char *p = pkvd->szValue;
+@@ -2189,6 +2666,10 @@ void CLCSquad::KeyValue( KeyValueData *pkvd )
+ 			&m_sol[m_nSol][2], &m_sol[m_nSol][3], &n ) == 4; m_nSol++ )
+ 		{
+ 			p += n;
++			// (his own name, for the map's outputs on him: OnDeath)
++			m_name[m_nSol][0] = 0;
++			if( *p == ' ' && sscanf( p, " %23[^; ]%n", m_name[m_nSol], &n ) == 1 )
++				p += n;
+ 			while( *p == ';' || *p == ' ' )
+ 				p++;
+ 		}
+@@ -2206,6 +2687,9 @@ void CLCSquad::Spawn( void )
+ 	pev->effects |= EF_NODRAW;
+ 	pev->modelindex = 0;
+ 	m_flTest = LC_BootSwitch( "lcsquadtest" ) ? gpGlobals->time + 3.0f : 0.0f;
++	// a probe of the cliff rappels: their squads come out by themselves
++	if( !FStringNull( m_iszRappel ) && LC_BootSwitch( "lcrappeltest" ))
++		m_flTest = gpGlobals->time + 3.0f;
+ 	SetThink( &CLCSquad::SquadThink );
+ 	pev->nextthink = gpGlobals->time + 0.2f;
+ }
+@@ -2244,7 +2728,894 @@ void CLCSquad::SquadThink( void )
+ 		kvd.szValue = (char *)STRING( pev->targetname );
+ 		kvd.fHandled = FALSE;
+ 		DispatchKeyValue( e, &kvd );
++		if( m_name[i][0] && strcmp( m_name[i], "-" ))
++		{
++			e->v.targetname = ALLOC_STRING( m_name[i] );
++			// his rappel, if a scripted_sequence lowers him down a rope
++			for( const char *r = FStringNull( m_iszRappel ) ? NULL : STRING( m_iszRappel ); r && *r; )
++			{
++				const char *end = strchr( r, ';' );
++				int l = end ? end - r : (int)strlen( r ), nl = strlen( m_name[i] );
++				char spec[200];
++
++				if( l < (int)sizeof( spec ) && l > nl && !strncmp( r, m_name[i], nl ) && r[nl] == ' ' )
++				{
++					memcpy( spec, r, l );
++					spec[l] = 0;
++					kvd.szKeyName = (char *)"lc_rappel";
++					kvd.szValue = spec;
++					kvd.fHandled = FALSE;
++					DispatchKeyValue( e, &kvd );
++				}
++				r = end ? end + 1 : NULL;
++			}
++		}
+ 		DispatchSpawn( e );
+ 	}
+ 	UTIL_Remove( this );
+ }
++
++//=========================================================
++// lc_io: the map's entity I/O (Source's logic entities and their outputs),
++// baked by tools/bake_lostcoast_io.py into scripts/lc/<map>.lcio. GoldSrc
++// has none: this director keeps the map's logic_relays, logic_timers,
++// math_counters, logic_cases, logic_autos, trigger_once / trigger_multiple
++// / trigger_look boxes and point_templates in a few small tables, and runs
++// Source's event queue over them (CEventQueue: an output waits its delay,
++// then its input goes to every entity of the target name). An input none of
++// these takes goes to the game entity of that name (monster_lc_squad:
++// ForceSpawn); the rest are logged once each, so the log lists what the
++// port still lacks.
++//=========================================================
++#define LCIO_QUEUE	96
++
++enum { LCIO_RELAY, LCIO_TIMER, LCIO_COUNTER, LCIO_CASE, LCIO_AUTO, LCIO_ONCE, LCIO_MULTI, LCIO_LOOK,
++	LCIO_TEMPLATE, LCIO_MAKER, LCIO_ENT };
++
++// The baked tables (big-endian, the console's order), used where they load
++typedef struct
++{
++	unsigned short	name;
++	unsigned char	cls, flags;
++	short		trig;
++	unsigned short	out0, nout, pad;
++	float		a, b;
++} lcio_node_t;
++
++typedef struct
++{
++	unsigned short	ev, tgt, in, par;
++	float		delay;
++	short		times;
++	unsigned short	targets;	// into the target lists: count, then node indices
++} lcio_out_t;
++
++typedef struct
++{
++	float		box[6];
++	float		look[6];	// target xyz, fov, looktime, timeout
++} lcio_trig_t;
++
++// What the director keeps in memory, one to an entity: the file itself
++// stays in ARAM (MEM1 had no 20 KB in one piece for it when the map came
++// up, and not even 2 KB by the time the fisherman spawns), and is read
++// back a few bytes at a time when an output fires or a box is tested.
++// This is the static part, about 7 KB, with what changes as the level runs.
++#define LCIO_MAX_NODES	256
++#define LCIO_MAX_OUTS	512
++typedef struct
++{
++	unsigned short	name, out0, nout;
++	short		trig;
++	unsigned char	cls, off, done, inside;
++	float		val, next, lookStart;
++	float		a, b;		// (a timer's RefireTime input changes them)
++} lcio_state_t;
++
++static lcio_state_t	g_ioSt[LCIO_MAX_NODES];
++static short		g_ioTimes[LCIO_MAX_OUTS];	// fires left; -1 for ever
++
++typedef struct
++{
++	float		time;
++	unsigned short	out;
++} lcio_ev_t;
++
++class CLCIO : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void KeyValue( KeyValueData *pkvd );
++	void EXPORT IOThink( void );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	void Fire( int node, const char *output );
++	int Find( const char *name, int nth = 0 );
++	const char *Str( unsigned short s );
++private:
++	BOOL Load( void );
++	void Get( unsigned int off, void *dst, int n );
++	void Out( int i, lcio_out_t *o ) { Get( m_offOut + i * sizeof( lcio_out_t ), o, sizeof( *o )); }
++	void Deliver( int out );
++	void Input( int n, const char *in, const char *par );
++	void Trigger( int n, CBaseEntity *pl );
++	string_t	m_iszFile;
++	BOOL		m_bLoaded, m_bStarted;
++	unsigned int	m_aram, m_offOut, m_offTrig, m_offTgt, m_offPool;
++	int		m_len;
++	int		m_nNode, m_nOut, m_nTrig;
++	lcio_ev_t	m_queue[LCIO_QUEUE];
++	int		m_nQueue;
++};
++LINK_ENTITY_TO_CLASS( lc_io, CLCIO )
++
++static CLCIO *g_lcIO;
++
++// A game entity's output (a soldier's OnDeath, a squad's OnEntitySpawned):
++// the director fires that entity's outputs as the map gives them.
++static void LC_IOFire( const char *name, const char *output, int nth )
++{
++	if( !g_lcIO || !name || !*name || nth < 0 )
++		return;
++	int n = g_lcIO->Find( name, nth );
++
++	if( n >= 0 )
++		g_lcIO->Fire( n, output );
++}
++
++void CLCIO::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_io" ))
++	{
++		m_iszFile = ALLOC_STRING( pkvd->szValue );
++		pkvd->fHandled = TRUE;
++	}
++	else
++		CBaseEntity::KeyValue( pkvd );
++}
++
++void CLCIO::Spawn( void )
++{
++	pev->solid = SOLID_NOT;
++	pev->movetype = MOVETYPE_NONE;
++	pev->effects |= EF_NODRAW;
++	g_lcIO = this;
++	SetThink( &CLCIO::IOThink );
++	pev->nextthink = gpGlobals->time + 0.5f;
++}
++
++// n bytes (at most 64) of the file at off, through an aligned stack window
++void CLCIO::Get( unsigned int off, void *dst, int n )
++{
++	byte win[128] __attribute__(( aligned( 32 )));
++	unsigned int at = off & ~31u;
++
++	if( off + n > (unsigned int)m_len || n > 64 )
++	{
++		memset( dst, 0, n );
++		return;
++	}
++	GC_GameAramRead( m_aram + at, win, (int)( off - at ) + n );
++	memcpy( dst, win + ( off - at ), n );
++}
++
++// a name from the string pool; four are good at a time
++const char *CLCIO::Str( unsigned short s )
++{
++	static char ring[4][64];
++	static int k;
++	char *r = ring[k = ( k + 1 ) & 3];
++	unsigned int off = m_offPool + s;
++	int n = m_len - (int)off;
++
++	if( n <= 0 )
++		return "";
++	Get( off, r, n < 63 ? n : 63 );
++	r[n < 63 ? n : 63] = 0;
++	return r;
++}
++
++// the nth entity of that name (destinations share one), in map order
++int CLCIO::Find( const char *name, int nth )
++{
++	for( int i = 0; i < m_nNode; i++ )
++		if( !strcmp( Str( g_ioSt[i].name ), name ) && nth-- <= 0 )
++			return i;
++	return -1;
++}
++
++BOOL CLCIO::Load( void )
++{
++	byte head[32] __attribute__(( aligned( 32 )));
++	int tw, pb, i;
++
++	if( FStringNull( m_iszFile ))
++		return FALSE;
++	if( !GC_GameFileToAram || !GC_GameAramRead )
++	{
++		ALERT( at_console, "Lost Coast: entity I/O runs from ARAM (GameCube only)\n" );
++		return FALSE;
++	}
++	m_aram = GC_GameFileToAram( STRING( m_iszFile ), &m_len );
++	if( m_aram && m_len >= 16 )
++		GC_GameAramRead( m_aram, head, 16 );
++	if( !m_aram || m_len < 16 || memcmp( head, "LCIO", 4 ) || (( head[4] << 8 ) | head[5] ) != 2 )
++	{
++		ALERT( at_console, "Lost Coast: entity I/O %s did not open (%d bytes)\n", STRING( m_iszFile ), m_len );
++		m_aram = 0;
++		return FALSE;
++	}
++	m_nNode = ( head[6] << 8 ) | head[7];
++	m_nOut = ( head[8] << 8 ) | head[9];
++	m_nTrig = ( head[10] << 8 ) | head[11];
++	tw = ( head[12] << 8 ) | head[13];
++	pb = ( head[14] << 8 ) | head[15];
++	m_offOut = 16 + m_nNode * sizeof( lcio_node_t );
++	m_offTrig = m_offOut + m_nOut * sizeof( lcio_out_t );
++	m_offTgt = m_offTrig + m_nTrig * sizeof( lcio_trig_t );
++	m_offPool = m_offTgt + tw * 2;
++	if( (int)m_offPool + pb > m_len || m_nNode > LCIO_MAX_NODES || m_nOut > LCIO_MAX_OUTS )
++	{
++		ALERT( at_console, "Lost Coast: entity I/O %s is short or too big\n", STRING( m_iszFile ));
++		m_nNode = 0;
++		return FALSE;
++	}
++	for( i = 0; i < m_nNode; i++ )
++	{
++		lcio_node_t d;
++		lcio_state_t *st = &g_ioSt[i];
++
++		Get( 16 + i * sizeof( lcio_node_t ), &d, sizeof( d ));
++		memset( st, 0, sizeof( *st ));
++		st->name = d.name;
++		st->out0 = d.out0;
++		st->nout = d.nout;
++		st->trig = d.trig;
++		st->cls = d.cls;
++		st->off = d.flags & 1;
++		st->a = d.a;
++		st->b = d.b;
++	}
++	for( i = 0; i < m_nOut; i++ )
++	{
++		lcio_out_t o;
++
++		Out( i, &o );
++		g_ioTimes[i] = o.times;
++	}
++	ALERT( at_console, "Lost Coast: entity I/O %s: %d entities, %d outputs, %d trigger boxes, %d bytes (in ARAM)\n",
++		STRING( m_iszFile ), m_nNode, m_nOut, m_nTrig, m_len );
++	return m_nNode > 0;
++}
++
++// An output fires: each of its connections goes on the queue after its delay
++void CLCIO::Fire( int n, const char *output )
++{
++	if( n < 0 || n >= m_nNode )
++		return;
++	lcio_state_t *node = &g_ioSt[n];
++
++	for( int i = node->out0; i < node->out0 + node->nout; i++ )
++	{
++		lcio_out_t o;
++
++		if( !g_ioTimes[i] )
++			continue;
++		Out( i, &o );
++		if( strcmp( Str( o.ev ), output ))
++			continue;
++		if( g_ioTimes[i] > 0 )
++			g_ioTimes[i]--;
++		if( m_nQueue >= LCIO_QUEUE )
++		{
++			ALERT( at_console, "Lost Coast: entity I/O queue full, %s %s dropped\n", Str( o.tgt ), Str( o.in ));
++			continue;
++		}
++		m_queue[m_nQueue].time = gpGlobals->time + o.delay;
++		m_queue[m_nQueue].out = i;
++		m_nQueue++;
++	}
++	static int s_logs;
++	if( s_logs < 96 && node->nout )
++	{
++		s_logs++;
++		ALERT( at_console, "Lost Coast: io %s %s\n", Str( node->name ), output );
++	}
++}
++
++static BOOL LC_NameMatch( const char *name, const char *pattern )
++{
++	int l = strlen( pattern );
++
++	if( l && pattern[l - 1] == '*' )
++		return !strncmp( name, pattern, l - 1 );
++	return !strcmp( name, pattern );
++}
++
++// The game entity's side of an input (GoldSrc entities have no inputs)
++static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par );
++
++void CLCIO::Deliver( int out )
++{
++	lcio_out_t o;
++	char name[64], input[32], param[64];
++	unsigned short t[33];
++	BOOL took;
++	int i;
++
++	Out( out, &o );
++	strncpy( name, Str( o.tgt ), sizeof( name ) - 1 );
++	strncpy( input, Str( o.in ), sizeof( input ) - 1 );
++	strncpy( param, Str( o.par ), sizeof( param ) - 1 );
++	name[sizeof( name ) - 1] = input[sizeof( input ) - 1] = param[sizeof( param ) - 1] = 0;
++	Get( m_offTgt + o.targets * 2, t, 2 );
++	if( t[0] > 32 )
++		t[0] = 32;
++	if( t[0] )
++		Get( m_offTgt + o.targets * 2 + 2, t + 1, t[0] * 2 );
++	took = t[0] > 0;
++	for( i = 0; i < t[0]; i++ )
++		if( t[1 + i] < m_nNode )
++			Input( t[1 + i], input, param );
++	// game entities of that name (names are lower case in the bake)
++	for( i = 1; i < gpGlobals->maxEntities; i++ )
++	{
++		edict_t *e = INDEXENT( i );
++		CBaseEntity *ent;
++
++		if( FNullEnt( e ) || e->free || !e->v.targetname )
++			continue;
++		if( !LC_NameMatch( STRING( e->v.targetname ), name ))
++			continue;
++		ent = CBaseEntity::Instance( e );
++		if( ent && LC_GameInput( ent, input, param ))
++			took = TRUE;
++	}
++	if( !took )
++	{
++		// once each: what the port has not got yet
++		static unsigned short s_missed[96];
++		static int s_nMissed;
++
++		for( i = 0; i < s_nMissed; i++ )
++			if( s_missed[i] == out )
++				return;
++		if( s_nMissed < 96 )
++			s_missed[s_nMissed++] = out;
++		ALERT( at_console, "Lost Coast: io nothing takes %s %s\n", name, input );
++	}
++}
++
++void CLCIO::Input( int n, const char *in, const char *par )
++{
++	lcio_state_t *node = &g_ioSt[n];
++	const lcio_state_t *def = node;
++
++	if( !strcmp( in, "kill" ))
++	{
++		node->done = TRUE;
++		return;
++	}
++	if( node->done )
++		return;
++	if( !strcmp( in, "enable" ) || !strcmp( in, "turnon" ))
++	{
++		node->off = FALSE;
++		if( def->cls == LCIO_TIMER )
++			node->next = gpGlobals->time + ( node->b > node->a ? RANDOM_FLOAT( node->a, node->b ) : node->a );
++		return;
++	}
++	if( !strcmp( in, "disable" ) || !strcmp( in, "turnoff" ))
++	{
++		node->off = TRUE;
++		return;
++	}
++	if( !strcmp( in, "toggle" ))
++	{
++		node->off = !node->off;
++		return;
++	}
++	switch( def->cls )
++	{
++	case LCIO_RELAY:
++		if( !strcmp( in, "trigger" ) && !node->off )
++			Fire( n, "ontrigger" );
++		break;
++	case LCIO_TIMER:
++		if( !strcmp( in, "refiretime" ))
++		{
++			node->a = atof( par );
++			node->b = 0;
++			node->next = gpGlobals->time + node->a;
++		}
++		else if( !strcmp( in, "firetimer" ))
++			Fire( n, "ontimer" );
++		break;
++	case LCIO_COUNTER:
++		if( node->off )
++			break;
++		if( !strcmp( in, "add" ) || !strcmp( in, "subtract" ) || !strcmp( in, "setvalue" ) || !strcmp( in, "setvaluenofire" ))
++		{
++			float v = atof( par ), old = node->val;
++
++			if( !strcmp( in, "add" ))
++				node->val += v;
++			else if( !strcmp( in, "subtract" ))
++				node->val -= v;
++			else
++				node->val = v;
++			if( node->b > node->a || node->b > 0 )
++			{
++				if( node->val >= node->b )
++				{
++					node->val = node->b;
++					if( old < node->b && strcmp( in, "setvaluenofire" ))
++						Fire( n, "onhitmax" );
++				}
++				else if( node->val <= node->a )
++				{
++					node->val = node->a;
++					if( old > node->a && strcmp( in, "setvaluenofire" ))
++						Fire( n, "onhitmin" );
++				}
++			}
++		}
++		break;
++	case LCIO_CASE:
++		if( !strcmp( in, "pickrandom" ))
++		{
++			char ev[16];
++			int cases[16], nc = 0;
++
++			for( int c = 1; c <= 16; c++ )
++			{
++				sprintf( ev, "oncase%02d", c );
++				for( int k = def->out0; k < def->out0 + def->nout; k++ )
++				{
++					lcio_out_t o;
++
++					Out( k, &o );
++					if( !strcmp( Str( o.ev ), ev ))
++					{
++						cases[nc++] = c;
++						break;
++					}
++				}
++			}
++			if( nc )
++			{
++				sprintf( ev, "oncase%02d", cases[RANDOM_LONG( 0, nc - 1 )] );
++				Fire( n, ev );
++			}
++		}
++		break;
++	case LCIO_TEMPLATE:
++		// the game entity of the template's name (a squad) makes its
++		// soldiers; the template's OnEntitySpawned follows
++		if( !strcmp( in, "forcespawn" ))
++			Fire( n, "onentityspawned" );
++		break;
++	default:
++		break;
++	}
++}
++
++void CLCIO::Trigger( int n, CBaseEntity *pl )
++{
++	lcio_state_t *node = &g_ioSt[n], *def = node;
++	lcio_trig_t tb, *t = &tb;
++
++	Get( m_offTrig + def->trig * sizeof( lcio_trig_t ), &tb, sizeof( tb ));
++	const Vector &o = pl->pev->origin;
++	BOOL in = o.x >= t->box[0] - 16 && o.y >= t->box[1] - 16 && o.z >= t->box[2] - 36 &&
++		o.x <= t->box[3] + 16 && o.y <= t->box[4] + 16 && o.z <= t->box[5] + 36;
++
++	if( def->cls == LCIO_LOOK )
++	{
++		BOOL looks = FALSE;
++
++		if( in )
++		{
++			Vector to = Vector( t->look[0], t->look[1], t->look[2] ) - ( o + pl->pev->view_ofs );
++			Vector fwd;
++
++			UTIL_MakeVectorsPrivate( pl->pev->v_angle, fwd, NULL, NULL );
++			looks = DotProduct( to.Normalize(), fwd ) >= t->look[3];
++			if( !node->inside )
++				node->lookStart = gpGlobals->time;
++		}
++		node->inside = in;
++		if( !in )
++			return;
++		if( !looks )
++		{
++			node->lookStart = gpGlobals->time;
++			if( t->look[5] > 0 && gpGlobals->time - node->next > t->look[5] )
++				; // (Timeout fires OnTimeout; the map's looks have none)
++			return;
++		}
++		if( gpGlobals->time - node->lookStart >= t->look[4] )
++		{
++			Fire( n, "ontrigger" );
++			node->done = TRUE;
++		}
++		return;
++	}
++	if( in && !node->inside )
++		Fire( n, "onstarttouch" );
++	else if( !in && node->inside )
++		Fire( n, "onendtouch" );
++	node->inside = in;
++	if( !in )
++		return;
++	if( def->cls == LCIO_ONCE )
++	{
++		Fire( n, "ontrigger" );
++		node->done = TRUE;
++	}
++	else if( gpGlobals->time >= node->next )
++	{
++		Fire( n, "ontrigger" );
++		node->next = gpGlobals->time + ( node->a > 0 ? node->a : 0.1f );
++	}
++}
++
++void CLCIO::IOThink( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++	int i;
++
++	pev->nextthink = gpGlobals->time + 0.1f;
++	if( !m_bLoaded )
++	{
++		m_bLoaded = TRUE;
++		if( !Load())
++		{
++			SetThink( NULL );
++			return;
++		}
++	}
++	if( !m_nNode )
++		return;
++	if( !m_bStarted )
++	{
++		m_bStarted = TRUE;
++		for( i = 0; i < m_nNode; i++ )
++		{
++			if( g_ioSt[i].cls == LCIO_AUTO )
++				Fire( i, "onmapspawn" );
++			if( g_ioSt[i].cls == LCIO_TIMER && !g_ioSt[i].off )
++				Input( i, "enable", "" );
++		}
++	}
++	// the event queue: what is due now, in the order it was fired
++	for( i = 0; i < m_nQueue; )
++	{
++		if( m_queue[i].time <= gpGlobals->time )
++		{
++			int out = m_queue[i].out;
++
++			memmove( &m_queue[i], &m_queue[i + 1], ( m_nQueue - i - 1 ) * sizeof( lcio_ev_t ));
++			m_nQueue--;
++			Deliver( out );
++			continue;
++		}
++		i++;
++	}
++	for( i = 0; i < m_nNode; i++ )
++	{
++		lcio_state_t *n = &g_ioSt[i];
++
++		if( n->off || n->done )
++			continue;
++		if( n->cls == LCIO_TIMER && n->next > 0 && gpGlobals->time >= n->next )
++		{
++			Fire( i, "ontimer" );
++			n->next = gpGlobals->time + ( n->b > n->a ? RANDOM_FLOAT( n->a, n->b ) : ( n->a > 0.05f ? n->a : 0.05f ));
++		}
++		else if( n->trig >= 0 && pl && pl->IsAlive())
++			Trigger( i, pl );
++	}
++}
++
++//=========================================================
++// monster_lc_maker: an npc_template_maker of Combine soldiers (the door
++// ambush, the roof rappels). Enabled, it makes one every lc_freq seconds
++// (0: at once) until lc_max in all, never more than lc_live alive, each at
++// one of its destination group's info_npc_spawn_destinations (one the
++// player cannot see, if it has one). Each new soldier has the template's
++// name, so the map's OnSpawnNPC outputs (BeginRappel...) reach him.
++//=========================================================
++#define LC_MAKER_DEST	12
++#define LC_MAKER_GROUPS	3
++#define LC_MAKER_KIDS	8
++
++typedef struct
++{
++	float		org[4];		// x y z yaw
++	char		rename[24];	// RenameNPC, or empty
++	signed char	group, ord;	// ord: its place among its name's I/O entities
++} lc_dest_t;
++
++class CLCMaker : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void Precache( void ) { if( !FStringNull( pev->model )) PRECACHE_MODEL( STRING( pev->model )); }
++	void KeyValue( KeyValueData *pkvd );
++	void EXPORT MakerThink( void );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par );
++private:
++	void Make( void );
++	int Live( void );
++	int Group( const char *name, BOOL add );
++	string_t	m_iszTemplate, m_iszSquad;
++	lc_dest_t	m_dest[LC_MAKER_DEST];
++	char		m_group[LC_MAKER_GROUPS][24];
++	int		m_nDest, m_nGroup, m_iGroup, m_nMax, m_nLive, m_nMade;
++	float		m_flFreq, m_flNext;
++	BOOL		m_bOn, m_bRappel, m_bAllDead, m_bHide;
++	EHANDLE		m_kids[LC_MAKER_KIDS];
++};
++LINK_ENTITY_TO_CLASS( monster_lc_maker, CLCMaker )
++
++int CLCMaker::Group( const char *name, BOOL add )
++{
++	for( int i = 0; i < m_nGroup; i++ )
++		if( !strcmp( m_group[i], name ))
++			return i;
++	if( !add || m_nGroup >= LC_MAKER_GROUPS )
++		return -1;
++	strncpy( m_group[m_nGroup], name, sizeof( m_group[0] ) - 1 );
++	return m_nGroup++;
++}
++
++void CLCMaker::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_template" ))
++		m_iszTemplate = ALLOC_STRING( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_squad" ))
++		m_iszSquad = ALLOC_STRING( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_max" ))
++		m_nMax = atoi( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_live" ))
++		m_nLive = atoi( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_freq" ))
++		m_flFreq = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_on" ))
++		m_bOn = atoi( pkvd->szValue ) != 0;
++	else if( FStrEq( pkvd->szKeyName, "lc_hide" ))
++		m_bHide = atoi( pkvd->szValue ) != 0;
++	else if( FStrEq( pkvd->szKeyName, "lc_waitrappel" ))
++		m_bRappel = atoi( pkvd->szValue ) != 0;
++	else if( FStrEq( pkvd->szKeyName, "lc_group" ))
++		m_iGroup = Group( pkvd->szValue, TRUE );
++	else if( FStrEq( pkvd->szKeyName, "lc_dest" ))
++	{
++		// "group x y z yaw rename ord;..."
++		const char *p = pkvd->szValue;
++		char g[24], r[24];
++		int n, ord;
++
++		for( m_nDest = 0; m_nDest < LC_MAKER_DEST; )
++		{
++			lc_dest_t *d = &m_dest[m_nDest];
++
++			if( sscanf( p, " %23s %f %f %f %f %23s %d%n", g, &d->org[0], &d->org[1], &d->org[2], &d->org[3],
++				r, &ord, &n ) != 7 )
++				break;
++			d->group = Group( g, TRUE );
++			strcpy( d->rename, strcmp( r, "-" ) ? r : "" );
++			d->ord = ord;
++			if( d->group >= 0 )
++				m_nDest++;
++			p += n;
++			while( *p == ';' || *p == ' ' )
++				p++;
++		}
++	}
++	else
++	{
++		CBaseEntity::KeyValue( pkvd );
++		return;
++	}
++	pkvd->fHandled = TRUE;
++}
++
++void CLCMaker::Spawn( void )
++{
++	Precache();
++	pev->solid = SOLID_NOT;
++	pev->movetype = MOVETYPE_NONE;
++	pev->effects |= EF_NODRAW;
++	pev->modelindex = 0;
++	if( m_nLive <= 0 )
++		m_nLive = 1;
++	// a probe of the ambush with nobody at the controls
++	if( LC_BootSwitch( "lcmakertest" ))
++		m_bOn = TRUE;
++	SetThink( &CLCMaker::MakerThink );
++	pev->nextthink = gpGlobals->time + 0.5f;
++}
++
++int CLCMaker::Live( void )
++{
++	int n = 0;
++
++	for( int i = 0; i < LC_MAKER_KIDS; i++ )
++	{
++		CBaseEntity *k = m_kids[i];
++
++		if( k && k->pev->deadflag == DEAD_NO )
++			n++;
++	}
++	return n;
++}
++
++void CLCMaker::Make( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++	int slot, d = -1, i, tries;
++	edict_t *e;
++
++	for( slot = 0; slot < LC_MAKER_KIDS; slot++ )
++	{
++		CBaseEntity *k = m_kids[slot];
++
++		if( !k || k->pev->deadflag != DEAD_NO )
++			break;
++	}
++	if( slot >= LC_MAKER_KIDS )
++		return;
++	// one of the current group's destinations (CTemplateNPCMaker::
++	// MakeNPCInLine... FindSpawnDestination): not one a live soldier of
++	// ours stands on, and with CriterionVisibility "not visible" one the
++	// player cannot see, if there is one
++	{
++		int pick[LC_MAKER_DEST], np = 0, hidden[LC_MAKER_DEST], nh = 0;
++
++		for( i = 0; i < m_nDest; i++ )
++		{
++			Vector at( m_dest[i].org[0], m_dest[i].org[1], m_dest[i].org[2] );
++			BOOL taken = FALSE;
++
++			if( m_dest[i].group != m_iGroup )
++				continue;
++			for( int k = 0; k < LC_MAKER_KIDS; k++ )
++			{
++				CBaseEntity *kid = m_kids[k];
++
++				if( kid && kid->pev->deadflag == DEAD_NO && ( kid->pev->origin - at ).Length() < 32.0f )
++					taken = TRUE;
++			}
++			if( taken )
++				continue;
++			pick[np++] = i;
++			if( m_bHide && pl && !LC_SightClear( at, pl, ENT( pev )))
++				hidden[nh++] = i;
++		}
++		if( nh )
++			d = hidden[RANDOM_LONG( 0, nh - 1 )];
++		else if( np )
++			d = pick[RANDOM_LONG( 0, np - 1 )];
++		(void)tries;
++	}
++	e = CREATE_NAMED_ENTITY( MAKE_STRING( "monster_lc_soldier" ));
++	if( FNullEnt( e ))
++		return;
++	e->v.model = pev->model;
++	if( d >= 0 )
++	{
++		e->v.origin = Vector( m_dest[d].org[0], m_dest[d].org[1], m_dest[d].org[2] );
++		e->v.angles = Vector( 0, m_dest[d].org[3], 0 );
++	}
++	else
++	{
++		e->v.origin = pev->origin;
++		e->v.angles = pev->angles;
++	}
++	// RenameNPC: the soldier takes the destination's name
++	e->v.targetname = ( d >= 0 && m_dest[d].rename[0] ) ? ALLOC_STRING( m_dest[d].rename ) : m_iszTemplate;
++	{
++		KeyValueData kvd;
++
++		kvd.szClassName = (char *)"monster_lc_soldier";
++		kvd.szKeyName = (char *)"lc_squad";
++		kvd.szValue = (char *)( FStringNull( m_iszSquad ) ? STRING( pev->targetname ) : STRING( m_iszSquad ));
++		kvd.fHandled = FALSE;
++		DispatchKeyValue( e, &kvd );
++		if( m_bRappel )
++		{
++			kvd.szKeyName = (char *)"lc_waitrappel";
++			kvd.szValue = (char *)"1";
++			kvd.fHandled = FALSE;
++			DispatchKeyValue( e, &kvd );
++		}
++	}
++	DispatchSpawn( e );
++	m_kids[slot] = CBaseEntity::Instance( e );
++	m_nMade++;
++	m_bAllDead = FALSE;
++	ALERT( at_console, "Lost Coast: %s makes %s (%d of %d) at %.0f %.0f %.0f\n", STRING( pev->targetname ),
++		STRING( m_iszTemplate ), m_nMade, m_nMax, e->v.origin.x, e->v.origin.y, e->v.origin.z );
++	// the destination's OnSpawnNPC, then the maker's
++	if( d >= 0 && m_dest[d].ord >= 0 )
++		LC_IOFire( m_group[(int)m_dest[d].group], "onspawnnpc", m_dest[d].ord );
++	LC_IOFire( STRING( pev->targetname ), "onspawnnpc" );
++}
++
++void CLCMaker::MakerThink( void )
++{
++	pev->nextthink = gpGlobals->time + 0.25f;
++	if( !m_bAllDead && m_nMade > 0 && m_nMade >= m_nMax && !Live())
++	{
++		m_bAllDead = TRUE;
++		LC_IOFire( STRING( pev->targetname ), "onallspawneddead" );
++	}
++	if( !m_bOn || m_nMade >= m_nMax || gpGlobals->time < m_flNext )
++		return;
++	if( Live() >= m_nLive )
++		return;
++	Make();
++	m_flNext = gpGlobals->time + ( m_flFreq > 0 ? m_flFreq : 0.25f );
++}
++
++BOOL CLCMaker::Input( const char *in, const char *par )
++{
++	if( !strcmp( in, "enable" ))
++		m_bOn = TRUE;
++	else if( !strcmp( in, "disable" ))
++		m_bOn = FALSE;
++	else if( !strcmp( in, "toggle" ))
++		m_bOn = !m_bOn;
++	else if( !strcmp( in, "spawn" ))
++	{
++		if( m_nMade < m_nMax && Live() < m_nLive )
++			Make();
++	}
++	else if( !strcmp( in, "setmaxchildren" ))
++		m_nMax = atoi( par );
++	else if( !strcmp( in, "addmaxchildren" ))
++		m_nMax += atoi( par );
++	else if( !strcmp( in, "setmaxlivechildren" ))
++		m_nLive = atoi( par );
++	else if( !strcmp( in, "changedestinationgroup" ))
++	{
++		int g = Group( par, FALSE );
++
++		if( g >= 0 )
++			m_iGroup = g;
++	}
++	else if( !strcmp( in, "kill" ))
++		UTIL_Remove( this );
++	else
++		return FALSE;
++	return TRUE;
++}
++
++static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
++{
++	const char *cls = STRING( ent->pev->classname );
++
++	if( !strcmp( cls, "monster_lc_squad" ) && !strcmp( in, "forcespawn" ))
++	{
++		ent->Use( NULL, NULL, USE_ON, 0 );
++		return TRUE;
++	}
++	if( !strcmp( cls, "monster_lc_maker" ))
++		return ((CLCMaker *)ent )->Input( in, par );
++	if( !strcmp( cls, "monster_lc_soldier" ))
++	{
++		if( !strcmp( in, "beginrappel" ))
++		{
++			((CLCSoldier *)ent )->BeginRappel();
++			return TRUE;
++		}
++		if( !strcmp( in, "kill" ))
++		{
++			UTIL_Remove( ent );
++			return TRUE;
++		}
++	}
++	return FALSE;
++}
+-- 
+2.53.0
+
