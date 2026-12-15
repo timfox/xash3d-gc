@@ -749,6 +749,10 @@ static qboolean R_LoadProgs( const char *name )
 	refState.developer = host_developer.value;
 #if XASH_GAMECUBE
 	Con_Reportf( "Xash3D GameCube: renderer GetRefAPI ready\n" );
+	{
+		extern void GC_DmaGuardRegister( const void *p, size_t size, const char *name );
+		GC_DmaGuardRegister( &ref, sizeof( ref ), "ref" );
+	}
 	Con_Reportf( "Xash3D GameCube: REF_GX static GetRefAPI retail Flipper policy=on soft=%d capture=%d\n",
 		Sys_CheckParm( "-gcsoftworld" ) ? 1 : 0,
 		GC_IsCaptureDiagnostics() ? 1 : 0 );

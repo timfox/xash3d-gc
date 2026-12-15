@@ -2296,9 +2296,59 @@ void GC_AramReport( const char *stage )
 		gc_aram_cache.hits, gc_aram_cache.misses, gc_aram_cache.stores, gc_aram_cache.evictions );
 }
 
+/*
+ * DMA guard (diagnostic, 2026-12-15). Floats keep landing on s_knownSfx[1]
+ * .cache (c1a2) and ref.dllFuncs.R_CreateDecalList goes NULL (c4a3), and a
+ * Dolphin CPU write watchpoint never sees the store, which points at DMA.
+ * An ARAM->MEM1 transfer must be whole 32-byte blocks at a 32-byte aligned
+ * address; otherwise the hardware writes outside [buf, buf + len) and the
+ * cache invalidate drops the neighbours' dirty lines. Log every caller that
+ * breaks that, and every read that lands on a registered range.
+ */
+#define GC_DMA_GUARDS 8
+static struct { uintptr_t lo, hi; const char *name; } gc_dma_guard[GC_DMA_GUARDS];
+static int gc_dma_guard_count;
+
+void GC_DmaGuardRegister( const void *p, size_t size, const char *name )
+{
+	if( !p || !size || gc_dma_guard_count >= GC_DMA_GUARDS )
+		return;
+	gc_dma_guard[gc_dma_guard_count].lo = (uintptr_t)p;
+	gc_dma_guard[gc_dma_guard_count].hi = (uintptr_t)p + size;
+	gc_dma_guard[gc_dma_guard_count].name = name;
+	gc_dma_guard_count++;
+}
+
+void GC_DmaGuardCheck( const char *what, u32 aram, const void *buf, unsigned int len, void *caller )
+{
+	static void *misaligned_seen[16];
+	const uintptr_t lo = (uintptr_t)buf & ~(uintptr_t)31;
+	const uintptr_t hi = ( (uintptr_t)buf + len + 31u ) & ~(uintptr_t)31;
+	int i;
+
+	if((( (uintptr_t)buf | len ) & 31u ) != 0 )
+	{
+		for( i = 0; i < 16 && misaligned_seen[i] && misaligned_seen[i] != caller; i++ );
+		if( i < 16 && !misaligned_seen[i] )
+		{
+			misaligned_seen[i] = caller;
+			Con_Printf( S_ERROR "Xash3D GameCube: DMA %s not 32-byte whole: mem=%p len=%u aram=0x%08x caller=%p\n",
+				what, buf, len, (unsigned)aram, caller );
+		}
+	}
+	for( i = 0; i < gc_dma_guard_count; i++ )
+	{
+		if( lo < gc_dma_guard[i].hi && hi > gc_dma_guard[i].lo )
+			Con_Printf( S_ERROR "Xash3D GameCube: DMA %s lands on %s: mem=%p len=%u aram=0x%08x caller=%p\n",
+				what, gc_dma_guard[i].name, buf, len, (unsigned)aram, caller );
+	}
+}
+
 /* Whole 32-byte aligned blocks, straight to or from the buffer. */
 void GC_AramTransfer( unsigned int aram, void *buf, unsigned int len, qboolean write )
 {
+	if( !write )
+		GC_DmaGuardCheck( "aram->mem1", aram, buf, len, __builtin_return_address( 0 ));
 	if( write )
 		DCFlushRange( buf, len );
 	else
