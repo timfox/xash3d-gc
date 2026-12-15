@@ -193,18 +193,31 @@ typedef struct
 	qboolean	sky;	/* last non-empty leaf above was sky (or nothing yet) */
 	float		top;
 	int		depth;
+	int		prev;	/* contents of the leaf just above (0 none yet) */
 } snow_walk_t;
 
 static void SnowVisitLeaf( snow_walk_t *w, int contents, float z_enter )
 {
+	const int prev = w->prev;
+
+	w->prev = contents;
+	if( prev == contents )
+		return;	/* the same contents split by a plane */
 	if( w->state == 0 )
 	{
 		if( contents == CONTENTS_SKY )
 			w->sky = true;
 		else if( contents == CONTENTS_EMPTY )
 			w->state = w->sky ? 1 : 3;
+		else if( prev == CONTENTS_SKY && contents == CONTENTS_SOLID )
+		{
+			/* A roof built right up against the sky brush, no air between:
+			 * it was left bare (a dod_kalt roof at z 400). */
+			w->top = z_enter;
+			w->state = 2;
+		}
 		else
-			w->sky = false;	/* the void above the map, or a roof right under it */
+			w->sky = false;	/* the void above the map */
 	}
 	else if( w->state == 1 && contents != CONTENTS_EMPTY )
 	{
