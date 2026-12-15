@@ -14,6 +14,7 @@ GNU General Public License for more details.
 */
 
 #include "r_local.h"
+#include "r_gx_snow.h"
 #include "xash3d_mathlib.h"
 #include "library.h"
 #if XASH_GAMECUBE
@@ -3223,6 +3224,9 @@ qboolean GAME_EXPORT R_Init( void )
 	gEngfuncs.Cvar_RegisterVariable( &gc_max_brush_ents );
 	gEngfuncs.Cvar_RegisterVariable( &sw_noalphabrushes );
 	gEngfuncs.Cvar_RegisterVariable( &r_traceglow );
+#if XASH_GAMECUBE
+	R_GXSnowInit();
+#endif
 #ifndef DISABLE_TEXFILTER
 	gEngfuncs.Cvar_RegisterVariable( &sw_texfilt );
 #endif
