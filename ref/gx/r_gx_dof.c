@@ -24,8 +24,9 @@ Depth of field (cine_focus / cine_blur, set by the playing shot, cl_cine.c):
      so the blur grows with distance in steps a few pixels apart. Early Z
      rejects every pixel a layer does not cover before the TEV runs.
 
-  Autofocus (focus=0): the depth under the middle of the frame, read back
-  with GX_PeekZ on a 3 x 3 grid (the median, sky left out), and eased in
+  Autofocus (focus=0): the distance the engine traces from the lens through
+  the middle of the frame (cine_autofocus, cl_cine.c), or failing that the
+  depth read back with GX_PeekZ (which Dolphin does not return), eased in
   dioptres like a focus puller following an actor.
 
 Distance haze (r_haze "start end r g b", "" = off): Flipper's linear fog
@@ -63,7 +64,7 @@ static CVAR_DEFINE_AUTO( r_dof, "1", 0, "GameCube: depth of field while a film s
 static CVAR_DEFINE_AUTO( r_dof_debug, "0", 0, "GameCube: tint depth-of-field layers (1) / log focus every 30 frames (2)" );
 static CVAR_DEFINE_AUTO( r_haze, "", 0, "GameCube: distance haze \"start end r g b\" in units and 0..255 (\"\" = off)" );
 
-static cvar_t *dof_focus_cv, *dof_blur_cv;
+static cvar_t *dof_focus_cv, *dof_blur_cv, *dof_auto_cv;
 static GXTexObj dof_tex;
 static float dof_af_dioptre;	/* autofocus, eased; 0 = not yet measured */
 static double dof_af_time;
@@ -189,6 +190,7 @@ qboolean R_GXDofApply( void *rmode_ptr )
 	{
 		dof_blur_cv = gEngfuncs.pfnGetCvarPointer( "cine_blur" );
 		dof_focus_cv = gEngfuncs.pfnGetCvarPointer( "cine_focus" );
+		dof_auto_cv = gEngfuncs.pfnGetCvarPointer( "cine_autofocus" );
 		if( !dof_blur_cv || !dof_focus_cv )
 			return false;
 	}
@@ -223,7 +225,10 @@ qboolean R_GXDofApply( void *rmode_ptr )
 	}
 	if( focus <= 0.0f )
 	{
-		const float m = R_GXDofMeasureFocus( efb_w, efb_h, zfar );
+		/* the engine's traces from the lens (cl_cine.c); the depth readback
+		 * only when they hit nothing, since Dolphin returns no Z to the CPU */
+		const float m = dof_auto_cv && dof_auto_cv->value > 0.0f ? dof_auto_cv->value
+			: R_GXDofMeasureFocus( efb_w, efb_h, zfar );
 
 		if( m > 0.0f )
 		{

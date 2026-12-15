@@ -43,8 +43,10 @@ key 5  -560 -2160 40  2 84 0  22  hold focus=0         # autofocus from here
 ```
 
 - `focus=<units>` is the distance that is sharp; `focus=0` focuses on the
-  middle of the frame (the depth there, read back each frame and eased in
-  about 0.2 s).
+  middle of the frame: five traces from the lens a little apart
+  (`cine_autofocus`, the nearest but one), eased in about 0.2 s. Dolphin
+  returns no depth to `GX_PeekZ`, so the renderer's readback is only the
+  fallback.
 - `blur=<px>` is the blur circle, in 640-wide pixels, of something at
   infinity. 0 turns the depth of field off. A long lens wants more: about
   4 at 70 degrees, 8 to 12 at 25 degrees or less.
