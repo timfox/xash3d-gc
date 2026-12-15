@@ -2439,15 +2439,23 @@ A cut-out texture needs the alpha test, every other bind turns it back off.
 =============
 */
 #define GC_HOT_LIST_MAX     128
+static unsigned r_gx_cmpr_recent_reuse;	/* slots rewritten while bound this frame or last */
 #define GC_HOT_QUEUE_MAX    32
 #define GC_HOT_FRAME_BYTES  ( 96 * 1024 )	/* a frame's worth of streaming */
 #define GC_HOT_KEEP_FRAMES  90		/* not evicted until this long unused */
+/* A chain promoted into the window stays at least this long before the
+ * weight swap may hand its place to another. Weights are one frame's batch
+ * counts and swing as the camera moves: without a floor the same seven
+ * dod_kalt chains were promoted 800 times in 1,000 frames, each one dropping
+ * back to its low mips in between. */
+#define GC_HOT_MIN_STAY     60
 
 static struct
 {
 	byte     *base;
 	unsigned size, head, frame;
 	image_t  *list[GC_HOT_LIST_MAX];
+	unsigned since[GC_HOT_LIST_MAX];	/* frame each was promoted */
 	int      count;
 	image_t  *queue[GC_HOT_QUEUE_MAX];
 	int      queued;
@@ -2585,7 +2593,9 @@ static byte *R_GXHotAlloc( unsigned bytes )
 			if( a < end && a + img->gc_packed_bytes > start )
 			{
 				img->gc_packed_hot = NULL;
-				r_gx_hot.list[i] = r_gx_hot.list[--r_gx_hot.count];
+				--r_gx_hot.count;
+				r_gx_hot.list[i] = r_gx_hot.list[r_gx_hot.count];
+				r_gx_hot.since[i] = r_gx_hot.since[r_gx_hot.count];
 				r_gx_hot.evictions++;
 			}
 			else
@@ -2679,6 +2689,8 @@ static void R_GXHotService( void )
 
 			if( img->width < 256 && img->height < 256 )
 				continue;	/* not a chain that competes for the window */
+			if( r_gx_hot.frame - r_gx_hot.since[i] < GC_HOT_MIN_STAY )
+				continue;	/* just promoted: let it settle */
 			if( worst < 0 || w < ww )
 			{
 				ww = w;
@@ -2724,6 +2736,7 @@ static void R_GXHotService( void )
 		GC_AramTransfer( img->gc_packed_aram, dst, img->gc_packed_bytes, false );
 		img->gc_packed_hot = dst;
 		img->gc_packed_queued = false;
+		r_gx_hot.since[r_gx_hot.count] = r_gx_hot.frame;
 		r_gx_hot.list[r_gx_hot.count++] = img;
 		r_gx_hot.uploads++;
 		r_gx_hot.bytes += img->gc_packed_bytes;
@@ -2733,6 +2746,9 @@ static void R_GXHotService( void )
 		spent += img->gc_packed_bytes;
 	}
 	r_gx_hot.queued = kept;
+	if( R_GXCaptureMode() && ( r_gx_hot.frame % 300 ) == 0 )
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: hot window frame=%u uploads=%u evictions=%u cmpr slot rewrites while bound=%u\n",
+			r_gx_hot.frame, r_gx_hot.uploads, r_gx_hot.evictions, r_gx_cmpr_recent_reuse );
 	/* A chain can land where another one was: drop the texture cache's copy. */
 	if( spent )
 	{
@@ -3437,10 +3453,30 @@ static byte *R_GXCmprSlotFor( unsigned aram, unsigned skip, unsigned bytes, int 
 	 * another is free to take: with >1 slot the LRU is not it, but be exact. */
 	if( pick == r_gx_cmpr_cur_slot && hi - lo > 1 )
 		pick = lo + ( pick - lo + 1 ) % ( hi - lo );
-	if( r_gx_cmpr_slot[pick].valid && GC_GXFenceWait( r_gx_cmpr_slot[pick].fence ))
-		r_gx_cmpr_bounce_stalls++;
+	/* The slot's fence is taken when its texture is bound, but the batches
+	 * drawn with it come after that, often many display lists without a
+	 * second bind. When another wait issued that token in between, the old
+	 * fence was already reached while those batches still sat in the FIFO,
+	 * and the DMA below rewrote the texels under them: a wall drew for a
+	 * frame or two with another real texture of the map (the dod_kalt
+	 * Lights Reel, 36 hits in 30 s while the hot window churned). A slot
+	 * bound this frame or the last waits for everything queued so far. */
+	if( r_gx_cmpr_slot[pick].valid )
+	{
+		const qboolean recent = r_gx_cmpr_slot[pick].used > r_gx_cmpr_prev_frame_clock;
+
+		if( GC_GXFenceWait( recent ? GC_GXFenceNext() : r_gx_cmpr_slot[pick].fence ))
+			r_gx_cmpr_bounce_stalls++;
+		if( recent )
+			r_gx_cmpr_recent_reuse++;
+	}
 	GC_AramTransfer( aram + skip, R_GXCmprSlotPtr( pick ),
 		bytes, false );
+	/* Same address, new texels: drop the texture cache's lines for it, or
+	 * the next draws sample what the slot held before. */
+	GX_InvalidateTexAll();
+	r_gx_bound_texnum = 0;
+	r_gx_bound_fmt = 0;
 	/* A near chain that takes back a slot lent to a far chain is not a sign
 	 * that the near textures outgrew their pool: counted as one, it pushed
 	 * the far-texture distance in (see far_level in the world draw), which
