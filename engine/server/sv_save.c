@@ -108,7 +108,7 @@ qboolean GC_AramFree( unsigned int base );
 void GC_AramCopy( unsigned int aram, void *buf, unsigned int len, qboolean write );
 
 #define GC_SAVE_WINDOW_SLACK	( 16 * 1024 )	/* biggest single entity record seen is a few KiB */
-#define GC_SAVE_SPILL_BYTES	( 1024 * 1024 )	/* a whole retail save fits several times over */
+#define GC_SAVE_SPILL_BYTES	( 512 * 1024 )	/* c4a3 spills 128 KiB; PC saves top out near 150 KiB */
 
 static struct
 {
@@ -144,7 +144,7 @@ static void GC_SaveWindowEnd( SAVERESTOREDATA *pSaveData )
 
 static void GC_SaveSpillBegin( SAVERESTOREDATA *pSaveData )
 {
-	static const int sizes[] = { GC_SAVE_SPILL_BYTES, 512 * 1024, 256 * 1024 };
+	static const int sizes[] = { GC_SAVE_SPILL_BYTES, 256 * 1024, 128 * 1024 };
 	unsigned int aram = 0;
 	int i;
 
