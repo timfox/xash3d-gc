@@ -13,7 +13,8 @@ r_snow_fade 24      // how far down the sides the snow fades, in units
 r_snow_color "232 238 248"
 r_snow_res 256      // snow line map: 256 (128 KiB) or 128 (32 KiB) texels across
 r_snow_props 1      // props and brush entities too
-r_snow_debug 1      // log per-entity decisions (first 16)
+r_snow_peak 0.875   // brightest the lit snow gets (1, 0.875 or 0.75): headroom for glints
+r_snow_debug 1      // log each model's snow decision once (first 48 models)
 r_snowfall 400      // falling flakes around the camera, 0 = none (default), up to 768
 r_snowfall_wind "10 4"  // their drift, x y units a second
 r_snowglint 128     // sparkles on the lying snow, most a frame, 0 = none (default), up to 256
@@ -108,13 +109,17 @@ time, so a capture repeats frame for frame. A flake draws only while it is above
 its column's snow line in a column under the sky, so nothing falls inside a
 building, under a roof or through an arcade; it fades in and out at the box's
 top, bottom and edge, and none draws nearer than 16 units to the lens. Small
-blended dots with the particle texture in the snow colour, drawn after the
+blended soft dots (a six-sided fan on the white texture, faded to nothing
+at the rim) in the snow colour, drawn after the
 Christmas lights in the effects pass. It needs `r_snow` on (it reads the snow
 line); `snowfall N flakes in the box, M drawn` is logged once.
 
 ## Snow glints (`r_snowglint`)
 
-Tiny additive sparkles on lying snow, the SSX3 kind. A fixed scatter of ice
+Tiny four-rayed white stars on lying snow, the SSX3 kind. Lit snow clipped
+to white in sunlight left them nothing to add, so the snow's light stops at
+`r_snow_peak` (one more TEV stage, taken only when the material has one to
+spare). A fixed scatter of ice
 facets is hashed from a 20-unit world grid (so a glint stays put on the
 ground), each with its own tilt of up to ~25 degrees. A facet flashes only when
 it mirrors `r_snowglint_sun` into the lens, so glints come and go as the camera

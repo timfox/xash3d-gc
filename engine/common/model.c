@@ -171,6 +171,8 @@ static qboolean Mod_GCStudioPrefersSpill( const char *model_path )
 {
 	return Mod_GCIsPropModelPath( model_path )
 		|| Q_stristr( model_path, "models/player" ) != NULL
+		/* r_snow 2's snowpack: a capture's heap had 27 KiB, the model is ~40-85 KB. */
+		|| Q_stristr( model_path, "_snow.mdl" ) != NULL
 		|| Mod_GCMohaaKeepsStudio( model_path );
 }
 

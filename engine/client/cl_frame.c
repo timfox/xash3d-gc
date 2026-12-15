@@ -1504,6 +1504,7 @@ void CL_GCLinkSnowpack( void )
 	static const model_t *for_world;
 	static char for_map[64];
 	static qboolean tried;
+	static int frames;
 	char base[64], path[MAX_QPATH];
 
 	if( Cvar_VariableValue( "r_snow" ) < 2.0f || !cl.worldmodel || !cl.worldmodel->name[0] )
@@ -1515,7 +1516,12 @@ void CL_GCLinkSnowpack( void )
 		Q_strncpy( for_map, base, sizeof( for_map ));
 		mod = NULL;
 		tried = false;
+		frames = 0;
 	}
+	/* Let the renderer build its snow line first (the first snowy frame):
+	 * both want the world-array spill, and the line is the bigger loss. */
+	if( !tried && ++frames < 8 )
+		return;
 	if( !tried )
 	{
 		extern size_t GC_MemHeapFreeBytes( void );
@@ -1531,8 +1537,10 @@ void CL_GCLinkSnowpack( void )
 		mod = Mod_ForName( path, false, false );
 		if( !mod || mod->type != mod_studio || mod->needload != NL_PRESENT || !mod->cache.data )
 		{
-			Con_Reportf( S_WARN "Xash3D GameCube: snowpack: %s did not load (heap free %u KiB)\n",
-				path, (unsigned)( heap0 >> 10 ));
+			extern size_t Mod_GCWorldArraySpillFreeLasting( void );
+
+			Con_Reportf( S_WARN "Xash3D GameCube: snowpack: %s did not load (heap free %u KiB, spill free %u KiB)\n",
+				path, (unsigned)( heap0 >> 10 ), (unsigned)( Mod_GCWorldArraySpillFreeLasting() >> 10 ));
 			mod = NULL;
 			return;
 		}
