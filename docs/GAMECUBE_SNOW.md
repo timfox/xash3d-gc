@@ -68,3 +68,12 @@ entity top, amount) are the snow's.
   snow on its underside, and the ground within one cell of a tall wall takes
   some of the wall's line (reads like the snow shadow beside a building).
 * Brush entities used as roofs are not in the snow line.
+
+## Memory
+
+The snow line map lives on the MEM1 heap: 64 KiB at 256, 16 KiB at 128, plus
+5 KiB of ramp and grain. It is taken only while 192 KiB of heap stays free
+after it, else a smaller size, else snow stays off for that map and the log
+says `snow off: heap free ...`. The build log line ends with the heap free
+before and after. Setting `r_snow 0` frees the map. The wall dilation works in
+place (no second map).

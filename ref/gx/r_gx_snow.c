@@ -50,6 +50,12 @@ Cvars: r_snow <0..1> amount (0 = off), r_snow_fade <units>, r_snow_color
 #include <stdlib.h>
 #include <stdio.h>
 #include <malloc.h>
+
+extern size_t GC_MemHeapFreeBytes( void );
+
+/* Heap the snow line leaves free for the rest of the run (cast files,
+ * filesystem pools, sounds): the same kind of keep the world DL tables use. */
+#define SNOW_HEAP_KEEP ( 192u * 1024u )
 #include "r_gx_snow.h"
 
 CVAR_DEFINE_AUTO( r_snow, "0", 0, "snow cover on the tops of everything the sky sees: 0 off, up to 1 full" );
@@ -282,6 +288,7 @@ static void R_GXSnowBuild( const model_t *world )
 	const u64 t0 = gettime();
 	float ext, zmin = 1e9f, zmax = -1e9f, top;
 	int want, i, j, n_open = 0, n_cov = 0;
+	size_t heap0;
 
 	if( !R_GXSnowStaticInit())
 	{
@@ -301,15 +308,24 @@ static void R_GXSnowBuild( const model_t *world )
 		free( snow_h );
 		snow_h = NULL;
 	}
+	/* The capture keeps taking heap after the first frame (cast files,
+	 * filesystem pools): a 256x256 map taken with whatever was left killed a
+	 * dod_kalt capture on MEM1 783 frames in. Take a size only while
+	 * SNOW_HEAP_KEEP stays free after it, else a smaller one, else no snow. */
+	heap0 = GC_MemHeapFreeBytes();
 	while( !snow_h && want >= 64 )
 	{
-		snow_h = memalign( 32, (size_t)want * want );
+		const size_t bytes = (size_t)want * want;
+
+		if( heap0 >= bytes + SNOW_HEAP_KEEP )
+			snow_h = memalign( 32, bytes );
 		if( !snow_h )
 			want >>= 1;
 	}
 	if( !snow_h )
 	{
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow off: no heap for the snow line map\n" );
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow off: heap free %u KiB, the snow line needs %u KiB kept free\n",
+			(unsigned)( heap0 >> 10 ), (unsigned)(( 64u * 64u + SNOW_HEAP_KEEP ) >> 10 ));
 		snow_state = -1;
 		return;
 	}
@@ -374,37 +390,47 @@ static void R_GXSnowBuild( const model_t *world )
 	 * Each open column takes the highest open line of its 3x3 neighbours,
 	 * so a wall reads its roof's line and only its top fades white; the
 	 * street keeps a one-cell bare strip at the foot of the wall. */
+	/* In place, three saved rows (no second map on the heap). */
 	{
-		u8 *tmp = malloc( (size_t)snow_n * snow_n );
+		u8 rows[3][256];
 
-		if( tmp )
+		for( i = 0; i < snow_n; i++ )
 		{
-			memcpy( tmp, snow_h, (size_t)snow_n * snow_n );
-			for( j = 0; j < snow_n; j++ )
-				for( i = 0; i < snow_n; i++ )
-				{
-					int best = tmp[SnowI8Offset( i, j, snow_n )], di, dj;
-
-					if( best == SNOW_COVERED )
-						continue;
-					for( dj = -1; dj <= 1; dj++ )
-						for( di = -1; di <= 1; di++ )
-						{
-							const int x = i + di, y = j + dj;
-							int v;
-
-							if( x < 0 || y < 0 || x >= snow_n || y >= snow_n )
-								continue;
-							v = tmp[SnowI8Offset( x, y, snow_n )];
-							if( v != SNOW_COVERED && v > best )
-								best = v;
-						}
-					snow_h[SnowI8Offset( i, j, snow_n )] = (u8)best;
-				}
-			free( tmp );
+			rows[1][i] = snow_h[SnowI8Offset( i, 0, snow_n )];
+			rows[2][i] = snow_n > 1 ? snow_h[SnowI8Offset( i, 1, snow_n )] : SNOW_COVERED;
 		}
-		else
-			gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line not dilated (no heap): walls may whiten\n" );
+		for( j = 0; j < snow_n; j++ )
+		{
+			if( j > 0 )
+			{
+				memcpy( rows[0], rows[1], snow_n );
+				memcpy( rows[1], rows[2], snow_n );
+				for( i = 0; i < snow_n; i++ )
+					rows[2][i] = j + 1 < snow_n ? snow_h[SnowI8Offset( i, j + 1, snow_n )] : SNOW_COVERED;
+			}
+			else
+				memset( rows[0], SNOW_COVERED, snow_n );
+			for( i = 0; i < snow_n; i++ )
+			{
+				int best = rows[1][i], di, dj;
+
+				if( best == SNOW_COVERED )
+					continue;
+				for( dj = 0; dj < 3; dj++ )
+					for( di = -1; di <= 1; di++ )
+					{
+						const int x = i + di;
+						int v;
+
+						if( x < 0 || x >= snow_n )
+							continue;
+						v = rows[dj][x];
+						if( v != SNOW_COVERED && v > best )
+							best = v;
+					}
+				snow_h[SnowI8Offset( i, j, snow_n )] = (u8)best;
+			}
+		}
 	}
 	DCFlushRange( snow_h, (u32)snow_n * snow_n );
 	GX_InitTexObj( &snow_h_obj, snow_h, snow_n, snow_n, GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE );
@@ -412,9 +438,10 @@ static void R_GXSnowBuild( const model_t *world )
 	GX_InvalidateTexAll();
 	snow_state = 1;
 	snow_built_res = (int)r_snow_res.value;
-	gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line %s %dx%d cell=%.1f z=%.0f..%.0f (%.1f units a step) open=%d covered=%d in %u ms\n",
+	gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line %s %dx%d cell=%.1f z=%.0f..%.0f (%.1f units a step) open=%d covered=%d in %u ms heap free %u -> %u KiB\n",
 		world->name, snow_n, snow_n, snow_cell, snow_z0, snow_z0 + snow_zr, snow_zr / 255.0f,
-		n_open, n_cov, (unsigned)ticks_to_millisecs( gettime() - t0 ));
+		n_open, n_cov, (unsigned)ticks_to_millisecs( gettime() - t0 ),
+		(unsigned)( heap0 >> 10 ), (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
 }
 
 void R_GXSnowInit( void )
@@ -433,6 +460,16 @@ void R_GXSnowFrame( void )
 	const model_t *world = WORLDMODEL;
 	char base[64];
 
+	if( r_snow.value <= 0.0f && snow_h )
+	{
+		/* Off again: give the heap back; the next r_snow > 0 rebuilds. */
+		free( snow_h );
+		snow_h = NULL;
+		snow_n = 0;
+		snow_state = 0;
+		snow_world = NULL;
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line freed (r_snow 0)\n" );
+	}
 	if( r_snow.value <= 0.0f || !world || !world->name[0] )
 		return;
 	COM_FileBase( world->name, base, sizeof( base ));
