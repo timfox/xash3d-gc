@@ -323,6 +323,7 @@ static qboolean GCube_RealAudioInit( void )
 	gc_audio_submit_polls = 0;
 	gc_audio_callbacks = 0;
 	gc_audio_add_failures = 0;
+	gc_audio_ring_resets = 0;
 	gc_audio_counter_base = 0;
 	gc_audio_counter_valid = false;
 	snd.initialized = true;
@@ -351,6 +352,7 @@ static qboolean GCube_NullAudioInit( void )
 	gc_audio_submit_polls = 0;
 	gc_audio_callbacks = 0;
 	gc_audio_add_failures = 0;
+	gc_audio_ring_resets = 0;
 	gc_audio_counter_base = 0;
 	gc_audio_counter_valid = false;
 	gc_audio_buffer_malloced = false;
