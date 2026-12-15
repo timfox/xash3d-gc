@@ -99,3 +99,19 @@ width, square): cell 0 white, cells 1..17 the frame number LSB first, cell
 (`tools/film/`) reads it, keeps one image per frame number, fills a missed
 number with the previous image, and crops the strip away with the letterbox.
 Preroll frames carry no stamp and are dropped.
+
+## Film actors' feet (GameCube)
+
+Film actors (dod-gc's tagged props) get their feet put on the ground after
+the bones are set up (`ref/gx/r_studio.c`, `R_GXFilmGround`):
+
+- Flat floor: a foot or toe that a pose fade or a retargeted clip puts
+  under the floor bends its knee until it is back on it (`-gcnofootik` off).
+- Uneven ground: each foot traces hull 0 for its own ground (a hill, a bank,
+  a step, rubble). A planted foot over falling ground lowers the hips to it,
+  eased at 48 units a second and at most 14 units (under half the leg
+  height), and the uphill leg folds to stand on its higher ground.
+  `-gcnofootslope` keeps the flat floor. Converted MOHAA maps' LOD terrain
+  collides only in the `.mcol` mesh, which point traces skip, so there the
+  feet keep the flat floor until the terrain is in hull 0
+  (`bsp19_to_map.py --terrain-brushes`) or point traces sweep `.mcol`.
