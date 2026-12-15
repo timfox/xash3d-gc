@@ -669,6 +669,33 @@ void Delta_ParseTableField( sizebuf_t *msg )
 	if( ignore )
 		return;
 
+#if XASH_GAMECUBE
+	/* Local game: the server in this process wrote this description from the
+	 * very dt_info tables the client reads, so the tables already hold it.
+	 * Tearing them down and regrowing each table one Z_Realloc per field on
+	 * every level change ran MEM1 out at net_encode.c Delta_AddField (c3a2 to
+	 * c3a2a fatal; c1a1, c2a4 and c4a1a froze at the same point) and dropped
+	 * the game DLL's custom encoders. Update the field in place instead; a
+	 * field the table lacks still goes through Delta_AddField. */
+	if( delta_init && SV_Active( ))
+	{
+		delta_t *pField = dt->pFields;
+
+		for( int i = 0; pField && i < dt->numFields; i++, pField++ )
+		{
+			if( Q_strcmp( pField->name, pName ))
+				continue;
+			pField->flags = flags;
+			pField->bits = bits;
+			pField->multiplier = mul;
+			pField->post_multiplier = post_mul;
+			return;
+		}
+		Delta_AddField( dt, pName, flags, bits, mul, post_mul );
+		return;
+	}
+#endif
+
 	// delta encoders it's already initialized on this machine (local game)
 	if( delta_init )
 		Delta_Shutdown();
