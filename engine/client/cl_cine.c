@@ -45,6 +45,7 @@ static CVAR_DEFINE_AUTO( cine_clock, "-100000", 0, "seconds into the current cin
  * that names neither gets cine_dof_blur with autofocus. */
 static CVAR_DEFINE_AUTO( cine_dof_blur, "0", 0, "depth of field for shots whose keys set no lens: blur in pixels of something at infinity (0 = none)" );
 static CVAR_DEFINE_AUTO( cine_focus, "0", 0, "focus distance of the current shot in units, 0 = autofocus (set by the shot)" );
+static CVAR_DEFINE_AUTO( cine_autofocus, "0", 0, "distance to what is under the middle of the current shot's frame, traced each frame for autofocus (0 = nothing hit)" );
 static CVAR_DEFINE_AUTO( cine_blur, "0", 0, "depth-of-field blur of the current shot at infinity in pixels, 0 = none (set by the shot)" );
 
 typedef enum
@@ -214,6 +215,7 @@ void CL_CineInit( void )
 	Cvar_RegisterVariable( &cine_clock );
 	Cvar_RegisterVariable( &cine_dof_blur );
 	Cvar_RegisterVariable( &cine_focus );
+	Cvar_RegisterVariable( &cine_autofocus );
 	Cvar_RegisterVariable( &cine_blur );
 	Cmd_AddCommand( "cine_play", CL_CinePlay_f, "play a cinematic camera path from cine/<name>.cam" );
 	Cmd_AddCommand( "cine_stop", CL_CineStop_f, "stop the cinematic camera" );
@@ -255,6 +257,48 @@ static void CL_CineUpdateLens( void )
 		blur = Q_max( 0.0f, cine_dof_blur.value );
 	if( focus != cine_focus.value )
 		Cvar_DirectSetValue( &cine_focus, focus );
+	/* Autofocus: what the middle of the frame sees, by traces from the lens
+	 * (the renderer's depth readback, GX_PeekZ, reads nothing under Dolphin).
+	 * Five rays a little apart, nearest-but-one hit, so a blade of the
+	 * sandbag edge does not grab the focus. */
+	if( blur > 0.0f && focus <= 0.0f )
+	{
+		static const float spread[5][2] = { { 0, 0 }, { 0.04f, 0.03f }, { -0.04f, 0.03f }, { 0.04f, -0.03f }, { -0.04f, -0.03f } };
+		float o[3], a[3], d[5], af = 0.0f;
+		vec3_t fwd, right, up, start, end;
+		int j, n = 0;
+
+		if( Cine_Sample( &cine.path, cine.clock < 0.0 ? 0.0f : (float)cine.clock, o, a, NULL ))
+		{
+			AngleVectors( a, fwd, right, up );
+			VectorCopy( o, start );
+			for( i = 0; i < 5; i++ )
+			{
+				vec3_t dir;
+				pmtrace_t tr;
+
+				VectorMA( fwd, spread[i][0], right, dir );
+				VectorMA( dir, spread[i][1], up, dir );
+				VectorNormalize( dir );
+				VectorMA( start, 16384.0f, dir, end );
+				tr = CL_TraceLine( start, end, PM_STUDIO_BOX );
+				if( tr.fraction < 1.0f && !tr.startsolid )
+					d[n++] = tr.fraction * 16384.0f * DotProduct( dir, fwd );
+			}
+			for( i = 1; i < n; i++ )
+			{
+				const float v = d[i];
+
+				for( j = i - 1; j >= 0 && d[j] > v; j-- )
+					d[j + 1] = d[j];
+				d[j + 1] = v;
+			}
+			if( n )
+				af = d[n > 1 ? 1 : 0];
+		}
+		if( af != cine_autofocus.value )
+			Cvar_DirectSetValue( &cine_autofocus, af );
+	}
 	if( blur != cine_blur.value )
 		Cvar_DirectSetValue( &cine_blur, blur );
 }
