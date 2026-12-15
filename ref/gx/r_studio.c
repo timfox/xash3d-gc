@@ -2511,6 +2511,15 @@ static void R_StudioSetupSkin( studiohdr_t *ptexturehdr, int index )
 		return;
 
 #if XASH_GAMECUBE
+	/* The r_snow 2 snowpack: its skin never reaches the GPU in a capture
+	 * (14 KiB of heap there; it drew black with rainbow edges, dod_kalt v14),
+	 * and it is snow-white fullbright anyway. */
+	if( RI.currentmodel && Q_stristr( RI.currentmodel->name, "_snow.mdl" ))
+	{
+		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+		R_GXStudioBindTexnum( (unsigned)tr.whiteTexture );
+		return;
+	}
 	/* Lean w_crowbar stub: numtextures=0 / skinindex=0 — never index hdr. */
 	if( ptexturehdr->numtextures <= 0 || ptexturehdr->textureindex <= 0
 		|| index < 0 || index >= ptexturehdr->numtextures )
