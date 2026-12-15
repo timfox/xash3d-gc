@@ -3298,6 +3298,36 @@ static void R_StudioDrawPoints( void )
 			}
 		}
 	}
+#if XASH_GAMECUBE
+	/* The r_snow 2 snowpack: one normal per vertex (normal i = vertex i), lit
+	 * vertex by vertex from the map's light grid, so it keeps the street's
+	 * shade (one light at its origin drew it flat, and fullbright painted
+	 * the shade over white, dod_kalt v15). */
+	if( RI.currentmodel && Q_stristr( RI.currentmodel->name, "_snow.mdl" )
+		&& m_pSubModel->numnorms == m_pSubModel->numverts && m_pSubModel->numverts <= MAXSTUDIOVERTS )
+	{
+		extern qboolean R_GXLightGridSample( const float *org, byte *rgb );
+		const vec3_t *pv = (const vec3_t *)((const byte *)m_pStudioHeader + m_pSubModel->vertindex );
+		float sc[3] = { 232.0f, 238.0f, 248.0f };
+		const char *col = gEngfuncs.pfnGetCvarString ? gEngfuncs.pfnGetCvarString( "r_snow_color" ) : NULL;
+		int v;
+
+		if( col && col[0] )
+			sscanf( col, "%f %f %f", &sc[0], &sc[1], &sc[2] );
+		for( v = 0; v < m_pSubModel->numverts; v++ )
+		{
+			vec3_t at;
+			byte rgb[3];
+			int c;
+
+			VectorSet( at, pv[v][0], pv[v][1], pv[v][2] + 8.0f );
+			if( !R_GXLightGridSample( at, rgb ))
+				rgb[0] = rgb[1] = rgb[2] = 200;
+			for( c = 0; c < 3; c++ )
+				g_studio.lightvalues[v][c] = ( Q_max( rgb[c], 90 ) / 255.0f ) * ( sc[c] / 255.0f );
+		}
+	}
+#endif
 
 	R_STUDIO_PROF( "studio: normal lighting" );
 
