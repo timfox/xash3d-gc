@@ -10462,11 +10462,11 @@ static void GC_ShutdownVideoHardware( void )
 #endif
 }
 
+static unsigned int GC_RGBPairToYUYVFull( unsigned short p1, unsigned short p2 );
+
 static unsigned int GC_RGBPairToYUYV( unsigned short p1, unsigned short p2 )
 {
-	int r1, g1, b1, r2, g2, b2;
-	int y1, cb1, cr1, y2, cb2, cr2;
-	int cb, cr;
+	int y1, y2;
 
 	/* Budget presents only need a readable non-black XFB; skip full BT.601.
 	 * G129: CPU dump presents use full conversion so sky/wall colors survive. */
@@ -10477,6 +10477,15 @@ static unsigned int GC_RGBPairToYUYV( unsigned short p1, unsigned short p2 )
 		y2 = (( p2 >> 5 ) & 0x3F ) << 2;
 		return ( y1 << 24 ) | ( 128 << 16 ) | ( y2 << 8 ) | 128;
 	}
+
+	return GC_RGBPairToYUYVFull( p1, p2 );
+}
+
+static unsigned int GC_RGBPairToYUYVFull( unsigned short p1, unsigned short p2 )
+{
+	int r1, g1, b1, r2, g2, b2;
+	int y1, cb1, cr1, y2, cb2, cr2;
+	int cb, cr;
 
 	r1 = ((( p1 >> 11 ) & 0x1F ) * 527 + 23 ) >> 6;
 	g1 = ((( p1 >> 5 ) & 0x3F ) * 259 + 33 ) >> 6;
@@ -10611,6 +10620,41 @@ static void GC_BlitSoftwareBufferScaled( const unsigned short *src, int src_w, i
 			out[dst_x / 2] = GC_RGBPairToYUYV( p1, p2 );
 		}
 	}
+}
+
+/* 2x blit of the tram stage in color. The budget probe's fast path writes
+ * neutral chroma, which shows the sky and the lit walls as gray. The stage
+ * is mostly flat runs, so the full conversion only runs when the pixel changes. */
+static qboolean GC_BlitTramStageColor( const unsigned short *src, int src_w, int src_h,
+	unsigned int *dst, int copy_w, int copy_h, int row_pairs )
+{
+	int x, y;
+	unsigned short last = 0;
+	unsigned int yuyv;
+
+	if( src_w <= 0 || src_h <= 0 || src_w * 2 != copy_w || src_h * 2 != copy_h )
+		return false;
+	yuyv = GC_RGBPairToYUYVFull( 0, 0 );
+	for( y = 0; y < src_h; y++ )
+	{
+		const unsigned short *scanline = src + y * src_w;
+		unsigned int *out0 = dst + ( y * 2 ) * row_pairs;
+		unsigned int *out1 = out0 + row_pairs;
+
+		for( x = 0; x < src_w; x++ )
+		{
+			unsigned short p = scanline[x];
+
+			if( p != last )
+			{
+				last = p;
+				yuyv = GC_RGBPairToYUYVFull( p, p );
+			}
+			out0[x] = yuyv;
+			out1[x] = yuyv;
+		}
+	}
+	return true;
 }
 
 static void GC_PresentBuffer( void )
@@ -13724,8 +13768,10 @@ void GC_RunGcmapSmokeFrames( const char *mapname, int count )
 				{
 					size_t xfb_size;
 
-					GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
-						xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
+					if( drawn < 1 || !GC_BlitTramStageColor( gc_early_xfb_stage, stage_w, stage_h,
+						xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs ))
+						GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+							xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
 					xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
 					DCFlushRange( MEM_K1_TO_K0( xfb[0] ), (u32)xfb_size );
 					shown = true;

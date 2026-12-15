@@ -387,6 +387,10 @@ probe_collect_exit_status "$child"
 		self.assertIn("GC_TRAM_FACE_WORLD", paint)
 		self.assertIn("GC_PaintTramSky", paint)
 		self.assertNotIn("org[1] - 220.0f", paint)
+		# The tram stage must not go through the probe's neutral-chroma blit.
+		color = vid.split("static qboolean GC_BlitTramStageColor", 1)[1].split("static void GC_PresentBuffer", 1)[0]
+		self.assertIn("GC_RGBPairToYUYVFull( p, p )", color)
+		self.assertIn("!GC_BlitTramStageColor( gc_early_xfb_stage", vid)
 		sky = vid.split("static int GC_PaintTramSky", 1)[1].split("static int GC_PaintTramFrame", 1)[0]
 		self.assertNotIn("Mem_Alloc", sky)
 		self.assertNotIn("malloc", sky)
