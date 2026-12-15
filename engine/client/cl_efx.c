@@ -2104,7 +2104,9 @@ void R_FreeDeadParticles( particle_t **ppparticles )
 	particle_t	*p, *kill;
 #if XASH_GAMECUBE
 	int		guard = 0;
-	const int	guard_max = 256;
+	/* a cycle guard, never a budget: past it the whole list is dropped (and lost to the pool), so it
+	 * has to cover the largest pool (GC_PARTICLES_CAPTURE, 512), not the DoD match one */
+	const int	guard_max = cl_numparticles + 1;
 #endif
 
 	// kill all the ones hanging direcly off the base pointer
