@@ -33,7 +33,7 @@ the map packs and no per-vertex work:
 Props and brush entities are not in the heightmap (it is built from the
 world hull only). Their snow line is the higher of the column's and their own
 bounding-box top, so an outdoor crate gets a cap and the same crate under a
-roof gets none. Players, film soldiers (16+ bones) and attachments never get
+roof gets none. Players, film soldiers (any Biped skeleton) and attachments never get
 snow.
 
 Cvars: r_snow <0..1> amount (0 = off), r_snow_fade <units>, r_snow_color
@@ -885,6 +885,17 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
  * none: off, a player or soldier, an attachment, see-through, or standing
  * under a roof. light_rgb: NULL when the TEV lights the snow itself.
  */
+static qboolean SnowIsCharacter( const studiohdr_t *hdr )
+{
+	const mstudiobone_t *b = (const mstudiobone_t *)((const byte *)hdr + hdr->boneindex );
+	int i;
+
+	for( i = 0; i < hdr->numbones; i++ )
+		if( !Q_strnicmp( b[i].name, "Bip01", 5 ) || Q_stristr( b[i].name, "pelvis" ) || Q_stristr( b[i].name, "spine" ))
+			return true;
+	return false;
+}
+
 qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 {
 	model_t *mod;
@@ -909,8 +920,10 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 	{
 		const studiohdr_t *hdr = (const studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
 
-		/* Soldiers and other characters: they move, snow on them reads wrong. */
-		if( !hdr || hdr->numbones >= 16 )
+		/* Soldiers and other characters: they move, snow on them reads wrong.
+		 * Told by their skeleton (a Biped's pelvis or spine), not by bone count:
+		 * dod_kalt's Sherman has track and wheel bones and went bare (Tim). */
+		if( !hdr || SnowIsCharacter( hdr ))
 			return false;
 	}
 	else if( mod->type != mod_brush )
@@ -958,179 +971,132 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 /* ------------------------------------------------------------------ */
 
 /*
- * A box of flakes rides with the camera: SNOWFALL_RADIUS each way across,
- * SNOWFALL_ABOVE over the eye and SNOWFALL_BELOW under it. A flake that
- * drifts out of a side comes back in the other, one that lands on the snow
- * line (or falls out of the bottom) starts again at the top. A flake only
- * draws while it is above its column's snow line in a column under the sky,
- * so none fall inside a building, under a roof or through an arcade (the
- * same line the cover uses; Tim: snow particles wherever the sky brush is
- * directly above). Small blended dots with the particle texture, the way
- * the era did it; no heap until r_snowfall is set (16 bytes a flake).
+ * Flakes fill a box around the camera: SNOWFALL_RADIUS each way across,
+ * SNOWFALL_ABOVE over the eye and SNOWFALL_BELOW under it. They hold no
+ * state and take no memory (a dod_kalt capture had 41 KiB of heap, too
+ * little for a flake array): the box is cut into columns on a grid that
+ * drifts with the wind, one flake to a column, its place across the column,
+ * fall speed and sway hashed from the column, its height the time wrapped
+ * over a SNOWFALL_SPAN tall repeat. The same time gives the same frame, so
+ * a capture repeats. A flake draws only while it is above its column's snow
+ * line in a column under the sky, so none fall inside a building, under a
+ * roof or through an arcade (Tim: snow particles wherever the sky brush is
+ * directly above), and it fades in and out at the box's top, bottom and
+ * edge. Small blended dots with the particle texture, the way the era did it.
  */
-
 #define SNOWFALL_MAX		768
 #define SNOWFALL_RADIUS		448.0f
 #define SNOWFALL_ABOVE		320.0f
 #define SNOWFALL_BELOW		192.0f
+#define SNOWFALL_SPAN		( SNOWFALL_ABOVE + SNOWFALL_BELOW )
 
-typedef struct
+static void SnowfallQuad( const vec3_t p, float size )
 {
-	float x, y, z;
-	float phase;	/* sway phase; its fraction picks fall speed and size too */
-} snowflake_t;
+	vec3_t right, up;
 
-static snowflake_t *snowfall;
-static int snowfall_n;
-static u32 snowfall_rng = 0x2545f491u;
-static vec3_t snowfall_cam;
-
-static float SnowfallRand( void )
-{
-	snowfall_rng ^= snowfall_rng << 13;
-	snowfall_rng ^= snowfall_rng >> 17;
-	snowfall_rng ^= snowfall_rng << 5;
-	return ( snowfall_rng & 0xffffff ) / 16777216.0f;
-}
-
-static void SnowfallSpawn( snowflake_t *f, const float *cam, qboolean anywhere )
-{
-	f->x = cam[0] + ( SnowfallRand() * 2.0f - 1.0f ) * SNOWFALL_RADIUS;
-	f->y = cam[1] + ( SnowfallRand() * 2.0f - 1.0f ) * SNOWFALL_RADIUS;
-	if( anywhere )
-		f->z = cam[2] - SNOWFALL_BELOW + SnowfallRand() * ( SNOWFALL_ABOVE + SNOWFALL_BELOW );
-	else
-		f->z = cam[2] + SNOWFALL_ABOVE - SnowfallRand() * 48.0f;
-	f->phase = SnowfallRand() * 6.2831853f;
+	VectorScale( RI.cull_vright, size, right );
+	VectorScale( RI.cull_vup, size, up );
+	TriTexCoord2f( 0.0f, 1.0f );
+	TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
+	TriTexCoord2f( 0.0f, 0.0f );
+	TriVertex3f( p[0] + right[0] + up[0], p[1] + right[1] + up[1], p[2] + right[2] + up[2] );
+	TriTexCoord2f( 1.0f, 0.0f );
+	TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
+	TriTexCoord2f( 0.0f, 1.0f );
+	TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
+	TriTexCoord2f( 1.0f, 0.0f );
+	TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
+	TriTexCoord2f( 1.0f, 1.0f );
+	TriVertex3f( p[0] - right[0] - up[0], p[1] - right[1] - up[1], p[2] - right[2] - up[2] );
 }
 
 /* Called from the transparent effects pass, after the lights. */
 void R_GXSnowfallDraw( void )
 {
 	const float *cam = RI.rvp.vieworigin;
-	float dt = tr.frametime, wind[2] = { 10.0f, 4.0f }, c[3] = { 232.0f, 238.0f, 248.0f };
-	const double t = gp_cl ? gp_cl->time : 0.0;
+	const float *fw = RI.cull_vforward;
+	const float t = gp_cl ? (float)fmod( gp_cl->time, 3600.0 ) : 0.0f;
 	const qboolean capture = R_GXCaptureMode();
-	int want, i, drawn = 0;
+	float wind[2] = { 10.0f, 4.0f }, c[3] = { 232.0f, 238.0f, 248.0f };
+	float cell, ox, oy;
+	int want, span, cx0, cy0, gi, gj, drawn = 0;
 	static qboolean logged;
 
 	want = (int)r_snowfall.value;
-	if( want <= 0 || !R_GXSnowActive())
-	{
-		if( want <= 0 && snowfall )
-		{
-			free( snowfall );
-			snowfall = NULL;
-			snowfall_n = 0;
-		}
-		return;
-	}
-	if( !tr.particleTexture )
+	if( want <= 0 || !R_GXSnowActive() || !tr.particleTexture )
 		return;
 	want = Q_min( want, SNOWFALL_MAX );
-	if( !snowfall )
-	{
-		const size_t bytes = SNOWFALL_MAX * sizeof( snowflake_t );
-
-		if( GC_MemHeapFreeBytes() < bytes + SNOW_HEAP_KEEP )
-		{
-			if( !logged )
-			{
-				logged = true;
-				gEngfuncs.Con_Reportf( "Xash3D GameCube: snowfall off: heap free %u KiB\n", (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
-			}
-			return;
-		}
-		snowfall = malloc( bytes );
-		if( !snowfall )
-			return;
-		snowfall_n = 0;
-	}
-	/* New flakes, or a cut: fill the whole box. */
-	if( want != snowfall_n || fabsf( cam[0] - snowfall_cam[0] ) > SNOWFALL_RADIUS
-		|| fabsf( cam[1] - snowfall_cam[1] ) > SNOWFALL_RADIUS || fabsf( cam[2] - snowfall_cam[2] ) > SNOWFALL_ABOVE )
-	{
-		for( i = 0; i < want; i++ )
-			SnowfallSpawn( &snowfall[i], cam, true );
-		snowfall_n = want;
-		if( !logged )
-		{
-			logged = true;
-			gEngfuncs.Con_Reportf( "Xash3D GameCube: snowfall %d flakes (heap free %u KiB)\n",
-				want, (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
-		}
-	}
-	VectorCopy( cam, snowfall_cam );
-	dt = bound( 0.0f, dt, 0.1f );
 	sscanf( r_snowfall_wind.string, "%f %f", &wind[0], &wind[1] );
 	sscanf( r_snow_color.string, "%f %f %f", &c[0], &c[1], &c[2] );
+	/* One flake a column: the columns' size sets how many fill the box. */
+	cell = 2.0f * SNOWFALL_RADIUS / sqrtf((float)want );
+	span = (int)( SNOWFALL_RADIUS / cell ) + 1;
+	/* The grid drifts with the wind (kept small so floats hold their place). */
+	ox = fmodf( wind[0] * t, cell * 4096.0f );
+	oy = fmodf( wind[1] * t, cell * 4096.0f );
+	cx0 = (int)floorf(( cam[0] - ox ) / cell );
+	cy0 = (int)floorf(( cam[1] - oy ) / cell );
 
 	GL_SetRenderMode( kRenderTransTexture );
 	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
 	TriBegin( TRI_TRIANGLES );
-	for( i = 0; i < snowfall_n; i++ )
-	{
-		snowflake_t *f = &snowfall[i];
-		const float k = f->phase * 0.1591549f;	/* 0..1 */
-		const float sway = 9.0f * sinf((float)t * ( 0.9f + 0.6f * k ) + f->phase );
-		float line, depth, size, a, dx, dy, dist;
-		vec3_t p, right, up;
-
-		f->z -= ( 38.0f + 30.0f * k ) * dt;
-		f->x += ( wind[0] + sway ) * dt;
-		f->y += ( wind[1] + 0.6f * sway ) * dt;
-		if( f->x - cam[0] > SNOWFALL_RADIUS ) f->x -= 2.0f * SNOWFALL_RADIUS;
-		else if( f->x - cam[0] < -SNOWFALL_RADIUS ) f->x += 2.0f * SNOWFALL_RADIUS;
-		if( f->y - cam[1] > SNOWFALL_RADIUS ) f->y -= 2.0f * SNOWFALL_RADIUS;
-		else if( f->y - cam[1] < -SNOWFALL_RADIUS ) f->y += 2.0f * SNOWFALL_RADIUS;
-		if( f->z > cam[2] + SNOWFALL_ABOVE )
-			f->z -= SNOWFALL_ABOVE + SNOWFALL_BELOW;
-		line = R_GXSnowLineAt( f->x, f->y );
-		if( f->z < cam[2] - SNOWFALL_BELOW || ( line < 1e8f && f->z <= line ))
+	TriColor4f( c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, 1.0f );
+	for( gj = -span; gj <= span; gj++ )
+		for( gi = -span; gi <= span; gi++ )
 		{
-			SnowfallSpawn( f, cam, false );
-			continue;
+			const int ci = cx0 + gi, cj = cy0 + gj;
+			const u32 h = SnowHash( (u32)ci * 3u + 5u, (u32)cj * 3u + 11u );
+			const float k = ( h >> 24 ) / 255.0f;
+			const float ph = ( h & 1023u ) * ( 6.2831853f / 1024.0f );
+			const float sway = 9.0f * sinf( t * ( 0.9f + 0.6f * k ) + ph );
+			const float speed = 38.0f + 30.0f * k;
+			float z, base, line, depth, dist, a, size, dx, dy;
+			vec3_t p;
+
+			p[0] = ( ci + ( h >> 8 & 255u ) / 256.0f ) * cell + ox + sway;
+			p[1] = ( cj + ( h >> 16 & 255u ) / 256.0f ) * cell + oy + 0.6f * sway;
+			dx = p[0] - cam[0];
+			dy = p[1] - cam[1];
+			dist = sqrtf( dx * dx + dy * dy );
+			if( dist > SNOWFALL_RADIUS || dx * fw[0] + dy * fw[1] < -48.0f )
+				continue;
+			/* Height: falls at its speed, wrapped over the box's span in world space. */
+			base = cam[2] - SNOWFALL_BELOW;
+			z = fmodf( k * SNOWFALL_SPAN * 7.0f - speed * t - base, SNOWFALL_SPAN );
+			if( z < 0.0f )
+				z += SNOWFALL_SPAN;
+			p[2] = base + z;
+			line = R_GXSnowLineAt( p[0], p[1] );
+			if( line > 1e8f || p[2] <= line )
+				continue;	/* no sky over this air, or landed */
+			depth = dx * fw[0] + dy * fw[1] + ( p[2] - cam[2] ) * fw[2];
+			/* Inches from the lens a flake is a smear across the frame. */
+			if( depth < 16.0f )
+				continue;
+			a = 0.85f;
+			if( depth < 48.0f )
+				a *= ( depth - 16.0f ) / 32.0f;
+			if( dist > SNOWFALL_RADIUS * 0.7f )
+				a *= ( SNOWFALL_RADIUS - dist ) / ( SNOWFALL_RADIUS * 0.3f );
+			if( z < 48.0f )
+				a *= z / 48.0f;
+			if( z > SNOWFALL_SPAN - 48.0f )
+				a *= ( SNOWFALL_SPAN - z ) / 48.0f;
+			if( a <= 0.02f )
+				continue;
+			size = ( 0.8f + 0.7f * k ) * ( 1.0f + depth * 0.002f ) * ( capture ? 1.5f : 1.0f );
+			TriColor4f( c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, a );
+			SnowfallQuad( p, size );
+			drawn++;
 		}
-		if( line > 1e8f )
-			continue;	/* a covered column: no sky over this air */
-		VectorSet( p, f->x, f->y, f->z );
-		depth = ( p[0] - cam[0] ) * RI.cull_vforward[0] + ( p[1] - cam[1] ) * RI.cull_vforward[1]
-			+ ( p[2] - cam[2] ) * RI.cull_vforward[2];
-		/* Inches from the lens a flake is a smear across the frame. */
-		if( depth < 16.0f )
-			continue;
-		dx = p[0] - cam[0];
-		dy = p[1] - cam[1];
-		dist = sqrtf( dx * dx + dy * dy );
-		a = 0.85f;
-		if( depth < 48.0f )
-			a *= ( depth - 16.0f ) / 32.0f;
-		if( dist > SNOWFALL_RADIUS * 0.7f )
-			a *= Q_max( 0.0f, ( SNOWFALL_RADIUS - dist ) / ( SNOWFALL_RADIUS * 0.3f ));
-		if( a <= 0.02f )
-			continue;
-		size = ( 0.8f + 0.7f * k ) * ( 1.0f + depth * 0.002f ) * ( capture ? 1.5f : 1.0f );
-		VectorScale( RI.cull_vright, size, right );
-		VectorScale( RI.cull_vup, size, up );
-		TriColor4f( c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, a );
-		TriTexCoord2f( 0.0f, 1.0f );
-		TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
-		TriTexCoord2f( 0.0f, 0.0f );
-		TriVertex3f( p[0] + right[0] + up[0], p[1] + right[1] + up[1], p[2] + right[2] + up[2] );
-		TriTexCoord2f( 1.0f, 0.0f );
-		TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
-		TriTexCoord2f( 0.0f, 1.0f );
-		TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
-		TriTexCoord2f( 1.0f, 0.0f );
-		TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
-		TriTexCoord2f( 1.0f, 1.0f );
-		TriVertex3f( p[0] - right[0] - up[0], p[1] - right[1] - up[1], p[2] - right[2] - up[2] );
-		drawn++;
-	}
 	TriEnd();
 	R_GXEffectsTriEnd();
 	GL_SetRenderMode( kRenderNormal );
-	(void)drawn;
+	if( !logged && drawn > 0 )
+	{
+		logged = true;
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snowfall %d flakes in the box, %d drawn (no heap)\n", want, drawn );
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -1196,7 +1162,7 @@ void R_GXSnowGlintDraw( void )
 			const u32 h = SnowHash( (u32)ci * 2u + 77u, (u32)cj * 2u + 13u );
 			const u32 h2 = SnowHash( h, 0x9e37u );
 			float px, py, line, ground, depth, dist, sp, a, size;
-			vec3_t p, v, half, n, right, up;
+			vec3_t p, v, half, n;
 
 			/* About one cell in three holds a facet. */
 			if(( h & 3u ) == 0u )
@@ -1239,21 +1205,8 @@ void R_GXSnowGlintDraw( void )
 			if( a <= 0.05f )
 				continue;
 			size = 0.45f * ( 1.0f + depth * 0.004f ) * ( 0.6f + 0.8f * a ) * ( R_GXCaptureMode() ? 1.5f : 1.0f );
-			VectorScale( RI.cull_vright, size, right );
-			VectorScale( RI.cull_vup, size, up );
 			TriColor4f( 1.0f, 1.0f, 1.0f, a );
-			TriTexCoord2f( 0.0f, 1.0f );
-			TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
-			TriTexCoord2f( 0.0f, 0.0f );
-			TriVertex3f( p[0] + right[0] + up[0], p[1] + right[1] + up[1], p[2] + right[2] + up[2] );
-			TriTexCoord2f( 1.0f, 0.0f );
-			TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
-			TriTexCoord2f( 0.0f, 1.0f );
-			TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
-			TriTexCoord2f( 1.0f, 0.0f );
-			TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
-			TriTexCoord2f( 1.0f, 1.0f );
-			TriVertex3f( p[0] - right[0] - up[0], p[1] - right[1] - up[1], p[2] - right[2] - up[2] );
+			SnowfallQuad( p, size );
 			drawn++;
 		}
 	TriEnd();

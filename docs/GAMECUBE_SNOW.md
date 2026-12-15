@@ -48,7 +48,7 @@ The first frame with `r_snow` on builds the map's snow line (log line
 * **Vehicles and other props** draw on the CPU studio path while they take
   snow (the display-list fast path has no snow stages), so a tank's hull and
   turret are capped.
-* **Never on:** flags (any model with `flag` in its name), players, film soldiers (studio models with 16+ bones),
+* **Never on:** flags (any model with `flag` in its name), players, film soldiers and other characters (a Bip01, pelvis or spine bone; a tank with many track bones still gets snow),
   attachments (`MOVETYPE_FOLLOW`), see-through entities, water and `$envmap`
   materials, the view model, particles and sprites.
 
@@ -99,16 +99,18 @@ the last resort. `r_snow 0` drops the map. The wall dilation works in place.
 
 ## Falling snow (`r_snowfall`)
 
-`r_snowfall N` keeps N flakes in a box that rides with the camera (448 units
-each way across, 320 over the eye, 192 under it). A flake draws only while it
-is above its column's snow line in a column under the sky, so nothing falls
-inside a building, under a roof or through an arcade; one that lands starts
-again at the top, one that drifts out of a side comes back in the other, and a
-camera cut refills the box. Small blended dots with the particle texture in the
-snow colour, drawn after the Christmas lights in the effects pass; none nearer
-than 16 units to the lens. It needs `r_snow` on (it reads the snow line) and
-takes 12 KiB of heap only while it is on (`snowfall N flakes (heap free ...)`
-in the log, or `snowfall off: heap free ...`).
+`r_snowfall N` fills a box that rides with the camera (448 units each way
+across, 320 over the eye, 192 under it) with about N flakes. They hold no state
+and take no memory (a dod_kalt capture had 41 KiB of heap): the box is cut into
+columns on a grid that drifts with `r_snowfall_wind`, one flake to a column,
+its place, fall speed and sway hashed from the column and its height from the
+time, so a capture repeats frame for frame. A flake draws only while it is above
+its column's snow line in a column under the sky, so nothing falls inside a
+building, under a roof or through an arcade; it fades in and out at the box's
+top, bottom and edge, and none draws nearer than 16 units to the lens. Small
+blended dots with the particle texture in the snow colour, drawn after the
+Christmas lights in the effects pass. It needs `r_snow` on (it reads the snow
+line); `snowfall N flakes in the box, M drawn` is logged once.
 
 ## Snow glints (`r_snowglint`)
 
