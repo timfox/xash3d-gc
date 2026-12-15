@@ -80,7 +80,7 @@ CVAR_DEFINE_AUTO( r_snow_fade, "24", FCVAR_ARCHIVE, "how far (units) the snow fa
 CVAR_DEFINE_AUTO( r_snow_color, "232 238 248", FCVAR_ARCHIVE, "snow colour r g b (lit by the surface's own light)" );
 CVAR_DEFINE_AUTO( r_snow_res, "256", FCVAR_ARCHIVE, "snow line map resolution: 128 or 256 texels across the map" );
 CVAR_DEFINE_AUTO( r_snow_props, "1", FCVAR_ARCHIVE, "snow on studio props and brush entities too" );
-CVAR_DEFINE_AUTO( r_snow_peak, "0.875", FCVAR_ARCHIVE, "brightest the lit snow gets: 1, 0.875 or 0.75 (headroom for r_snowglint)" );
+CVAR_DEFINE_AUTO( r_snow_peak, "1", FCVAR_ARCHIVE, "brightest the lit snow gets: 1, 0.875 or 0.75 (headroom for r_snowglint)" );
 CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-entity decisions" );
 CVAR_DEFINE_AUTO( r_snowfall, "0", 0, "falling snow where the sky is overhead: flakes around the camera (0 off, up to 768); needs r_snow" );
 CVAR_DEFINE_AUTO( r_snowfall_wind, "10 4", FCVAR_ARCHIVE, "falling snow drift x y, units a second" );
@@ -1004,6 +1004,37 @@ qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light )
 	else
 		SnowSetK2( NULL );
 	SnowDebugOnce( mod, konst_light ? "on (lists or overlay)" : "on (cpu)", line, top );
+	return true;
+}
+
+/*
+ * Snow for something known only by its world box (a baked map prop: the
+ * prop pack's instances have no entity). light_rgb: the light the prop is
+ * drawn with, for the snow. Same under-cover rule as entities.
+ */
+qboolean R_GXSnowBoxBegin( const float *mins, const float *maxs, const byte *light_rgb )
+{
+	float top, line;
+	byte rgb[3];
+	static int logged;
+
+	if( !R_GXSnowActive() || r_snow_props.value <= 0.0f )
+		return false;
+	top = maxs[2];
+	line = R_GXSnowLineAt( 0.5f * ( mins[0] + maxs[0] ), 0.5f * ( mins[1] + maxs[1] ));
+	if( line > top + r_snow_fade.value * 2.0f + snow_zr / 255.0f * 2.0f )
+		return false;
+	SnowSetK3( top );
+	rgb[0] = Q_max( light_rgb[0], 150 );
+	rgb[1] = Q_max( light_rgb[1], 150 );
+	rgb[2] = Q_max( light_rgb[2], 150 );
+	SnowSetK2( rgb );
+	if( r_snow_debug.value > 0.0f && logged < 8 )
+	{
+		logged++;
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow on prop pack instance at %.0f %.0f %.0f (line %.0f top %.0f)\n",
+			0.5f * ( mins[0] + maxs[0] ), 0.5f * ( mins[1] + maxs[1] ), mins[2], line, top );
+	}
 	return true;
 }
 

@@ -945,6 +945,9 @@ static qboolean Mod_GCStudioNameAllowed( const char *name, qboolean *is_viewmode
 	/* Our own film vehicles: no allowlist entry each (the ep02 proof reel's panzer4 "load failed"). */
 	if( Q_stristr( name, "models/film/" ))
 		return true;
+	/* r_snow 2's snowpack, maps/<map>_snow.mdl (it never loaded: not on this list). */
+	if( Q_stristr( name, "_snow.mdl" ))
+		return true;
 
 	COM_FileBase( name, bare, sizeof( bare ));
 	for( i = 0; npcs[i]; i++ )

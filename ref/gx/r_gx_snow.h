@@ -21,6 +21,7 @@ void R_GXSnowBindTextures( void );
 void R_GXSnowWorldBegin( void );
 int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean ent, qboolean overlay );
 qboolean R_GXSnowEntityBegin( cl_entity_t *e, qboolean konst_light );
+qboolean R_GXSnowBoxBegin( const float *mins, const float *maxs, const byte *light_rgb );
 qboolean R_GXLightGridSample( const float *org, byte *rgb );
 #endif
 
