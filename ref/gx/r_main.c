@@ -1352,7 +1352,9 @@ static void R_DrawEntitiesOnList( void )
 			{
 				extern void R_GXLightsDraw( void );
 				extern void R_GXSnowfallDraw( void );
+				extern void R_GXSnowGlintDraw( void );
 				R_GXLightsDraw();
+				R_GXSnowGlintDraw();
 				R_GXSnowfallDraw();
 			}
 #endif
@@ -1418,8 +1420,10 @@ static void R_DrawEntitiesOnList( void )
 					extern void R_GXDecalRingDraw( void );
 					extern void R_GXLightsDraw( void );
 					extern void R_GXSnowfallDraw( void );
+					extern void R_GXSnowGlintDraw( void );
 					R_GXDecalRingDraw();
 					R_GXLightsDraw();
+					R_GXSnowGlintDraw();
 					R_GXSnowfallDraw();
 				}
 				gEngfuncs.CL_DrawEFX( tr.frametime, true );

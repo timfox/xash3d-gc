@@ -16,6 +16,8 @@ r_snow_props 1      // props and brush entities too
 r_snow_debug 1      // log per-entity decisions (first 16)
 r_snowfall 400      // falling flakes around the camera, 0 = none (default), up to 768
 r_snowfall_wind "10 4"  // their drift, x y units a second
+r_snowglint 128     // sparkles on the lying snow, most a frame, 0 = none (default), up to 256
+r_snowglint_sun "0.4 0.3 0.87"  // where the glints' light comes from
 ```
 
 The first frame with `r_snow` on builds the map's snow line (log line
@@ -107,6 +109,17 @@ snow colour, drawn after the Christmas lights in the effects pass; none nearer
 than 16 units to the lens. It needs `r_snow` on (it reads the snow line) and
 takes 12 KiB of heap only while it is on (`snowfall N flakes (heap free ...)`
 in the log, or `snowfall off: heap free ...`).
+
+## Snow glints (`r_snowglint`)
+
+Tiny additive sparkles on lying snow, the SSX3 kind. A fixed scatter of ice
+facets is hashed from a 20-unit world grid (so a glint stays put on the
+ground), each with its own tilt of up to ~25 degrees. A facet flashes only when
+it mirrors `r_snowglint_sun` into the lens, so glints come and go as the camera
+moves, with a slow twinkle on top. They sit on the snow line within 360 units
+of the camera, only in columns under the sky whose roof and ground lines agree
+(open snow, not beside a wall). No heap and no state; `snow glints drew N` is
+logged once.
 
 ## Snowpack model (`r_snow 2`)
 

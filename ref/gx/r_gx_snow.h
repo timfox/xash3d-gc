@@ -12,6 +12,7 @@ void R_GXSnowInit( void );
 void R_GXSnowFrame( void );
 qboolean R_GXSnowActive( void );
 void R_GXSnowfallDraw( void );
+void R_GXSnowGlintDraw( void );
 
 #if XASH_GAMECUBE
 #include <ogc/gu.h>

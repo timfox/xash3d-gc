@@ -83,6 +83,8 @@ CVAR_DEFINE_AUTO( r_snow_props, "1", FCVAR_ARCHIVE, "snow on studio props and br
 CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-entity decisions" );
 CVAR_DEFINE_AUTO( r_snowfall, "0", 0, "falling snow where the sky is overhead: flakes around the camera (0 off, up to 768); needs r_snow" );
 CVAR_DEFINE_AUTO( r_snowfall_wind, "10 4", FCVAR_ARCHIVE, "falling snow drift x y, units a second" );
+CVAR_DEFINE_AUTO( r_snowglint, "0", 0, "sparkles on the snow that catch the light as the view moves: most drawn a frame (0 off, up to 256); needs r_snow" );
+CVAR_DEFINE_AUTO( r_snowglint_sun, "0.4 0.3 0.87", FCVAR_ARCHIVE, "direction the glints' light comes from, x y z" );
 
 #define SNOW_TEXMAP_H		GX_TEXMAP5
 #define SNOW_TEXMAP_Z		GX_TEXMAP6
@@ -546,6 +548,8 @@ void R_GXSnowInit( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_debug );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowfall );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowfall_wind );
+	gEngfuncs.Cvar_RegisterVariable( &r_snowglint );
+	gEngfuncs.Cvar_RegisterVariable( &r_snowglint_sun );
 }
 
 /* Once a frame, before the world: (re)build on a new map or a new resolution. */
@@ -1129,7 +1133,141 @@ void R_GXSnowfallDraw( void )
 	(void)drawn;
 }
 
+/* ------------------------------------------------------------------ */
+/* Snow glints (r_snowglint)                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Sparkles on lying snow, the way SSX3 caught the light on Flipper: a fixed
+ * scatter of tiny ice facets over the snow near the camera, each with its own
+ * tilt. A facet flashes when it mirrors the light into the lens (its normal
+ * close to the half vector of the light and view directions), so the glints
+ * come and go as the camera moves, and a slow twinkle keeps a still frame
+ * alive. The scatter is hashed from a world grid (GLINT_CELL), so a glint
+ * stays put on the ground. Only columns under the sky whose roof and ground
+ * lines agree (open snow, not the foot of a wall) take them, at the snow
+ * line's height. No heap, no state: a few hundred cell hashes a frame.
+ */
+#define GLINT_CELL		20.0f
+#define GLINT_RADIUS		360.0f
+#define GLINT_MAX		256
+
+/* Ground line under a point (CPU read, nearest), or 1e9 for a covered column. */
+static float R_GXSnowGroundAt( float x, float y )
+{
+	int i = (int)(( x - snow_x0 ) / snow_cell ), j = (int)(( y - snow_y0 ) / snow_cell );
+	u32 o;
+
+	i = bound( 0, i, snow_n - 1 );
+	j = bound( 0, j, snow_n - 1 );
+	o = SnowIA8Offset( i, j, snow_n );
+	if( snow_h[o] == SNOW_COVERED )
+		return 1e9f;
+	return snow_z0 + snow_h[o + 1] * snow_zr / 255.0f - SnowGroundBand();
+}
+
+void R_GXSnowGlintDraw( void )
+{
+	const float *cam = RI.rvp.vieworigin;
+	const float *fw = RI.cull_vforward;
+	const double t = gp_cl ? gp_cl->time : 0.0;
+	const float step = snow_zr / 255.0f;
+	const int span = (int)( GLINT_RADIUS / GLINT_CELL );
+	const int cx0 = (int)floorf( cam[0] / GLINT_CELL ), cy0 = (int)floorf( cam[1] / GLINT_CELL );
+	vec3_t sun = { 0.4f, 0.3f, 0.87f };
+	int want, gi, gj, drawn = 0;
+	static qboolean logged;
+
+	want = (int)r_snowglint.value;
+	if( want <= 0 || !R_GXSnowActive() || !tr.particleTexture )
+		return;
+	want = Q_min( want, GLINT_MAX );
+	sscanf( r_snowglint_sun.string, "%f %f %f", &sun[0], &sun[1], &sun[2] );
+	if( VectorNormalizeLength( sun ) <= 0.0f )
+		VectorSet( sun, 0.0f, 0.0f, 1.0f );
+
+	GL_SetRenderMode( kRenderTransAdd );
+	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
+	TriBegin( TRI_TRIANGLES );
+	for( gj = -span; gj <= span && drawn < want; gj++ )
+		for( gi = -span; gi <= span && drawn < want; gi++ )
+		{
+			const int ci = cx0 + gi, cj = cy0 + gj;
+			const u32 h = SnowHash( (u32)ci * 2u + 77u, (u32)cj * 2u + 13u );
+			const u32 h2 = SnowHash( h, 0x9e37u );
+			float px, py, line, ground, depth, dist, sp, a, size;
+			vec3_t p, v, half, n, right, up;
+
+			/* About one cell in three holds a facet. */
+			if(( h & 3u ) == 0u )
+				continue;
+			px = ( ci + ( h >> 8 & 255u ) / 256.0f ) * GLINT_CELL;
+			py = ( cj + ( h >> 16 & 255u ) / 256.0f ) * GLINT_CELL;
+			v[0] = cam[0] - px;
+			v[1] = cam[1] - py;
+			dist = sqrtf( v[0] * v[0] + v[1] * v[1] );
+			if( dist > GLINT_RADIUS || ( -v[0] * fw[0] - v[1] * fw[1] ) < -32.0f )
+				continue;
+			line = R_GXSnowLineAt( px, py );
+			if( line > 1e8f )
+				continue;
+			ground = R_GXSnowGroundAt( px, py );
+			/* The foot of a wall: the roof line, not this ground, is the line here. */
+			if( line - ground > step * 4.0f + 4.0f )
+				continue;
+			VectorSet( p, px, py, line + step + 1.5f );
+			VectorSubtract( cam, p, v );
+			depth = -DotProduct( v, fw );
+			if( depth < 24.0f )
+				continue;
+			VectorNormalize( v );
+			VectorAdd( v, sun, half );
+			VectorNormalize( half );
+			/* The facet: up, tilted up to ~25 degrees by its hash. */
+			n[0] = (( h2 & 1023u ) / 511.5f - 1.0f ) * 0.45f;
+			n[1] = (( h2 >> 10 & 1023u ) / 511.5f - 1.0f ) * 0.45f;
+			n[2] = 1.0f;
+			VectorNormalize( n );
+			sp = DotProduct( n, half );
+			if( sp < 0.985f )
+				continue;
+			a = ( sp - 0.985f ) / 0.015f;
+			a *= 0.65f + 0.35f * sinf((float)t * ( 5.0f + ( h2 >> 20 & 7u )) + ( h2 >> 23 ) * 0.01f );
+			if( dist > GLINT_RADIUS * 0.7f )
+				a *= ( GLINT_RADIUS - dist ) / ( GLINT_RADIUS * 0.3f );
+			a *= Q_min( r_snow.value, 1.0f );
+			if( a <= 0.05f )
+				continue;
+			size = 0.45f * ( 1.0f + depth * 0.004f ) * ( 0.6f + 0.8f * a ) * ( R_GXCaptureMode() ? 1.5f : 1.0f );
+			VectorScale( RI.cull_vright, size, right );
+			VectorScale( RI.cull_vup, size, up );
+			TriColor4f( 1.0f, 1.0f, 1.0f, a );
+			TriTexCoord2f( 0.0f, 1.0f );
+			TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
+			TriTexCoord2f( 0.0f, 0.0f );
+			TriVertex3f( p[0] + right[0] + up[0], p[1] + right[1] + up[1], p[2] + right[2] + up[2] );
+			TriTexCoord2f( 1.0f, 0.0f );
+			TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
+			TriTexCoord2f( 0.0f, 1.0f );
+			TriVertex3f( p[0] - right[0] + up[0], p[1] - right[1] + up[1], p[2] - right[2] + up[2] );
+			TriTexCoord2f( 1.0f, 0.0f );
+			TriVertex3f( p[0] + right[0] - up[0], p[1] + right[1] - up[1], p[2] + right[2] - up[2] );
+			TriTexCoord2f( 1.0f, 1.0f );
+			TriVertex3f( p[0] - right[0] - up[0], p[1] - right[1] - up[1], p[2] - right[2] - up[2] );
+			drawn++;
+		}
+	TriEnd();
+	R_GXEffectsTriEnd();
+	GL_SetRenderMode( kRenderNormal );
+	if( !logged && drawn > 0 )
+	{
+		logged = true;
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow glints drew %d\n", drawn );
+	}
+}
+
 #else /* !XASH_GAMECUBE */
+void R_GXSnowGlintDraw( void ) {}
 
 #include "r_gx_snow.h"
 void R_GXSnowfallDraw( void ) {}
