@@ -1080,6 +1080,13 @@ static void R_DrawEntitiesOnList( void )
 
 	R_SetUpWorldTransform();
 	R_GC_ENTITY_TRACE( "Xash3D GameCube: DrawEntities solid done\n" );
+#if XASH_GAMECUBE
+	{
+		extern void R_GXFogSceneEffects( void );
+
+		R_GXFogSceneEffects();	/* r_haze stops before the sprites and particles */
+	}
+#endif
 	// draw sprites seperately, because of alpha blending
 	for( int i = 0; i < tr.draw_list->num_solid_entities && !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ); i++ )
 	{
@@ -2749,6 +2756,14 @@ void GAME_EXPORT R_RenderScene( void )
 
 			R_GXFogSceneEnd();
 		}
+		/* A film shot's lens (r_gx_dof.c): depth of field on the finished
+		 * 3D frame, before the bloom so a blurred highlight still glows. */
+		{
+			extern qboolean R_GXDofApply( void *rmode_ptr );
+			extern void *GC_GetGxVideoMode( void );
+
+			R_GXDofApply( GC_GetGxVideoMode());
+		}
 		/* Bloom after the world is in the EFB. The kernel is a few texels
 		 * wide so bright edges glow without a second copy of the mesh. */
 		{
@@ -3208,6 +3223,13 @@ qboolean GAME_EXPORT R_Init( void )
 	}
 #endif
 
+#if XASH_GAMECUBE
+	{
+		extern void R_GXDofInit( void );
+
+		R_GXDofInit();
+	}
+#endif
 	gEngfuncs.Cvar_RegisterVariable( &sw_clearcolor );
 	gEngfuncs.Cvar_RegisterVariable( &sw_drawflat );
 	gEngfuncs.Cvar_RegisterVariable( &sw_draworder );

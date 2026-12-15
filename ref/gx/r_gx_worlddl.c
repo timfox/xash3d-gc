@@ -3546,8 +3546,13 @@ static void R_GXWorldDLFog( f32 z_near, f32 z_far )
 	extern qboolean R_GXMapFogSet( f32 z_near, f32 z_far );
 	const GXColor fog = { 151, 166, 181, 255 };
 
+	extern qboolean R_GXHazeSet( f32 z_near, f32 z_far );
+
 	/* A converted MOHAA map's far plane fog, not Lost Coast's haze. */
 	if( R_GXMapFogSet( z_near, z_far ))
+		return;
+	/* A film shot's r_haze (r_gx_dof.c). */
+	if( R_GXHazeSet( z_near, z_far ))
 		return;
 	GX_SetFog( GX_FOG_PERSP_LIN, 1600.0f, 50000.0f, z_near, z_far, fog );
 }

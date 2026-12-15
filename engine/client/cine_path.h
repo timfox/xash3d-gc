@@ -18,7 +18,14 @@ Angles are unwrapped key to key before interpolating, so a yaw going from
 Text form (.cam), one statement per line, '#' starts a comment:
 
 	cam 1
-	key <t> <x> <y> <z> <pitch> <yaw> <roll> <fov> [smooth|linear|hold]
+	key <t> <x> <y> <z> <pitch> <yaw> <roll> <fov> [smooth|linear|hold] [focus=<u>] [blur=<px>]
+
+Lens (optional, per key, inherited from the previous key when left out):
+	focus	distance in world units that is sharp; 0 = autofocus on the
+		middle of the frame. A pull between two keys eases in dioptres
+		(1/distance), the way a focus puller turns the ring.
+	blur	circle of confusion, in 640-wide pixels, of something at
+		infinity; 0 = no depth of field. A long lens wants more.
 
 Pure C with no engine headers, so the host tests can build it alone.
 */
@@ -43,6 +50,8 @@ typedef struct
 	float	a[3];	// pitch yaw roll, unwrapped against the previous key at parse time
 	float	fov;
 	int	mode;
+	float	focus;	// units; 0 = autofocus
+	float	blur;	// px at infinity; 0 = no depth of field
 } cine_key_t;
 
 typedef struct
@@ -60,6 +69,11 @@ float Cine_Duration( const cine_path_t *path );
 
 // Camera at time t (clamped to the path). Returns 0 for an empty path.
 int Cine_Sample( const cine_path_t *path, float t, float o[3], float a[3], float *fov );
+
+// Lens at time t: focus distance (0 = autofocus) and blur at infinity
+// (0 = none). A segment that is not "hold" pulls focus in dioptres with an
+// ease in and out; an autofocus key on either side holds the earlier key's.
+int Cine_SampleLens( const cine_path_t *path, float t, float *focus, float *blur );
 
 // One "key ..." line for the given camera, the format Cine_ParsePath reads.
 int Cine_FormatKey( char *buf, size_t len, float t, const float o[3], const float a[3], float fov, int mode );

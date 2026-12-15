@@ -19,6 +19,8 @@ keeps one image per stamp.
 	cine_stamp 1		draw the frame stamp during a shot
 	cine_capture 0		write a screenshot per frame to cine/<name>/fNNNNN.tga (desktop builds)
 	cine_onend ""		console text to run when a shot ends, e.g. "cine_play shot02" or "quit"
+	cine_dof_blur 0		depth of field for shots whose keys set no lens (px at infinity, autofocus)
+	cine_focus, cine_blur	the playing shot's lens, read by the renderer (set here every frame)
 
 Log lines "CINE START", "CINE DONE" are for capture scripts.
 */
@@ -38,6 +40,12 @@ static CVAR_DEFINE_AUTO( cine_onend, "", 0, "console text to run when a cinemati
  * shot is loaded. */
 #define CINE_NO_CLOCK	-100000.0f
 static CVAR_DEFINE_AUTO( cine_clock, "-100000", 0, "seconds into the current cinematic shot (negative in preroll), -100000 when none" );
+/* The lens of the current shot, for the renderer's depth of field (GameCube
+ * GX: ref/gx/r_gx_dof.c). A shot's keys set it with focus= and blur=; a shot
+ * that names neither gets cine_dof_blur with autofocus. */
+static CVAR_DEFINE_AUTO( cine_dof_blur, "0", 0, "depth of field for shots whose keys set no lens: blur in pixels of something at infinity (0 = none)" );
+static CVAR_DEFINE_AUTO( cine_focus, "0", 0, "focus distance of the current shot in units, 0 = autofocus (set by the shot)" );
+static CVAR_DEFINE_AUTO( cine_blur, "0", 0, "depth-of-field blur of the current shot at infinity in pixels, 0 = none (set by the shot)" );
 
 typedef enum
 {
@@ -95,6 +103,8 @@ static void CL_CineEnd( qboolean finished )
 		Con_Printf( "CINE STOP %s frame=%d\n", cine.name, cine.frame );
 	cine.state = CINE_IDLE;
 	Cvar_DirectSetValue( &cine_clock, CINE_NO_CLOCK );
+	if( cine_blur.value != 0.0f )
+		Cvar_DirectSetValue( &cine_blur, 0.0f );
 	if( finished && cine_onend.string[0] )
 	{
 		Cbuf_AddText( cine_onend.string );
@@ -186,6 +196,9 @@ void CL_CineInit( void )
 	Cvar_RegisterVariable( &cine_capture );
 	Cvar_RegisterVariable( &cine_onend );
 	Cvar_RegisterVariable( &cine_clock );
+	Cvar_RegisterVariable( &cine_dof_blur );
+	Cvar_RegisterVariable( &cine_focus );
+	Cvar_RegisterVariable( &cine_blur );
 	Cmd_AddCommand( "cine_play", CL_CinePlay_f, "play a cinematic camera path from cine/<name>.cam" );
 	Cmd_AddCommand( "cine_stop", CL_CineStop_f, "stop the cinematic camera" );
 	Cmd_AddCommand( "cine_mark", CL_CineMark_f, "print a camera key for the current view and append it to cine/marks.cam" );
@@ -208,6 +221,26 @@ qboolean CL_GCCaptureMode( void )
 qboolean CL_CineActive( void )
 {
 	return cine.state == CINE_PREROLL || cine.state == CINE_PLAYING;
+}
+
+/* The shot's lens at the shot clock into cine_focus / cine_blur. */
+static void CL_CineUpdateLens( void )
+{
+	float focus = 0.0f, blur = 0.0f;
+	qboolean keyed = false;
+	int i;
+
+	for( i = 0; i < cine.path.count; i++ )
+		if( cine.path.keys[i].blur > 0.0f || cine.path.keys[i].focus > 0.0f )
+			keyed = true;
+	if( keyed )
+		Cine_SampleLens( &cine.path, cine.clock < 0.0 ? 0.0f : (float)cine.clock, &focus, &blur );
+	else
+		blur = Q_max( 0.0f, cine_dof_blur.value );
+	if( focus != cine_focus.value )
+		Cvar_DirectSetValue( &cine_focus, focus );
+	if( blur != cine_blur.value )
+		Cvar_DirectSetValue( &cine_blur, blur );
 }
 
 /*
@@ -241,6 +274,7 @@ void CL_CineFrameTime( double *frametime )
 		cine.state = CINE_PLAYING;
 	}
 	Cvar_DirectSetValue( &cine_clock, (float)cine.clock );
+	CL_CineUpdateLens();
 	if( cine.state != CINE_PLAYING )
 		return;
 
