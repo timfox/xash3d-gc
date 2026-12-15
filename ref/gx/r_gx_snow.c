@@ -699,11 +699,11 @@ void R_GXSnowLoadMtx( Mtx model )
  * For a draw whose vertices carry normals (the prop pack): faces pointing up
  * take snow whatever their height, so a tank's deck snows under its turret's
  * cap (one top per prop left the hull bare, dod_kalt v11). model: the
- * instance's model-to-world rotation (scale is fine, it is renormalised by
- * the ramp's range only roughly; props are near unit scale). The normal goes
- * through the identity, then a post-transform (DTT) matrix: s = ( world n.z
- * - 0.55 ) / 0.3 into the height ramp, clamped: none at 57 degrees from up,
- * full at 30 degrees. NULL: off.
+ * instance's model-to-world rotation. The model-space normal goes through
+ * one 2x4 texture matrix (TEXMTX7, which the water pass loads afresh for
+ * each draw): s = ( world n.z - 0.55 ) / 0.3 into the height ramp, clamped:
+ * none at 57 degrees from up, full at 30. A post-transform (DTT) matrix was
+ * tried first and washed the tank's sides pale (v12). NULL: off.
  */
 void R_GXSnowSetNormalCover( Mtx model )
 {
@@ -718,8 +718,7 @@ void R_GXSnowSetNormalCover( Mtx model )
 		d[0][c] = model[2][c] / 0.3f;
 	d[0][3] = -0.55f / 0.3f;
 	d[1][3] = 0.5f;
-	d[2][3] = 1.0f;
-	GX_LoadTexMtxImm( d, GX_DTTMTX0, GX_MTX3x4 );
+	GX_LoadTexMtxImm( d, GX_TEXMTX7, GX_MTX2x4 );
 }
 
 void R_GXSnowBindTextures( void )
@@ -807,7 +806,7 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 	GX_SetTexCoordGen( tcn, GX_TG_MTX2x4, GX_TG_POS, SNOW_TEXMTX_N );
 	if( nrm )
 	{
-		GX_SetTexCoordGen2( (u16)( tch + 3 ), GX_TG_MTX3x4, GX_TG_NRM, GX_IDENTITY, GX_FALSE, GX_DTTMTX0 );
+		GX_SetTexCoordGen( (u16)( tch + 3 ), GX_TG_MTX2x4, GX_TG_NRM, GX_TEXMTX7 );
 		GX_SetNumTexGens( (u8)( gens + 4 ));
 	}
 	else
