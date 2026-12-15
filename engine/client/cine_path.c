@@ -58,7 +58,7 @@ int Cine_ParsePath( cine_path_t *path, const char *text, char *err, size_t errle
 	{
 		char word[16], mode[16];
 		cine_key_t k;
-		int n, version;
+		int n, version, consumed;
 
 		lineno++;
 		if( sscanf( line, "%15s", word ) != 1 )
@@ -88,14 +88,52 @@ int Cine_ParsePath( cine_path_t *path, const char *text, char *err, size_t errle
 
 		memset( &k, 0, sizeof( k ));
 		mode[0] = '\0';
-		n = sscanf( line, "%*s %f %f %f %f %f %f %f %f %15s", &k.t, &k.o[0], &k.o[1], &k.o[2],
-			&k.a[0], &k.a[1], &k.a[2], &k.fov, mode );
+		consumed = 0;
+		n = sscanf( line, "%*s %f %f %f %f %f %f %f %f%n", &k.t, &k.o[0], &k.o[1], &k.o[2],
+			&k.a[0], &k.a[1], &k.a[2], &k.fov, &consumed );
 		if( n < 8 )
 		{
 			Cine_Err( err, errlen, lineno, "key needs t x y z pitch yaw roll fov" );
 			return 0;
 		}
-		if( n == 9 && mode[0] )
+		// lens fields carry over from the previous key unless this one names them
+		if( path->count > 0 )
+		{
+			k.focus = path->keys[path->count - 1].focus;
+			k.blur = path->keys[path->count - 1].blur;
+		}
+		{
+			const char *rest = line + consumed;
+			char tok[32];
+			int used;
+
+			while( sscanf( rest, "%31s%n", tok, &used ) == 1 )
+			{
+				rest += used;
+				if( !strncmp( tok, "focus=", 6 ) || !strncmp( tok, "blur=", 5 ))
+				{
+					const int is_focus = tok[0] == 'f';
+					char *end;
+					const float v = strtof( tok + ( is_focus ? 6 : 5 ), &end );
+
+					if( *end || end == tok + ( is_focus ? 6 : 5 ) || v < 0.0f || v > ( is_focus ? 1000000.0f : 64.0f ))
+					{
+						Cine_Err( err, errlen, lineno, is_focus ? "focus= wants 0 (auto) or a distance" : "blur= wants 0..64 pixels" );
+						return 0;
+					}
+					if( is_focus ) k.focus = v;
+					else k.blur = v;
+				}
+				else if( !mode[0] && strlen( tok ) < sizeof( mode ))
+					strcpy( mode, tok );
+				else
+				{
+					Cine_Err( err, errlen, lineno, "unknown key field" );
+					return 0;
+				}
+			}
+		}
+		if( mode[0] )
 		{
 			if( !strcmp( mode, "smooth" )) k.mode = CINE_SMOOTH;
 			else if( !strcmp( mode, "linear" )) k.mode = CINE_LINEAR;
@@ -248,6 +286,50 @@ int Cine_Sample( const cine_path_t *path, float t, float o[3], float a[3], float
 		if( a ) a[c] = Cine_AngleNorm( out[3 + c] );
 	}
 	if( fov ) *fov = out[6];
+	return 1;
+}
+
+int Cine_SampleLens( const cine_path_t *path, float t, float *focus, float *blur )
+{
+	const cine_key_t *k0, *k1;
+	float f, b, s;
+	int i;
+
+	if( !path || path->count < 1 )
+		return 0;
+	if( path->count == 1 || t <= path->keys[0].t )
+	{
+		f = path->keys[0].focus;
+		b = path->keys[0].blur;
+	}
+	else if( t >= path->keys[path->count - 1].t )
+	{
+		f = path->keys[path->count - 1].focus;
+		b = path->keys[path->count - 1].blur;
+	}
+	else
+	{
+		for( i = 0; i < path->count - 2; i++ )
+			if( t < path->keys[i + 1].t )
+				break;
+		k0 = &path->keys[i];
+		k1 = &path->keys[i + 1];
+		s = ( t - k0->t ) / ( k1->t - k0->t );
+		if( k0->mode == CINE_HOLD )
+			s = 0.0f;
+		else
+			s = s * s * ( 3.0f - 2.0f * s );	// a pull eases out of one mark and into the next
+		f = k0->focus;
+		if( k0->focus > 0.0f && k1->focus > 0.0f )
+		{
+			const float d0 = 1.0f / k0->focus, d1 = 1.0f / k1->focus;
+
+			f = 1.0f / ( d0 + ( d1 - d0 ) * s );
+		}
+		b = k0->blur + ( k1->blur - k0->blur ) * s;
+	}
+	if( focus ) *focus = f;
+	if( blur ) *blur = b;
 	return 1;
 }
 

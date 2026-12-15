@@ -186,7 +186,16 @@ static const u8 *gc_expo_zbuf;
 #define GC_EXPO_ZY 18
 #define GC_EXPO_ZW 288
 #define GC_EXPO_ZH 204
-static int gc_expo_dbg[4];	/* samples counted, bright bin, median bin, sky samples: for the log */
+static int gc_expo_dbg[4];
+/* The depth of field (r_gx_dof.c) used the borrowed buffer this frame: what
+ * is in it is not last frame's luma, so the exposure holds. */
+static qboolean gc_bloom_buf_used;
+
+void R_GXBloomNoteBufferUsed( void )
+{
+	gc_bloom_buf_used = true;
+}
+	/* samples counted, bright bin, median bin, sky samples: for the log */
 
 static float R_GXExposureUpdate( const u8 *buf, int bw, int bh )
 {
@@ -598,7 +607,8 @@ qboolean R_GXBloomApply( void *rmode_ptr )
 
 	/* Exposure first: measured on last frame's copy still in the buffer,
 	 * applied before this frame's copy so the bloom sees the result. */
-	R_GXExposureApply( rmode, R_GXExposureUpdate( gc_bloom_buf, bw, bh ), false );
+	R_GXExposureApply( rmode, R_GXExposureUpdate( gc_bloom_buf_used ? NULL : gc_bloom_buf, bw, bh ), false );
+	gc_bloom_buf_used = false;
 	if( gc_expo.state > 0 && gc_expo.sky_baked > 0.0f )
 		R_GXExposureApply( rmode, powf( gc_expo.scale / gc_expo.sky_baked, 1.0f / 2.2f ), true );
 
@@ -996,6 +1006,16 @@ void R_GXFogBegin( void )
 	 * fogstart/fogend stay at map values (1600/50000) even when zfar is
 	 * shorter — density just never reaches 1.0 inside the frustum. */
 	zfar = Q_max( 256.0f, RI.farClip > 1.0f ? RI.farClip : 4096.0f );
+	/* r_haze (r_gx_dof.c): a film shot's distance haze replaces it. */
+	{
+		extern qboolean R_GXHazeSet( f32 z_near, f32 z_far );
+
+		if( R_GXHazeSet( znear, zfar ))
+		{
+			gc_fog_on = true;
+			return;
+		}
+	}
 	/* near/far match R_GXBuildWorldProjection; fogstart/end stay map values. */
 	GX_SetFog( GX_FOG_PERSP_LIN, 1600.0f, 50000.0f, znear, zfar, fog );
 	gc_fog_on = true;
@@ -1013,13 +1033,26 @@ void R_GXFogBegin( void )
  * props and the characters all fog alike. The passes' own begin/end pairs
  * leave it on meanwhile. */
 static qboolean gc_fog_scene;
+void R_GXFogSceneEnd( void );
 
 void R_GXFogSceneBegin( void )
 {
-	if( R_GXMapFarplane() <= 0.0f )
+	extern qboolean R_GXHazeActive( void );
+
+	if( R_GXMapFarplane() <= 0.0f && !R_GXHazeActive())
 		return;
 	R_GXFogBegin();
 	gc_fog_scene = true;
+}
+
+/* The sprites and particles come next: a haze (not a map's far plane) stops
+ * here, so an additive flash or fireball is not pushed toward its colour. */
+void R_GXFogSceneEffects( void )
+{
+	extern qboolean R_GXHazeActive( void );
+
+	if( gc_fog_scene && R_GXMapFarplane() <= 0.0f && R_GXHazeActive())
+		R_GXFogSceneEnd();
 }
 
 void R_GXFogSceneEnd( void )
