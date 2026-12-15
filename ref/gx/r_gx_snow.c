@@ -368,6 +368,44 @@ static void R_GXSnowBuild( const model_t *world )
 			}
 			snow_h[SnowI8Offset( i, j, snow_n )] = (u8)v;
 		}
+	/* Walls stand on the edge between a roof's column and the street's, and
+	 * the filtered read there took the street's line: a wall stood above its
+	 * own snow line and went white from eave to footing (dod_kalt test).
+	 * Each open column takes the highest open line of its 3x3 neighbours,
+	 * so a wall reads its roof's line and only its top fades white; the
+	 * street keeps a one-cell bare strip at the foot of the wall. */
+	{
+		u8 *tmp = malloc( (size_t)snow_n * snow_n );
+
+		if( tmp )
+		{
+			memcpy( tmp, snow_h, (size_t)snow_n * snow_n );
+			for( j = 0; j < snow_n; j++ )
+				for( i = 0; i < snow_n; i++ )
+				{
+					int best = tmp[SnowI8Offset( i, j, snow_n )], di, dj;
+
+					if( best == SNOW_COVERED )
+						continue;
+					for( dj = -1; dj <= 1; dj++ )
+						for( di = -1; di <= 1; di++ )
+						{
+							const int x = i + di, y = j + dj;
+							int v;
+
+							if( x < 0 || y < 0 || x >= snow_n || y >= snow_n )
+								continue;
+							v = tmp[SnowI8Offset( x, y, snow_n )];
+							if( v != SNOW_COVERED && v > best )
+								best = v;
+						}
+					snow_h[SnowI8Offset( i, j, snow_n )] = (u8)best;
+				}
+			free( tmp );
+		}
+		else
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line not dilated (no heap): walls may whiten\n" );
+	}
 	DCFlushRange( snow_h, (u32)snow_n * snow_n );
 	GX_InitTexObj( &snow_h_obj, snow_h, snow_n, snow_n, GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE );
 	GX_InitTexObjFilterMode( &snow_h_obj, GX_LINEAR, GX_LINEAR );
@@ -447,7 +485,9 @@ static void SnowSetK3( float ent_top )
 		amount = 1.0f;
 	snow_k3.r = margin;
 	snow_k3.g = ent_top > -1e8f ? SnowQuant( ent_top ) : 0;
-	snow_k3.b = (u8)( amount * 255.0f );
+	/* Never quite opaque: a tenth of the surface's own texture shows through,
+	 * so a snowed roof keeps its tile courses instead of flat plastic. */
+	snow_k3.b = (u8)( amount * 0.9f * 255.0f );
 	snow_k3.a = snow_k3.g > margin ? (u8)( snow_k3.g - margin ) : 0;
 	GX_SetTevKColor( GX_KCOLOR3, snow_k3 );
 }
