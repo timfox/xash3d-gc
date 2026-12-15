@@ -70,6 +70,14 @@ static qboolean CL_CineLoad( const char *name )
 
 	Q_snprintf( path, sizeof( path ), "cine/%s.cam", name );
 	text = FS_LoadFile( path, &len, false );
+#if XASH_GAMECUBE
+	{
+		extern qboolean COM_GCFilmReserveRelease( const char *for_what );
+
+		if( !text && FS_FileExists( path, false ) && COM_GCFilmReserveRelease( path ))
+			text = FS_LoadFile( path, &len, false );
+	}
+#endif
 	if( !text )
 	{
 		Con_Printf( S_ERROR "cine: no %s\n", path );
@@ -77,6 +85,14 @@ static qboolean CL_CineLoad( const char *name )
 	}
 	ok = Cine_ParsePath( &cine.path, (const char *)text, err, sizeof( err ));
 	Mem_Free( text );
+#if XASH_GAMECUBE
+	{
+		/* Hold heap back for the next shot's camera and cast. */
+		extern void COM_GCFilmReserveTake( void );
+
+		COM_GCFilmReserveTake();
+	}
+#endif
 	if( !ok )
 	{
 		Con_Printf( S_ERROR "cine: %s %s\n", path, err );

@@ -659,6 +659,40 @@ static byte *COM_GCLoadMissionScript( const char *name, fs_offset_t *length )
 }
 #endif
 
+#if XASH_GAMECUBE
+/* Film file reserve. A capture loads each shot's camera (.cam) and cast
+ * (.act) mid-run, when props, sprites and bodies have left the heap tight
+ * and cut up: a 6 KiB cast (and the filesystem's own small blocks to open
+ * it) failed on a dod_kalt Christmas Reel with props, the shot had no
+ * camera and no actors, and the capture stalled. A block is held back
+ * while the heap has room and let go the moment such a load fails, and
+ * the load is tried again. */
+#define GC_FILM_RESERVE_BYTES ( 32u * 1024u )
+static void *com_gc_film_reserve;
+
+void COM_GCFilmReserveTake( void )
+{
+	extern size_t GC_MemHeapFreeBytes( void );
+
+	if( com_gc_film_reserve || GC_MemHeapFreeBytes() < GC_FILM_RESERVE_BYTES + 40u * 1024u )
+		return;
+	com_gc_film_reserve = malloc( GC_FILM_RESERVE_BYTES );
+	if( com_gc_film_reserve )
+		Con_Reportf( "Xash3D GameCube: film file reserve held (%s)\n", Q_memprint( GC_FILM_RESERVE_BYTES ));
+}
+
+/* Give the reserve back to the heap; true when there was one to give. */
+qboolean COM_GCFilmReserveRelease( const char *for_what )
+{
+	if( !com_gc_film_reserve )
+		return false;
+	free( com_gc_film_reserve );
+	com_gc_film_reserve = NULL;
+	Con_Reportf( S_WARN "Xash3D GameCube: film file reserve let go for %s\n", for_what );
+	return true;
+}
+#endif
+
 /*
 =============
 COM_LoadFileForMe
@@ -686,6 +720,11 @@ byte *GAME_EXPORT COM_LoadFileForMe( const char *filename, int *pLength )
 #endif
 	if( !pfile )
 		pfile = g_fsapi.LoadFileMalloc( name, &iLength, false );
+#if XASH_GAMECUBE
+	/* A file that is there but did not load: the heap was short. */
+	if( !pfile && g_fsapi.FileExists( name, false ) && COM_GCFilmReserveRelease( name ))
+		pfile = g_fsapi.LoadFileMalloc( name, &iLength, false );
+#endif
 #if XASH_GAMECUBE
 	/* The game DLL reads AI node graphs (maps/graphs/*.nod) this way at
 	 * worldspawn. On c0a0e the 9.5 KiB file buffer failed on the
