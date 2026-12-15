@@ -117,6 +117,7 @@ typedef struct
 CVAR_DEFINE_AUTO( r_studio_sort_textures, "0", FCVAR_GLCONFIG, "change draw order for additive meshes" );
 static cvar_t *cl_righthand = NULL;
 static CVAR_DEFINE_AUTO( r_gc_aim_yaw_flip, "0", 0, "DoD aim grid: mirror the torso yaw row (test)" );
+static CVAR_DEFINE_AUTO( r_film_footslope, "1", 0, "film actors' feet stand on uneven ground (0 = one flat floor; -gcnofootslope also turns it off)" );
 
 static r_studio_interface_t *pStudioDraw;
 static studio_draw_state_t  g_studio;                   // global studio state
@@ -148,6 +149,7 @@ void R_StudioInit( void )
 //	gEngfuncs.Cvar_RegisterVariable( &r_shadows );
 
 	gEngfuncs.Cvar_RegisterVariable( &r_gc_aim_yaw_flip );
+	gEngfuncs.Cvar_RegisterVariable( &r_film_footslope );
 	g_studio.interpolate = true;
 	g_studio.framecount = 0;
 	m_fDoRemap = false;
@@ -1564,7 +1566,8 @@ static qboolean R_GXFilmGroundUnder( const vec3_t at, float flat, float *ground 
  * fix above: each foot finds its own ground. A planted foot over falling ground
  * takes the hips down to it (eased, at most FILM_SLOPE_DROP_MAX and under half the
  * leg height), then each leg whose foot is under its own ground folds at the knee
- * to stand on it. -gcnofootslope keeps the flat floor (the old behaviour). */
+ * to stand on it. r_film_footslope 0 (a session cfg can set it) or -gcnofootslope
+ * keeps the flat floor (the old behaviour). */
 static void R_GXFilmGround( cl_entity_t *e )
 {
 	static int noik = -1, noslope = -1;
@@ -1595,7 +1598,7 @@ static void R_GXFilmGround( cl_entity_t *e )
 			low[k] = Q_min( low[k], g_studio.bonestransform[film_legs.foot[k]][2][3] );
 		if( film_legs.toe[k] >= 0 )
 			low[k] = Q_min( low[k], g_studio.bonestransform[film_legs.toe[k]][2][3] );
-		if( noslope || low[k] > 1e8f || film_legs.foot[k] < 0 )
+		if( noslope || r_film_footslope.value == 0.0f || low[k] > 1e8f || film_legs.foot[k] < 0 )
 			continue;
 		Matrix3x4_OriginFromMatrix( g_studio.bonestransform[film_legs.foot[k]], at );
 		has[k] = R_GXFilmGroundUnder( at, flat, &ground[k] );

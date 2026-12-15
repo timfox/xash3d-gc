@@ -124,6 +124,7 @@ the bones are set up (`ref/gx/r_studio.c`, `R_GXFilmGround`):
   a step, rubble). A planted foot over falling ground lowers the hips to it,
   eased at 48 units a second and at most 14 units (under half the leg
   height), and the uphill leg folds to stand on its higher ground.
+  `r_film_footslope 0` (settable from a session cfg on a disc boot) or
   `-gcnofootslope` keeps the flat floor. The traces pass `PM_WORLD_MESH`, so
   on converted MOHAA maps they also hit the LOD terrain in the `.mcol` mesh
   (other point traces still skip it).

@@ -387,6 +387,7 @@ qboolean R_GXHazeActive( void )
 {
 	static cvar_t *cine_haze_cv;
 	static int haze_logs;
+	static float haze_logged;
 	const char *src = r_haze.string;
 
 	/* a film shot's haze= keys (cl_cine.c) win over r_haze while it plays */
@@ -420,10 +421,12 @@ qboolean R_GXHazeActive( void )
 		haze.col.g = (u8)bound( 0.0f, v[3], 255.0f );
 		haze.col.b = (u8)bound( 0.0f, v[4], 255.0f );
 		haze.col.a = 255;
-		/* a rolling haze changes every frame: log the switches and the first few */
-		if( haze.on != was || haze_logs < 8 )
+		/* a rolling haze changes every frame: log the switches, the first few, and each
+		 * time the start has moved a tenth since the last line */
+		if( haze.on != was || haze_logs < 4 || fabsf( haze.start - haze_logged ) >= 0.1f * Q_max( haze_logged, 100.0f ))
 		{
 			haze_logs++;
+			haze_logged = haze.start;
 			gEngfuncs.Con_Reportf( "Xash3D GameCube: haze %s start=%.0f end=%.0f colour=%u,%u,%u\n",
 				haze.on ? "on" : "off", haze.start, haze.end, haze.col.r, haze.col.g, haze.col.b );
 		}
