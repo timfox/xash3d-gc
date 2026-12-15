@@ -1473,6 +1473,10 @@ void SCR_Init( void )
 		else if( Sys_CheckParm( "-gclistenserver" ))
 			route = "listenserver";
 		scr_init = true;
+		/* The particle palette (clgame.palette, every particle's colour) is set at the end of a
+		 * full SCR_Init; returning here left it zero for the whole session, so on these routes
+		 * (film captures, DoD listen and peer games) every particle drew black. 768 bytes. */
+		SCR_InstallParticlePalette();
 		Con_Reportf( "Xash3D GameCube: screen init minimal for %s route\n", route );
 		return;
 	}

@@ -2097,11 +2097,12 @@ void GAME_EXPORT R_Implosion( const vec3_t end, float radius, int count, float l
 ==============
 CL_GCCheckParticlePalette
 
-Every particle colour is clgame.palette[p->color] (the renderer's tr.palette). On the GameCube
-capture route it read (0,0,0) for every index by the time particles drew (dod_avalanche A/B,
-2026-12-15) although gfx/palette.lmp had loaded: blended, blood drew as black squares; added,
-explosion and fire particles drew nothing. Whatever clears it, a palette whose blood, fire and
-white entries are all black is not the game's: put it back, and say so.
+Every particle colour is clgame.palette[p->color] (the renderer's tr.palette). The minimal SCR_Init
+of the -gcmap / -gclistenserver / -gcconnect routes returned before installing it, so on those routes
+it stayed zero (dod_avalanche A/B, 2026-12-15): blended, blood drew as black squares; added,
+explosion and fire particles drew nothing. SCR_Init now installs it there too; this check stays as
+a guard: a palette whose blood, fire and white entries are all black is not the game's, so it is
+put back with a warning.
 ==============
 */
 static void CL_GCCheckParticlePalette( void )
