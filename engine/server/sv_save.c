@@ -67,6 +67,8 @@ static qboolean gc_save_borrow_next;
 static byte *gc_save_borrow_base;
 static size_t gc_save_borrow_size;
 static size_t gc_save_borrow_used;
+/* LoadSaveData: the store may be smaller than the file (ARAM window). */
+static qboolean gc_save_restore_window_ok;
 
 static void *GC_SaveBorrowCarve( size_t bytes )
 {
@@ -81,7 +83,226 @@ static void *GC_SaveBorrowCarve( size_t bytes )
 	return p;
 }
 qboolean gc_lean_weapon_grant_active;
+
+/*
+ * ARAM save window.
+ *
+ * Retail sizes its save buffer at 4 MiB; a transition save here gets the
+ * renderer's idle 128 KiB surface-cache store, about 106 KiB of it for data.
+ * c4a3 (506 entities) needs more: the game logged "Save/Restore overflow!"
+ * 12,288 times, wrote a truncated c4a3.HL1 and the transition then died in
+ * SaveClientState.  PC saves of other HL1 maps run to 143 KiB.
+ *
+ * The buffer becomes a window onto an ARAM region instead.  Saving, the
+ * entity data written so far is flushed to ARAM between entities whenever
+ * less than GC_SAVE_WINDOW_SLACK is left, so the game DLL always writes into
+ * MEM1.  Restoring, the file's data goes to ARAM and each entity's bytes are
+ * copied into the window before the game DLL reads them.  The game DLL only
+ * ever sees pCurrentData, size and bufferSize, and pBaseData is kept so that
+ * pBaseData + size == pCurrentData (and pCurrentData - pBaseData is the
+ * logical offset), exactly as with one flat buffer.  pBaseData may then point
+ * below the window; it is only used for that arithmetic.
+ */
+unsigned int GC_AramAllocTagged( unsigned int size, qboolean stream, const char *tag );
+qboolean GC_AramFree( unsigned int base );
+void GC_AramCopy( unsigned int aram, void *buf, unsigned int len, qboolean write );
+
+#define GC_SAVE_WINDOW_SLACK	( 16 * 1024 )	/* biggest single entity record seen is a few KiB */
+#define GC_SAVE_SPILL_BYTES	( 1024 * 1024 )	/* a whole retail save fits several times over */
+
+static struct
+{
+	int          mode;        /* 0 off, 1 saving, 2 restoring */
+	char         *window;     /* real MEM1 bytes */
+	int          cap;         /* window bytes */
+	int          realBufferSize; /* bufferSize to put back when the window closes */
+	unsigned int aram;
+	int          aramSize;
+	int          spilled;     /* saving: bytes already in ARAM */
+	int          total;       /* restoring: bytes in the ARAM region */
+	int          regionStart; /* restoring: region offset at window[0] */
+	int          regionLen;   /* restoring: valid bytes in the window */
+	int          dataOff;     /* restoring: region offset of the data base */
+} gc_sw;
+
+static void GC_SaveWindowClose( void )
+{
+	if( gc_sw.aram )
+		GC_AramFree( gc_sw.aram );
+	memset( &gc_sw, 0, sizeof( gc_sw ));
+}
+
+/* SaveClear/SaveFinish: back to one flat buffer. */
+static void GC_SaveWindowEnd( SAVERESTOREDATA *pSaveData )
+{
+	if( !gc_sw.mode )
+		return;
+	if( pSaveData )
+		pSaveData->bufferSize = gc_sw.realBufferSize;
+	GC_SaveWindowClose();
+}
+
+static void GC_SaveSpillBegin( SAVERESTOREDATA *pSaveData )
+{
+	static const int sizes[] = { GC_SAVE_SPILL_BYTES, 512 * 1024, 256 * 1024 };
+	unsigned int aram = 0;
+	int i;
+
+	GC_SaveWindowClose();
+	for( i = 0; i < (int)ARRAYSIZE( sizes ) && !aram; i++ )
+	{
+		aram = GC_AramAllocTagged( (unsigned int)sizes[i], true, "save window" );
+		if( aram )
+			gc_sw.aramSize = sizes[i];
+	}
+	if( !aram )
+	{
+		Con_Reportf( S_WARN "Xash3D GameCube: save window: no ARAM, saving into %s only\n",
+			Q_memprint( pSaveData->bufferSize ));
+		return;
+	}
+	gc_sw.mode = 1;
+	gc_sw.aram = aram;
+	gc_sw.window = pSaveData->pCurrentData;
+	gc_sw.cap = pSaveData->bufferSize - pSaveData->size;
+	gc_sw.realBufferSize = pSaveData->bufferSize;
+	gc_sw.spilled = pSaveData->size; /* nothing written yet */
+	pSaveData->pBaseData = gc_sw.window - gc_sw.spilled;
+	pSaveData->bufferSize = gc_sw.spilled + gc_sw.cap;
+}
+
+/* Move everything written since the last flush to ARAM; the window is empty after. */
+static qboolean GC_SaveSpillFlush( SAVERESTOREDATA *pSaveData )
+{
+	int n;
+
+	if( gc_sw.mode != 1 )
+		return false;
+	n = (int)( pSaveData->pCurrentData - gc_sw.window );
+	if( n <= 0 )
+		return true;
+	/* An overflowed write left size at bufferSize: nothing sane to keep. */
+	if( pSaveData->size != gc_sw.spilled + n || gc_sw.spilled + n > gc_sw.aramSize )
+		return false;
+	GC_AramCopy( gc_sw.aram + (unsigned int)gc_sw.spilled, gc_sw.window, (unsigned int)n, true );
+	gc_sw.spilled += n;
+	pSaveData->pCurrentData = gc_sw.window;
+	pSaveData->pBaseData = gc_sw.window - gc_sw.spilled;
+	pSaveData->bufferSize = gc_sw.spilled + Q_min( gc_sw.cap, gc_sw.aramSize - gc_sw.spilled );
+	return true;
+}
+
+static void GC_SaveSpillMaybeFlush( SAVERESTOREDATA *pSaveData )
+{
+	if( gc_sw.mode == 1 && pSaveData->bufferSize - pSaveData->size < GC_SAVE_WINDOW_SLACK )
+		GC_SaveSpillFlush( pSaveData );
+}
+
+/* Write the spilled data [0, bytes) to the file through the free window tail. */
+static void GC_SaveSpillWrite( SAVERESTOREDATA *pSaveData, file_t *pFile, int bytes )
+{
+	char *bounce = pSaveData->pCurrentData;
+	int room = (int)(( gc_sw.window + gc_sw.cap ) - bounce );
+	int off = 0;
+
+	if( room < 2048 )
+	{
+		bounce = gc_sw.window + gc_sw.cap - 2048;	/* unreachable with tokens + table < 100 KiB */
+		room = 2048;
+	}
+	while( off < bytes )
+	{
+		int n = Q_min( room, bytes - off );
+
+		GC_AramCopy( gc_sw.aram + (unsigned int)off, bounce, (unsigned int)n, false );
+		FS_Write( pFile, bounce, n );
+		off += n;
+	}
+}
+
+/* LoadSaveData: the file's data does not fit after the tokens. Returns false
+ * when there is no ARAM for it (the caller then fails as before). */
+static qboolean GC_SaveRestoreBegin( SAVERESTOREDATA *pSaveData, file_t *pFile, int size, int totalSize )
+{
+	int off = 0;
+
+	GC_SaveWindowClose();
+	gc_sw.aram = GC_AramAllocTagged( (unsigned int)(( size + 31 ) & ~31 ), true, "restore window" );
+	if( !gc_sw.aram )
+		return false;
+	gc_sw.mode = 2;
+	gc_sw.aramSize = size;
+	gc_sw.total = size;
+	gc_sw.window = pSaveData->pBaseData;	/* just after the tokens */
+	gc_sw.cap = pSaveData->bufferSize - pSaveData->tokenSize;
+	gc_sw.realBufferSize = pSaveData->bufferSize;
+	while( off < size )
+	{
+		int n = Q_min( gc_sw.cap, size - off );
+
+		FS_Read( pFile, gc_sw.window, n );
+		GC_AramCopy( gc_sw.aram + (unsigned int)off, gc_sw.window, (unsigned int)n, true );
+		off += n;
+	}
+	gc_sw.regionStart = 0;
+	gc_sw.regionLen = Q_min( gc_sw.cap, size );
+	GC_AramCopy( gc_sw.aram, gc_sw.window, (unsigned int)gc_sw.regionLen, false );
+	pSaveData->pBaseData = pSaveData->pCurrentData = gc_sw.window;
+	pSaveData->bufferSize = totalSize;
+	Con_Reportf( "Xash3D GameCube: restore window %s of %s data in ARAM\n",
+		Q_memprint( gc_sw.cap ), Q_memprint( size ));
+	return true;
+}
+
+/* Bring logical data offset [location, location + len) into the window and
+ * point the save data at it. */
+static void GC_SaveRestoreWindowAt( SAVERESTOREDATA *pSaveData, int location, int len )
+{
+	int abs = gc_sw.dataOff + location;
+
+	if( len > gc_sw.cap )
+		len = gc_sw.cap;
+	if( abs < gc_sw.regionStart || abs + len > gc_sw.regionStart + gc_sw.regionLen )
+	{
+		gc_sw.regionStart = Q_max( 0, Q_min( abs, gc_sw.total ));
+		gc_sw.regionLen = Q_min( gc_sw.cap, gc_sw.total - gc_sw.regionStart );
+		if( gc_sw.regionLen > 0 )
+			GC_AramCopy( gc_sw.aram + (unsigned int)gc_sw.regionStart, gc_sw.window,
+				(unsigned int)gc_sw.regionLen, false );
+	}
+	pSaveData->pBaseData = gc_sw.window - ( gc_sw.regionStart - gc_sw.dataOff );
+	pSaveData->pCurrentData = pSaveData->pBaseData + location;
+	pSaveData->size = location;
+}
+
+/* ParseSaveTables has read the ETABLE: the data base starts here. */
+static void GC_SaveRestoreSetDataBase( SAVERESTOREDATA *pSaveData )
+{
+	if( gc_sw.mode != 2 )
+		return;
+	gc_sw.dataOff = gc_sw.regionStart + (int)( pSaveData->pCurrentData - gc_sw.window );
+	GC_SaveRestoreWindowAt( pSaveData, 0, gc_sw.cap );
+}
 #endif // XASH_GAMECUBE
+
+#if XASH_GAMECUBE
+static inline void SV_SaveSeekEntity( SAVERESTOREDATA *pSaveData, const ENTITYTABLE *pTable )
+{
+	if( gc_sw.mode == 2 )
+	{
+		GC_SaveRestoreWindowAt( pSaveData, pTable->location, pTable->size );
+		return;
+	}
+	pSaveData->pCurrentData = pSaveData->pBaseData + pTable->location;
+	pSaveData->size = pTable->location;
+}
+#else
+static inline void SV_SaveSeekEntity( SAVERESTOREDATA *pSaveData, const ENTITYTABLE *pTable )
+{
+	pSaveData->pCurrentData = pSaveData->pBaseData + pTable->location;
+	pSaveData->size = pTable->location;
+}
+#endif
 
 #define SAVE_HEAPSIZE		0x400000				// reserve 4Mb for now
 #define SAVE_HASHSTRINGS		0xFFF				// 4095 unique strings
@@ -978,8 +1199,10 @@ gc_save_try_borrow:
 		gc_save_borrow_base = R_GCClaimSurfaceCacheStore( &gc_save_borrow_size, "save" );
 		gc_save_borrow_used = 0;
 		if( gc_save_borrow_base && gc_save_borrow_size > sizeof( SAVERESTOREDATA ) + tokens + table + 4096
-			/* A restore needs its whole file; a save sizes itself to the store. */
-			&& ( !retried || gc_save_borrow_size - sizeof( SAVERESTOREDATA ) - tokens - table - 64 >= (size_t)size ))
+			/* A restore needs its whole file, unless it can read it through
+			 * the ARAM window; a save sizes itself to the store. */
+			&& ( !retried || gc_save_restore_window_ok
+				|| gc_save_borrow_size - sizeof( SAVERESTOREDATA ) - tokens - table - 64 >= (size_t)size ))
 		{
 			size = (int)( gc_save_borrow_size - sizeof( SAVERESTOREDATA ) - tokens - table - 64 );
 			pSaveData = (SAVERESTOREDATA *)GC_SaveBorrowCarve( sizeof( SAVERESTOREDATA ) + (size_t)size );
@@ -1061,6 +1284,9 @@ clearing buffer for reuse
 */
 static void SaveClear( SAVERESTOREDATA *pSaveData )
 {
+#if XASH_GAMECUBE
+	GC_SaveWindowEnd( pSaveData );
+#endif
 	memset( pSaveData->pTokens, 0, pSaveData->tokenCount * sizeof( char* ));
 
 	pSaveData->pBaseData = (char *)(pSaveData + 1); // skip the save structure);
@@ -1082,6 +1308,9 @@ release global save-restore buffer
 */
 static void SaveFinish( SAVERESTOREDATA *pSaveData )
 {
+#if XASH_GAMECUBE
+	GC_SaveWindowClose();
+#endif
 	if( !pSaveData ) return;
 #if XASH_GAMECUBE
 	/* Borrowed store: nothing to free, and the renderer may already have
@@ -1291,10 +1520,12 @@ static SAVERESTOREDATA *LoadSaveData( const char *level )
 	// init the read buffer
 #if XASH_GAMECUBE
 	gc_save_table_hint = tableCount;
+	gc_save_restore_window_ok = true;
 #endif
 	pSaveData = SaveInit( totalSize, tokenCount );
 #if XASH_GAMECUBE
 	gc_save_table_hint = 0;
+	gc_save_restore_window_ok = false;
 #endif
 	if( !pSaveData )
 	{
@@ -1315,6 +1546,20 @@ static SAVERESTOREDATA *LoadSaveData( const char *level )
 	pSaveData->time = 0.0f;
 
 	// now reading all the rest of data
+#if XASH_GAMECUBE
+	if( size > pSaveData->bufferSize - tokenSize )
+	{
+		if( !GC_SaveRestoreBegin( pSaveData, pFile, size, totalSize ))
+		{
+			Con_Printf( S_ERROR "%s: %s needs %d bytes, the buffer has %d and ARAM has no room\n",
+				__func__, name, size, pSaveData->bufferSize - tokenSize );
+			FS_Close( pFile );
+			SaveFinish( pSaveData );
+			return NULL;
+		}
+	}
+	else
+#endif
 	FS_Read( pFile, pSaveData->pBaseData, size );
 	FS_Close( pFile ); // data is sucessfully moved into SaveRestore buffer (ETABLE will be init later)
 
@@ -1344,6 +1589,9 @@ static void ParseSaveTables( SAVERESTOREDATA *pSaveData, SAVE_HEADER *pHeader, i
 
 	pSaveData->pBaseData = pSaveData->pCurrentData;
 	pSaveData->size = 0;
+#if XASH_GAMECUBE
+	GC_SaveRestoreSetDataBase( pSaveData );
+#endif
 
 	// process SAVE_HEADER
 	svgame.dllFuncs.pfnSaveReadFields( pSaveData, "Save Header", pHeader, gSaveHeader, ARRAYSIZE( gSaveHeader ));
@@ -1957,6 +2205,9 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 			header.lightStyleCount++;
 	}
 
+#if XASH_GAMECUBE
+	GC_SaveSpillBegin( pSaveData );
+#endif
 	// Write the main header
 	pSaveData->time = 0.0f; // prohibits rebase of header.time (keep compatibility with old saves)
 	svgame.dllFuncs.pfnSaveWriteFields( pSaveData, "Save Header", &header, gSaveHeader, ARRAYSIZE( gSaveHeader ));
@@ -1993,6 +2244,10 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 		if( !SV_IsValidEdict( pTable->pent ))
 			continue;
 
+#if XASH_GAMECUBE
+		GC_SaveSpillMaybeFlush( pSaveData );
+		pTable->location = pSaveData->size;
+#endif
 		svgame.dllFuncs.pfnSave( pTable->pent, pSaveData );
 
 		if( FBitSet( pTable->pent->v.flags, FL_CLIENT ))
@@ -2005,6 +2260,16 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 	// 3. lightstyles
 	// 4. all the entity data
 	dataSize = pSaveData->size;
+#if XASH_GAMECUBE
+	if( gc_sw.mode == 1 )
+	{
+		if( !GC_SaveSpillFlush( pSaveData ))
+			Con_Printf( S_ERROR "%s: save data overflowed the ARAM window (%d bytes)\n", __func__, dataSize );
+		else if( gc_sw.spilled > gc_sw.cap )
+			Con_Reportf( "Xash3D GameCube: save window spilled %s of entity data to ARAM\n",
+				Q_memprint( gc_sw.spilled ));
+	}
+#endif
 
 	// Write entity table
 	pTableData = pSaveData->pCurrentData;
@@ -2041,6 +2306,11 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 	FS_Write( pFile, &pSaveData->tokenSize, sizeof( int ));	// total size of hash tokens
 	FS_Write( pFile, pTokenData, pSaveData->tokenSize );	// write tokens into the file
 	FS_Write( pFile, pTableData, tableSize );		// dump ETABLE structures
+#if XASH_GAMECUBE
+	if( gc_sw.mode == 1 && gc_sw.spilled == dataSize )
+		GC_SaveSpillWrite( pSaveData, pFile, dataSize );
+	else
+#endif
 	FS_Write( pFile, pSaveData->pBaseData, dataSize );	// and finally store all the other data
 #if XASH_GAMECUBE
 	Con_Reportf( "Xash3D GameCube: transition save %s data=%d table=%d tokens=%d/%d bytes buffer=%d\n",
@@ -2119,8 +2389,7 @@ static int LoadGameState( char const *level, qboolean changelevel )
 		ENTITYTABLE	*pTable = &pSaveData->pTable[i];
 		edict_t		*pent;
 
-		pSaveData->pCurrentData = pSaveData->pBaseData + pTable->location;
-		pSaveData->size = pTable->location;
+		SV_SaveSeekEntity( pSaveData, pTable );
 		pSaveData->currentIndex = i;
 		pent = pTable->pent;
 
@@ -2310,8 +2579,7 @@ static int CreateEntityTransitionList( SAVERESTOREDATA *pSaveData, int levelMask
 		ENTITYTABLE	*pTable = &pSaveData->pTable[i];
 		edict_t		*pent;
 
-		pSaveData->pCurrentData = pSaveData->pBaseData + pTable->location;
-		pSaveData->size = pTable->location;
+		SV_SaveSeekEntity( pSaveData, pTable );
 		pSaveData->currentIndex = i;
 		pent = pTable->pent;
 
@@ -2327,8 +2595,7 @@ static int CreateEntityTransitionList( SAVERESTOREDATA *pSaveData, int levelMask
 				svgame.dllFuncs.pfnSaveReadFields( pSaveData, "ENTVARS", &tmpVars, gTempEntvars, ARRAYSIZE( gTempEntvars ));
 
 				// reset the save pointers, so dll can read this too
-				pSaveData->pCurrentData = pSaveData->pBaseData + pTable->location;
-				pSaveData->size = pTable->location;
+				SV_SaveSeekEntity( pSaveData, pTable );
 
 				// IMPORTANT: we should find the already spawned or local restored global entity
 				pNewEnt = SV_FindGlobalEntity( tmpVars.classname, tmpVars.globalname );
