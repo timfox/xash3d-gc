@@ -14,6 +14,7 @@ GNU General Public License for more details.
 */
 
 #include "r_local.h"
+#include "r_gx_snow.h"
 #include "xash3d_mathlib.h"
 #include "library.h"
 #if XASH_GAMECUBE
@@ -1354,6 +1355,12 @@ static void R_DrawEntitiesOnList( void )
 #endif
 		{
 			R_AllowFog( false );
+#if XASH_GAMECUBE
+			{
+				extern void R_GXLightsDraw( void );
+				R_GXLightsDraw();
+			}
+#endif
 			gEngfuncs.CL_DrawEFX( tr.frametime, true );
 			R_AllowFog( true );
 		}
@@ -1414,7 +1421,9 @@ static void R_DrawEntitiesOnList( void )
 				R_AllowFog( false );
 				{
 					extern void R_GXDecalRingDraw( void );
+					extern void R_GXLightsDraw( void );
 					R_GXDecalRingDraw();
+					R_GXLightsDraw();
 				}
 				gEngfuncs.CL_DrawEFX( tr.frametime, true );
 				R_AllowFog( true );
@@ -3245,6 +3254,13 @@ qboolean GAME_EXPORT R_Init( void )
 	gEngfuncs.Cvar_RegisterVariable( &gc_max_brush_ents );
 	gEngfuncs.Cvar_RegisterVariable( &sw_noalphabrushes );
 	gEngfuncs.Cvar_RegisterVariable( &r_traceglow );
+#if XASH_GAMECUBE
+	R_GXSnowInit();
+	{
+		extern void R_GXLightsInit( void );
+		R_GXLightsInit();
+	}
+#endif
 #ifndef DISABLE_TEXFILTER
 	gEngfuncs.Cvar_RegisterVariable( &sw_texfilt );
 #endif

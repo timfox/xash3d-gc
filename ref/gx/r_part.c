@@ -36,6 +36,11 @@ qboolean R_GXCaptureMode( void );
  * whatever was past the 256th live particle each busy frame and shrank back to 256 within seconds. */
 #define GC_PART_LIST_GUARD 8192
 
+/* -gccapture: particles nearer the lens than this are not drawn, and fade in over the next
+ * GC_PART_NEAR_FADE units (see CL_DrawParticles). */
+#define GC_PART_NEAR_CULL 32.0f
+#define GC_PART_NEAR_FADE 32.0f
+
 #if XASH_GAMECUBE
 /* Bounded per-particle trace for the first live EFX passes. */
 static int gc_part_trace = 48;
@@ -84,6 +89,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 
 	int vis = GC_GetVisualQuality();
 	float capture_scale = 1.0f;
+	float near_fade = 1.0f;
 #if XASH_GAMECUBE
 	/* -gccapture: full size and brightness, and half again as big, like the tracers (CL_DrawTracers): the
 	 * capture frame is downscaled after, and at the low-memory 75% a blood or dirt dot was under a pixel. */
@@ -132,6 +138,18 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 			size += ( p->org[1] - RI.rvp.vieworigin[1] ) * RI.cull_vforward[1];
 			size += ( p->org[2] - RI.rvp.vieworigin[2] ) * RI.cull_vforward[2];
 
+#if XASH_GAMECUBE
+			/* A dot inches from the lens filled a quarter of the frame: dirt and debris
+			 * from a soldier's own shots flew past the camera as flat near-black squares
+			 * for a frame or two (dod_kalt soldier shot, 9-12 a take once particles drew
+			 * blended, #553). In capture, no particle nearer than GC_PART_NEAR_CULL, and
+			 * a fade-in over the next GC_PART_NEAR_FADE; elsewhere only the near plane. */
+			near_fade = 1.0f;
+			if( size < ( capture_scale > 1.0f ? GC_PART_NEAR_CULL : 4.0f ))
+				goto gc_part_think;	/* not drawn, still moved */
+			if( capture_scale > 1.0f && size < GC_PART_NEAR_CULL + GC_PART_NEAR_FADE )
+				near_fade = ( size - GC_PART_NEAR_CULL ) / GC_PART_NEAR_FADE;
+#endif
 			if( size < 20.0f )
 				size = partsize;
 			else
@@ -154,6 +172,9 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 			int alpha = 255 * ( p->die - gp_cl->time ) * 16.0f;
 			if( alpha > 255 || p->type == pt_static )
 				alpha = 255;
+#if XASH_GAMECUBE
+			alpha = (int)( alpha * near_fade );
+#endif
 
 			// Quality-aware particle brightness: reduce brightness in low-memory mode
 			float brightness = 1.0f;
@@ -194,6 +215,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 		}
 
 #if XASH_GAMECUBE
+gc_part_think:
 		GC_WatchdogMark( "particle think" );
 		if( gc_part_trace > 0 )
 		{

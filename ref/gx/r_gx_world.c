@@ -34,6 +34,7 @@ HUD + lean sky + baked water + Flipper EFX + tip-safe world decals (≤8).
 Not feature-parity: full brush-mover lighting remains soft/diagnostic.
 */
 #include "r_local.h"
+#include "r_gx_snow.h"
 #include "xash3d_mathlib.h"
 
 #if XASH_GAMECUBE
@@ -428,6 +429,8 @@ static unsigned r_gx_studio_pending_tex; /* G376: SetupSkin before ForceBegin */
  * stale layout desyncs the GP and hangs the CPU on a full FIFO (frame 1
  * trans-EFX particle quad, full-physics route). */
 static qboolean r_gx_studio_layout;
+/* The studio being drawn takes snow on its tops (r_gx_snow.c). */
+static qboolean r_gx_snow_studio;
 #define GX_ClearVtxDesc() ( r_gx_studio_layout = false, GX_ClearVtxDesc() )
 /* The world face path also toggles single attributes (TEX1 -> GX_NONE)
  * without clearing, so any descriptor or format write counts. */
@@ -2436,15 +2439,23 @@ A cut-out texture needs the alpha test, every other bind turns it back off.
 =============
 */
 #define GC_HOT_LIST_MAX     128
+static unsigned r_gx_cmpr_recent_reuse;	/* slots rewritten while bound this frame or last */
 #define GC_HOT_QUEUE_MAX    32
 #define GC_HOT_FRAME_BYTES  ( 96 * 1024 )	/* a frame's worth of streaming */
 #define GC_HOT_KEEP_FRAMES  90		/* not evicted until this long unused */
+/* A chain promoted into the window stays at least this long before the
+ * weight swap may hand its place to another. Weights are one frame's batch
+ * counts and swing as the camera moves: without a floor the same seven
+ * dod_kalt chains were promoted 800 times in 1,000 frames, each one dropping
+ * back to its low mips in between. */
+#define GC_HOT_MIN_STAY     60
 
 static struct
 {
 	byte     *base;
 	unsigned size, head, frame;
 	image_t  *list[GC_HOT_LIST_MAX];
+	unsigned since[GC_HOT_LIST_MAX];	/* frame each was promoted */
 	int      count;
 	image_t  *queue[GC_HOT_QUEUE_MAX];
 	int      queued;
@@ -2582,7 +2593,9 @@ static byte *R_GXHotAlloc( unsigned bytes )
 			if( a < end && a + img->gc_packed_bytes > start )
 			{
 				img->gc_packed_hot = NULL;
-				r_gx_hot.list[i] = r_gx_hot.list[--r_gx_hot.count];
+				--r_gx_hot.count;
+				r_gx_hot.list[i] = r_gx_hot.list[r_gx_hot.count];
+				r_gx_hot.since[i] = r_gx_hot.since[r_gx_hot.count];
 				r_gx_hot.evictions++;
 			}
 			else
@@ -2676,6 +2689,8 @@ static void R_GXHotService( void )
 
 			if( img->width < 256 && img->height < 256 )
 				continue;	/* not a chain that competes for the window */
+			if( r_gx_hot.frame - r_gx_hot.since[i] < GC_HOT_MIN_STAY )
+				continue;	/* just promoted: let it settle */
 			if( worst < 0 || w < ww )
 			{
 				ww = w;
@@ -2721,6 +2736,7 @@ static void R_GXHotService( void )
 		GC_AramTransfer( img->gc_packed_aram, dst, img->gc_packed_bytes, false );
 		img->gc_packed_hot = dst;
 		img->gc_packed_queued = false;
+		r_gx_hot.since[r_gx_hot.count] = r_gx_hot.frame;
 		r_gx_hot.list[r_gx_hot.count++] = img;
 		r_gx_hot.uploads++;
 		r_gx_hot.bytes += img->gc_packed_bytes;
@@ -2730,6 +2746,9 @@ static void R_GXHotService( void )
 		spent += img->gc_packed_bytes;
 	}
 	r_gx_hot.queued = kept;
+	if( R_GXCaptureMode() && ( r_gx_hot.frame % 300 ) == 0 )
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: hot window frame=%u uploads=%u evictions=%u cmpr slot rewrites while bound=%u\n",
+			r_gx_hot.frame, r_gx_hot.uploads, r_gx_hot.evictions, r_gx_cmpr_recent_reuse );
 	/* A chain can land where another one was: drop the texture cache's copy. */
 	if( spent )
 	{
@@ -3434,10 +3453,30 @@ static byte *R_GXCmprSlotFor( unsigned aram, unsigned skip, unsigned bytes, int 
 	 * another is free to take: with >1 slot the LRU is not it, but be exact. */
 	if( pick == r_gx_cmpr_cur_slot && hi - lo > 1 )
 		pick = lo + ( pick - lo + 1 ) % ( hi - lo );
-	if( r_gx_cmpr_slot[pick].valid && GC_GXFenceWait( r_gx_cmpr_slot[pick].fence ))
-		r_gx_cmpr_bounce_stalls++;
+	/* The slot's fence is taken when its texture is bound, but the batches
+	 * drawn with it come after that, often many display lists without a
+	 * second bind. When another wait issued that token in between, the old
+	 * fence was already reached while those batches still sat in the FIFO,
+	 * and the DMA below rewrote the texels under them: a wall drew for a
+	 * frame or two with another real texture of the map (the dod_kalt
+	 * Lights Reel, 36 hits in 30 s while the hot window churned). A slot
+	 * bound this frame or the last waits for everything queued so far. */
+	if( r_gx_cmpr_slot[pick].valid )
+	{
+		const qboolean recent = r_gx_cmpr_slot[pick].used > r_gx_cmpr_prev_frame_clock;
+
+		if( GC_GXFenceWait( recent ? GC_GXFenceNext() : r_gx_cmpr_slot[pick].fence ))
+			r_gx_cmpr_bounce_stalls++;
+		if( recent )
+			r_gx_cmpr_recent_reuse++;
+	}
 	GC_AramTransfer( aram + skip, R_GXCmprSlotPtr( pick ),
 		bytes, false );
+	/* Same address, new texels: drop the texture cache's lines for it, or
+	 * the next draws sample what the slot held before. */
+	GX_InvalidateTexAll();
+	r_gx_bound_texnum = 0;
+	r_gx_bound_fmt = 0;
 	/* A near chain that takes back a slot lent to a far chain is not a sign
 	 * that the near textures outgrew their pool: counted as one, it pushed
 	 * the far-texture distance in (see far_level in the world draw), which
@@ -12229,6 +12268,14 @@ static void R_GXPrepareStudioState( qboolean viewmodel )
 	GX_SetNumChans( 1 );
 	GX_SetChanCtrl( GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
 		GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE );
+	/* Snow cap: world-space vertices (PNMTX0 is the world view), lit by the
+	 * same vertex light as the skin. Effects and the view model never. */
+	if( r_gx_studio_active && !viewmodel && r_gx_snow_studio )
+	{
+		R_GXSnowLoadMtx( NULL );
+		R_GXSnowBindTextures();
+		R_GXSnowAppend( 1, 1, SNOW_LIGHT_RAS, GX_CS_SCALE_1, true, false );
+	}
 	/* Retail GoldSrc culls the viewmodel like any studio model; a
 	 * cl_righthand mirror flips the winding, so cull the other side. */
 	GX_SetCullMode(( viewmodel && tr.fFlipViewModel ) ? GX_CULL_FRONT : GX_CULL_BACK );
@@ -12416,6 +12463,7 @@ void R_GXStudioBegin( qboolean viewmodel )
 	r_gx_studio_bound_tex = 0;
 	r_gx_studio_color = 0xFFFFFFFFu;
 	r_gx_studio_shade_mask = 0;
+	r_gx_snow_studio = !viewmodel && R_GXSnowEntityBegin( RI.currententity, false );
 	R_GXPrepareStudioState( viewmodel );
 }
 
@@ -12436,6 +12484,7 @@ void R_GXStudioForceBegin( qboolean viewmodel )
 	r_gx_studio_bound_tex = 0;
 	r_gx_studio_color = 0xFFFFFFFFu;
 	r_gx_studio_shade_mask = 0;
+	r_gx_snow_studio = !viewmodel && R_GXSnowEntityBegin( RI.currententity, false );
 	if( GC_UseGxWorldDraw() )
 		R_GXPrepareStudioState( viewmodel );
 }
@@ -12447,6 +12496,7 @@ void R_GXStudioEnd( void )
 	if( !r_gx_studio_active )
 		return;
 
+	r_gx_snow_studio = false;
 	GX_Flush();
 	/* Restore full EFB depth range after a compressed viewmodel pass. */
 	rmode = (GXRModeObj *)GC_GetGxVideoMode();
@@ -13330,6 +13380,76 @@ Flipper path for doors / trains / func_ brushes — emit model surfaces with
 entity transform applied via GX modelview (object * worldview).
 =============
 */
+/*
+=============
+R_GXBrushSnowOverlay
+
+Snow over a brush entity's faces just drawn: the same polygons again with the
+snow coverage as alpha, blended over at equal depth. Lit by the light grid at
+the entity (K2, set by R_GXSnowEntityBegin).
+=============
+*/
+static void R_GXBrushSnowOverlay( model_t *mod, model_t *geom, Mtx obj, int nsort )
+{
+	const qboolean e32 = ( geom->flags & MODEL_QBSP2 ) != 0;
+	int i, k, faces = 0;
+
+	R_GXSnowLoadMtx( obj );
+	R_GXSnowBindTextures();
+	GX_DrawDone();
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc( GX_VA_POS, GX_DIRECT );
+	GX_SetVtxAttrFmt( GX_VTXFMT4, GX_VA_POS, GX_POS_XYZ, GX_F32, 0 );
+	GX_InvVtxCache();
+	GX_SetNumChans( 0 );
+	if( R_GXSnowAppend( 0, 0, SNOW_LIGHT_KONST, GX_CS_SCALE_1, true, true ) <= 0 )
+		goto done;
+	R_GXSetTexAlphaTest( false );
+	GX_SetBlendMode( GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_NOOP );
+	GX_SetZMode( GX_TRUE, GX_LEQUAL, GX_FALSE );
+	for( i = 0; i < nsort; i++ )
+	{
+		const msurface_t *surf = &geom->surfaces[mod->firstmodelsurface + ( r_gx_face_sort[i] & 0xFFFFu )];
+		int n = surf->numedges;
+
+		if( n < 3 || n > 64 || ( surf->flags & ( SURF_DRAWSKY | SURF_DRAWTURB )))
+			continue;
+		GX_Begin( GX_TRIANGLEFAN, GX_VTXFMT4, (u16)n );
+		for( k = 0; k < n; k++ )
+		{
+			const int lindex = geom->surfedges[surf->firstedge + k];
+			const int abs_e = lindex >= 0 ? lindex : -lindex;
+			int v = 0;
+
+			if( abs_e > 0 && abs_e < geom->numedges )
+			{
+				if( e32 )
+					v = lindex > 0 ? (int)geom->edges32[abs_e].v[0] : (int)geom->edges32[abs_e].v[1];
+				else
+					v = lindex > 0 ? geom->edges16[abs_e].v[0] : geom->edges16[abs_e].v[1];
+			}
+			if( v < 0 || v >= geom->numvertexes )
+				v = 0;
+			GX_Position3f32( geom->vertexes[v].position[0], geom->vertexes[v].position[1],
+				geom->vertexes[v].position[2] );
+		}
+		GX_End();
+		faces++;
+	}
+	(void)faces;
+done:
+	GX_SetBlendMode( GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_NOOP );
+	GX_SetZMode( GX_TRUE, GX_LEQUAL, GX_TRUE );
+	GX_SetNumChans( 1 );
+	GX_SetNumTevStages( 1 );
+	r_gx_face_mode = GC_GX_FACE_MODE_NONE;
+	r_gx_bound_texnum = 0;
+	r_gx_bound_fmt = 0;
+	r_gx_lm_atlas_bound = false;
+	r_gx_live_lm_bound = false;
+	r_gx_studio_layout = false;
+}
+
 int R_GXDrawBrushModel( cl_entity_t *e )
 {
 	model_t *mod;
@@ -13479,6 +13599,10 @@ int R_GXDrawBrushModel( cl_entity_t *e )
 			emit_zero++;
 		drawn += got;
 	}
+	/* Outdoor brush entities (sandbags, crates, walls built as func_wall)
+	 * take a snow cap like the world under them. */
+	if( drawn > 0 && e->curstate.rendermode == kRenderNormal && R_GXSnowEntityBegin( e, true ))
+		R_GXBrushSnowOverlay( mod, geom, obj, nsort );
 	if( skip_alpha )
 	{
 		static int alpha_logs;

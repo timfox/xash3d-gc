@@ -12,6 +12,7 @@ rebuild. Animated players / viewmodels stay on r_studio.c.
 */
 
 #include "r_local.h"
+#include "r_gx_snow.h"
 
 #if XASH_GAMECUBE
 
@@ -390,6 +391,15 @@ qboolean R_GXStudioDLTryDraw( cl_entity_t *e, model_t *mod )
 	GX_SetCurrentMtx( GX_PNMTX0 );
 
 	R_GXStudioDLSetupVtx();
+	/* Snow cap on an outdoor prop: model-space positions, so the planar
+	 * projections carry the prop's own matrix. The prop draws its texture
+	 * unlit, so the snow takes the light grid's colour as a constant. */
+	if( R_GXSnowEntityBegin( e, true ))
+	{
+		R_GXSnowLoadMtx( model );
+		R_GXSnowBindTextures();
+		R_GXSnowAppend( 1, 1, SNOW_LIGHT_KONST, GX_CS_SCALE_1, true, false );
+	}
 	GX_SetArray( GX_VA_POS, entry + pos_ofs, 6 );
 
 	batch = (const gc_sd_batch_t *)( entry + 8 );
