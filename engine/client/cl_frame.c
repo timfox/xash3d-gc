@@ -3872,6 +3872,9 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 
 	/* R_ClearScene above dropped the temp entities CL_EmitEntities linked. */
 	CL_GCRelinkTempEnts();
+	/* ... and the r_snow 2 snowpack: it was "on the draw list" and never
+	 * drew in any dod_kalt capture (v11-v13). */
+	CL_GCLinkSnowpack();
 
 	if( log_n < 4 || ( studios > 0 && log_n < 8 ))
 	{

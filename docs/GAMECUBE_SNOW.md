@@ -51,9 +51,10 @@ The first frame with `r_snow` on builds the map's snow line (log line
   snowball or a turkey gets a snowy top instead of going white all over.
 * **Baked map props** (the prop pack: env_models without a targetname, such as
   dod_kalt's Sherman) take the snow stages in the prop-pack draw, by their
-  world box. Their vertices carry normals, so faces pointing up (within about
-  45 degrees) snow whatever their height: the tank's deck as well as its
-  turret top (one cap per prop at its highest point left the hull bare).
+  world box: one cap at the prop's highest point fading down (the Sherman's
+  turret top; its deck, lower down, stays bare). `r_snow_prop_normals 1`
+  (experimental, off) also snows faces that point up at any height, from the
+  pack's vertex normals; on dod_kalt it washed the tank's sides pale.
 * **Vehicles and other studio props** draw on the CPU studio path while they take
   snow (the display-list fast path has no snow stages), so a tank's hull and
   turret are capped.

@@ -81,6 +81,7 @@ CVAR_DEFINE_AUTO( r_snow_color, "232 238 248", FCVAR_ARCHIVE, "snow colour r g b
 CVAR_DEFINE_AUTO( r_snow_res, "256", FCVAR_ARCHIVE, "snow line map resolution: 128 or 256 texels across the map" );
 CVAR_DEFINE_AUTO( r_snow_props, "1", FCVAR_ARCHIVE, "snow on studio props and brush entities too" );
 CVAR_DEFINE_AUTO( r_snow_peak, "1", FCVAR_ARCHIVE, "brightest the lit snow gets: 1, 0.875 or 0.75 (headroom for r_snowglint)" );
+CVAR_DEFINE_AUTO( r_snow_prop_normals, "0", 0, "experimental: up-facing faces of prop-pack props snow at any height (washed dod_kalt's Sherman pale in v12/v13)" );
 CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-entity decisions" );
 CVAR_DEFINE_AUTO( r_snowfall, "0", 0, "falling snow where the sky is overhead: flakes around the camera (0 off, up to 768); needs r_snow" );
 CVAR_DEFINE_AUTO( r_snowfall_wind, "10 4", FCVAR_ARCHIVE, "falling snow drift x y, units a second" );
@@ -550,6 +551,7 @@ void R_GXSnowInit( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_props );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_debug );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_peak );
+	gEngfuncs.Cvar_RegisterVariable( &r_snow_prop_normals );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowfall );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowfall_wind );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowglint );
@@ -710,8 +712,8 @@ void R_GXSnowSetNormalCover( Mtx model )
 	Mtx d;
 	int c;
 
-	snow_nrm_now = model != NULL;
-	if( !model )
+	snow_nrm_now = model != NULL && r_snow_prop_normals.value > 0.0f;
+	if( !snow_nrm_now )
 		return;
 	memset( d, 0, sizeof( d ));
 	for( c = 0; c < 3; c++ )
