@@ -210,6 +210,14 @@ qboolean GC_VoiceLip( int ent, int *code_a, int *code_b, float *frac )
 	if( !gc_vs.f || gc_vs.ent != ent || !gc_vs.rate )
 		return false;
 	played = gc_vs.total - gc_vs.left - (uint32_t)( gc_vs.have - gc_vs.pos );
+	{
+		/* what has been mixed is ahead of what is heard by the mixer's
+		 * paint-ahead (60 to 100 ms): the mouth follows the speaker */
+		const int ahead = (int)( snd.paintedtime - snd.soundtime );
+		const uint32_t lag = ahead > 0 ? (uint32_t)(( (uint64_t)ahead * gc_vs.rate ) / SOUND_DMA_SPEED ) : 0;
+
+		played = played > lag ? played - lag : 0;
+	}
 	ms = (uint32_t)(( (uint64_t)played * 1000u ) / gc_vs.rate );
 	for( i = 0; i < gc_vs_lip.n; i++ )
 	{
@@ -254,6 +262,8 @@ void GC_VoiceStreamMix( int *paint, int count, int gain )
 		gc_vs_next.f = FS_Open( gc_vs_next.path, "rb", false );
 		gc_iso9660_small_reads = 0;
 		gc_vs_next.stage = gc_vs_next.f ? 2 : 0;
+		if( !gc_vs_next.f )
+			Con_Reportf( S_WARN "Xash3D GameCube: voice line %s did not open\n", gc_vs_next.path );
 	}
 	else if( gc_vs_next.stage == 2 )
 	{

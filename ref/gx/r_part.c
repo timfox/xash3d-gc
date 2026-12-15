@@ -30,6 +30,17 @@ qboolean R_GXCaptureMode( void );
 #define GC_TRACER_WIDTH_PER_DEPTH 0.012f
 #endif
 
+/* A cycle guard for the particle and tracer lists, not a budget: past it the list is cut, and every
+ * particle after the cut is lost to the pool for good (it is on neither the active nor the free list).
+ * It was 256, the full DoD pool, so a -gccapture pool of 512 (cl_efx.c GC_PARTICLES_CAPTURE) dropped
+ * whatever was past the 256th live particle each busy frame and shrank back to 256 within seconds. */
+#define GC_PART_LIST_GUARD 8192
+
+/* -gccapture: particles nearer the lens than this are not drawn, and fade in over the next
+ * GC_PART_NEAR_FADE units (see CL_DrawParticles). */
+#define GC_PART_NEAR_CULL 32.0f
+#define GC_PART_NEAR_FADE 32.0f
+
 #if XASH_GAMECUBE
 /* Bounded per-particle trace for the first live EFX passes. */
 static int gc_part_trace = 48;
@@ -66,16 +77,28 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 	if( !cl_active_particles )
 		return; // nothing to draw?
 
-	// pglEnable( GL_BLEND );
-	// pglDisable( GL_ALPHA_TEST );
-	// pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
-	GL_SetRenderMode( kRenderTransAdd );
+	/* Blended, as GoldSrc and the GL renderer draw them (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA), not added:
+	 * added, the HL palette's dark blood reds (70-79) and the grey and brown of dust and debris lit the
+	 * frame by a few levels at most, so a death's spray barely read against sand or a lit wall. Blended,
+	 * each dot is its own colour and fades out through alpha. */
+	GL_SetRenderMode( kRenderTransTexture );
 
 	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
 	// pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 	// pglDepthMask( GL_FALSE );
 
 	int vis = GC_GetVisualQuality();
+	float capture_scale = 1.0f;
+	float near_fade = 1.0f;
+#if XASH_GAMECUBE
+	/* -gccapture: full size and brightness, and half again as big, like the tracers (CL_DrawTracers): the
+	 * capture frame is downscaled after, and at the low-memory 75% a blood or dirt dot was under a pixel. */
+	if( R_GXCaptureMode( ))
+	{
+		vis = 2;
+		capture_scale = 1.5f;
+	}
+#endif
 	// Stable low-memory visual modes (G24c):
 	// Quality 0 (low-memory/smoke): 50% size, 50% brightness
 	// Quality 1 (medium):           75% size, full brightness
@@ -99,7 +122,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 #endif
 	for( particle_t *p = cl_active_particles; p; p = p->next )
 	{
-		if( ++guard > 256 )
+		if( ++guard > GC_PART_LIST_GUARD )
 		{
 			gEngfuncs.Con_Reportf( S_WARN "Xash3D GameCube: CL_DrawParticles cycle broken n=%d\n",
 				guard );
@@ -115,6 +138,18 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 			size += ( p->org[1] - RI.rvp.vieworigin[1] ) * RI.cull_vforward[1];
 			size += ( p->org[2] - RI.rvp.vieworigin[2] ) * RI.cull_vforward[2];
 
+#if XASH_GAMECUBE
+			/* A dot inches from the lens filled a quarter of the frame: dirt and debris
+			 * from a soldier's own shots flew past the camera as flat near-black squares
+			 * for a frame or two (dod_kalt soldier shot, 9-12 a take once particles drew
+			 * blended, #553). In capture, no particle nearer than GC_PART_NEAR_CULL, and
+			 * a fade-in over the next GC_PART_NEAR_FADE; elsewhere only the near plane. */
+			near_fade = 1.0f;
+			if( size < ( capture_scale > 1.0f ? GC_PART_NEAR_CULL : 4.0f ))
+				goto gc_part_think;	/* not drawn, still moved */
+			if( capture_scale > 1.0f && size < GC_PART_NEAR_CULL + GC_PART_NEAR_FADE )
+				near_fade = ( size - GC_PART_NEAR_CULL ) / GC_PART_NEAR_FADE;
+#endif
 			if( size < 20.0f )
 				size = partsize;
 			else
@@ -125,6 +160,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 				size *= 0.5f;
 			else if( vis == 1 )
 				size *= 0.75f;
+			size *= capture_scale;
 
 			// scale the axes by radius
 			VectorScale( RI.cull_vright, size, right );
@@ -136,6 +172,9 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 			int alpha = 255 * ( p->die - gp_cl->time ) * 16.0f;
 			if( alpha > 255 || p->type == pt_static )
 				alpha = 255;
+#if XASH_GAMECUBE
+			alpha = (int)( alpha * near_fade );
+#endif
 
 			// Quality-aware particle brightness: reduce brightness in low-memory mode
 			float brightness = 1.0f;
@@ -146,7 +185,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 			//	LightToTexGamma( color.g ),
 			//		LightToTexGamma( color.b ), alpha );
 			// TriBrightness( alpha / 255.0f );
-			_TriColor4f( brightness * alpha / 255 / 255 * color.r, brightness * alpha / 255 / 255 * color.g, brightness * alpha / 255 / 255 * color.b, 1.0f );
+			_TriColor4f( brightness * color.r / 255.0f, brightness * color.g / 255.0f, brightness * color.b / 255.0f, alpha / 255.0f );
 
 #if XASH_GAMECUBE
 			GC_WatchdogMark( "particle quad" );
@@ -176,6 +215,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 		}
 
 #if XASH_GAMECUBE
+gc_part_think:
 		GC_WatchdogMark( "particle think" );
 		if( gc_part_trace > 0 )
 		{
@@ -284,7 +324,7 @@ void GAME_EXPORT CL_DrawTracers( double frametime, particle_t *cl_active_tracers
 	for( particle_t *p = cl_active_tracers; p; p = p->next )
 	{
 		float atten = ( p->die - gp_cl->time );
-		if( ++guard > 256 )
+		if( ++guard > GC_PART_LIST_GUARD )
 		{
 			gEngfuncs.Con_Reportf( S_WARN "Xash3D GameCube: CL_DrawTracers cycle broken n=%d\n",
 				guard );

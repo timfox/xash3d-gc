@@ -89,6 +89,37 @@ int main( void )
 		CHECK( path.count == 1 && path.keys[0].mode == CINE_LINEAR && NEAR( path.keys[0].o[2], 300.0f, 0.05f ));
 	}
 
+	/* lens: focus pulls in dioptres, blur eases, fields carry over, hold holds */
+	{
+		float lf, lb;
+
+		CHECK( Cine_ParsePath( &path,
+			"cam 1\n"
+			"key 0 0 0 0 0 0 0 40 smooth focus=200 blur=8\n"
+			"key 2 0 0 0 0 0 0 40 focus=800\n"	/* blur carries over, mode defaults */
+			"key 4 0 0 0 0 0 0 40 hold blur=0\n"
+			"key 6 0 0 0 0 0 0 40 focus=0\n", err, sizeof( err )));
+		CHECK( path.keys[1].blur == 8.0f && path.keys[2].focus == 800.0f && path.keys[3].blur == 0.0f );
+		CHECK( path.keys[2].mode == CINE_HOLD );
+		Cine_SampleLens( &path, 0.0f, &lf, &lb );
+		CHECK( NEAR( lf, 200.0f, 1e-3f ) && NEAR( lb, 8.0f, 1e-4f ));
+		Cine_SampleLens( &path, 1.0f, &lf, &lb );
+		CHECK( NEAR( lf, 320.0f, 0.5f ));	/* halfway in dioptres: 1 / ( ( 1/200 + 1/800 ) / 2 ) */
+		CHECK( NEAR( lb, 8.0f, 1e-4f ));
+		Cine_SampleLens( &path, 3.0f, &lf, &lb );
+		CHECK( NEAR( lf, 800.0f, 1e-2f ) && NEAR( lb, 4.0f, 1e-3f ));
+		Cine_SampleLens( &path, 5.0f, &lf, &lb );	/* hold: the earlier key */
+		CHECK( NEAR( lf, 800.0f, 1e-2f ) && lb == 0.0f );
+		Cine_SampleLens( &path, 9.0f, &lf, &lb );
+		CHECK( lf == 0.0f && lb == 0.0f );
+		/* the camera still samples with lens fields present */
+		CHECK( Cine_Sample( &path, 1.0f, o, a, &fov ) && NEAR( fov, 40.0f, 1e-4f ));
+	}
+	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 focus=near\n", err, sizeof( err )));
+	CHECK( strstr( err, "focus" ) != NULL );
+	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 blur=900\n", err, sizeof( err )));
+	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 smooth linear\n", err, sizeof( err )));
+
 	/* errors name the line */
 	CHECK( !Cine_ParsePath( &path, "key 0 0 0 0 0 0 0 90\n", err, sizeof( err )));
 	CHECK( strstr( err, "line 1" ) != NULL );

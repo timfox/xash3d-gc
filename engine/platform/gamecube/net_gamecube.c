@@ -28,6 +28,8 @@ void __wrap___lwp_wkspace_init( unsigned int size )
  * first brought up (first multiplayer use); libogc2 cannot re-init after a
  * failed bring-up, so changing them later needs a reboot. */
 void GC_MemSample( const char *stage );
+void GC_ShowNetNotice( const char *message, const char *details );
+void GCube_AppendSwissEvidence( const char *fmt, ... );
 static CVAR_DEFINE( gc_net_dhcp, "gc_net_dhcp", "1", FCVAR_ARCHIVE, "GameCube network: 1 = DHCP, 0 = static address" );
 static CVAR_DEFINE( gc_net_ip_cvar, "gc_net_ip", "10.0.0.2", FCVAR_ARCHIVE, "GameCube network: static IP address" );
 static CVAR_DEFINE( gc_net_mask_cvar, "gc_net_mask", "255.255.255.0", FCVAR_ARCHIVE, "GameCube network: static subnet mask" );
@@ -70,6 +72,8 @@ static void GC_NetSetStatus( const char *text )
 #include "platform/gamecube/net_gamecube.h"
 #include "platform/gamecube/net_config.h"
 #include "platform/gamecube/net_dns.h"
+#include "platform/gamecube/net_adapter.h"
+#include <ogc/exi.h>
 
 #ifndef EAI_FAIL
 #define EAI_FAIL   -1
@@ -180,9 +184,12 @@ s32 net_getsockname( s32 s, struct sockaddr *addr, socklen_t *addrlen )
 /* ---- DNS resolver (internet play: master servers, hostname connect) ---- */
 #define GC_DNS_CACHE 8
 #define GC_DNS_TIMEOUT_MS 1500
+#define GC_DNS_RETRY_SEC 30.0
 
 static struct { char name[96]; u32 ip; } gc_dns_cache[GC_DNS_CACHE];
 static int gc_dns_cache_next;
+/* A failed lookup blocks for up to 1.5 s per server, so do not repeat it at once. */
+static struct { char name[96]; double until; } gc_dns_failed;
 
 static int GC_DnsQueryServer( u32 server_be, const char *name, u16 id, u32 *ip_be )
 {
@@ -240,6 +247,8 @@ int GC_DnsResolve( const char *name, u32 *ip_be )
 			return 1;
 		}
 	}
+	if( Sys_FloatTime() < gc_dns_failed.until && !Q_stricmp( gc_dns_failed.name, name ))
+		return 0;
 	/* Priority: -gcdns override, DHCP gateway (most routers proxy DNS), public fallbacks. */
 	if( !Sys_GetParmFromCmdLine( "-gcdns", override_ip ) || !override_ip[0] )
 		Q_strncpy( override_ip, gc_net_dns.string, sizeof( override_ip ));
@@ -264,6 +273,8 @@ int GC_DnsResolve( const char *name, u32 *ip_be )
 		}
 	}
 	Con_Reportf( S_WARN "Xash3D GameCube: dns lookup failed for %s\n", name );
+	Q_strncpy( gc_dns_failed.name, name, sizeof( gc_dns_failed.name ));
+	gc_dns_failed.until = Sys_FloatTime() + GC_DNS_RETRY_SEC;
 	return 0;
 }
 
@@ -351,10 +362,89 @@ const char *GC_NetLocalIP( void )
 	return gc_net_ready ? gc_net_ip : "0.0.0.0";
 }
 
+static const char *gc_net_adapter;	/* NULL until one is found */
+static const char *gc_net_adapter_port;
+static qboolean gc_net_dhcp_pending;	/* DHCP client still running after a timeout */
+
+static void GC_NetFindAdapter( void )
+{
+	size_t i;
+
+	for( i = 0; i < ARRAYSIZE( gc_net_adapter_slots ); i++ )
+	{
+		u32 id = 0;
+
+		if( !EXI_GetID( gc_net_adapter_slots[i].chan, gc_net_adapter_slots[i].dev, &id ))
+			continue;
+		if( !GC_NetAdapterName( id ))
+			continue;
+		gc_net_adapter = GC_NetAdapterName( id );
+		gc_net_adapter_port = gc_net_adapter_slots[i].port;
+		return;
+	}
+}
+
+/* Puts one line on screen, in gc_net_status and in the SD evidence log, so a
+ * console with no USB Gecko still says what the network is doing. */
+static void GC_NetAnnounce( const char *status, const char *detail )
+{
+	GC_NetSetStatus( status );
+	GC_ShowNetNotice( status, detail );
+	GCube_AppendSwissEvidence( "network %s (%s)", status, detail );
+}
+
+static void GC_NetLogMAC( void )
+{
+#if XASH_GAMECUBE_LIBOGC2
+	u8 mac[6];
+
+	if( net_get_mac_address( mac ) < 0 )
+		return;
+	Con_Reportf( "Xash3D GameCube: net mac %02x:%02x:%02x:%02x:%02x:%02x\n",
+		mac[0], mac[1], mac[2], mac[3], mac[4], mac[5] );
+	GCube_AppendSwissEvidence( "network mac=%02x:%02x:%02x:%02x:%02x:%02x",
+		mac[0], mac[1], mac[2], mac[3], mac[4], mac[5] );
+#endif
+}
+
+static void GC_NetMarkReady( void )
+{
+	string status;
+
+	gc_net_initialized = true;
+	gc_net_ready = true;
+	gc_net_dhcp_pending = false;
+	Q_snprintf( status, sizeof( status ), "connected %s", gc_net_ip );
+	GC_NetAnnounce( status, gc_net_adapter ? gc_net_adapter : "network adapter" );
+	GC_NetLogMAC();
+}
+
+/* libogc2 keeps its DHCP client running after if_config() times out, so a slow
+ * router or a switch port that was still coming up can answer later. */
+static qboolean GC_NetTakeLateLease( void )
+{
+	u32 ip;
+	struct in_addr addr;
+
+	if( !gc_net_dhcp_pending )
+		return false;
+	ip = net_gethostip();
+	if( !ip || ip == INADDR_NONE )
+		return false;
+	addr.s_addr = ip;
+	Q_strncpy( gc_net_ip, inet_ntoa( addr ), sizeof( gc_net_ip ));
+	gc_net_mask[0] = gc_net_gw[0] = '\0';
+	Con_Reportf( "Xash3D GameCube: net late DHCP lease ip=%s\n", gc_net_ip );
+	GC_NetMarkReady();
+	return true;
+}
+
 int GC_NetBringUp( int max_retries )
 {
 	s32 ret;
 	int i;
+	qboolean use_dhcp;
+	string status, detail;
 
 	if( gc_net_ready )
 		return 1;
@@ -366,7 +456,7 @@ int GC_NetBringUp( int max_retries )
 	/* libbba keeps an internal initialized flag even after failed bring-up.
 	 * Calling if_config again can return success with no usable interface. */
 	if( gc_net_attempted )
-		return 0;
+		return GC_NetTakeLateLease() ? 1 : 0;
 	gc_net_attempted = true;
 	/* Early (-net / disc cfg "net") bring-up runs before NET_Init, so the
 	 * gc_net_* cvars are still unregistered here and gc_net_dhcp.value reads
@@ -380,9 +470,15 @@ int GC_NetBringUp( int max_retries )
 	gc_net_ip[0] = gc_net_mask[0] = gc_net_gw[0] = '\0';
 	Con_Reportf( "Xash3D GameCube: net bring-up (BBA/eth2sp1 via libogc, dhcp retries=%d)\n",
 		max_retries );
+	GC_NetFindAdapter();
+	use_dhcp = !Sys_CheckParm( "-netstatic" ) && gc_net_dhcp.value;
+	Q_snprintf( detail, sizeof( detail ), "%s %s", gc_net_adapter ? gc_net_adapter : "looking for adapter",
+		gc_net_adapter ? gc_net_adapter_port : "" );
+	/* if_config() blocks for several seconds with nothing else drawing. */
+	GC_NetAnnounce( use_dhcp ? "connecting - dhcp" : "connecting - static ip", detail );
 	/* if_config() owns net_init internally. Calling net_init() first hangs
 	 * Dolphin BuiltIn BBA (guest never returns from EXI bring-up). */
-	if( Sys_CheckParm( "-netstatic" ) || !gc_net_dhcp.value )
+	if( !use_dhcp )
 	{
 		string override_ip;
 
@@ -420,23 +516,25 @@ int GC_NetBringUp( int max_retries )
 	}
 	if( ret < 0 || !net_gethostip() || net_gethostip() == INADDR_NONE )
 	{
-		Con_Reportf( S_WARN "Xash3D GameCube: net bring-up failed (ret=%d) — offline/loopback only\n",
-			(int)ret );
-		Con_Reportf( "GameCube: check adapter/cable/address settings and reboot to retry.\n" );
+		/* libogc2: -1 = no driver took the adapter, -2 = no link or no DHCP
+		 * reply. The retail BBA driver refuses the adapter when it has no link. */
+		if( !gc_net_adapter )
+			Q_strncpy( status, "no network adapter found", sizeof( status ));
+		else if( ret == -1 )
+			Q_strncpy( status, "no link - check cable", sizeof( status ));
+		else if( use_dhcp )
+			Q_strncpy( status, "no dhcp reply or no link", sizeof( status ));
+		else Q_strncpy( status, "no link - check cable", sizeof( status ));
+		gc_net_dhcp_pending = use_dhcp && ret == -2;
+		Con_Reportf( S_WARN "Xash3D GameCube: net bring-up failed (ret=%d) %s\n", (int)ret, status );
 		gc_net_ready = false;
-		GC_NetSetStatus( "no link (check adapter/cable; reboot to retry)" );
+		GC_NetAnnounce( status, gc_net_dhcp_pending ? "try multiplayer again" : "fix it then reboot" );
 		return 0;
 	}
-	gc_net_initialized = true;
-	gc_net_ready = true;
-	{
-		string status;
-		Q_snprintf( status, sizeof( status ), "connected %s", gc_net_ip );
-		GC_NetSetStatus( status );
-	}
+	Con_Reportf( "Xash3D GameCube: net ready ip=%s mask=%s gw=%s (%s)\n",
+		gc_net_ip, gc_net_mask, gc_net_gw, gc_net_adapter ? gc_net_adapter : "adapter" );
+	GC_NetMarkReady();
 	GC_MemSample( "net-ready" );
-	Con_Reportf( "Xash3D GameCube: net ready ip=%s mask=%s gw=%s (eth2sp1/BBA)\n",
-		gc_net_ip, gc_net_mask, gc_net_gw );
 	GC_NetReportStatus( "ready" );
 	return 1;
 }

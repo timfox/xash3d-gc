@@ -14,6 +14,7 @@ GNU General Public License for more details.
 */
 
 #include "r_local.h"
+#include "r_gx_snow.h"
 #include "xash3d_mathlib.h"
 #include "library.h"
 #if XASH_GAMECUBE
@@ -1080,6 +1081,13 @@ static void R_DrawEntitiesOnList( void )
 
 	R_SetUpWorldTransform();
 	R_GC_ENTITY_TRACE( "Xash3D GameCube: DrawEntities solid done\n" );
+#if XASH_GAMECUBE
+	{
+		extern void R_GXFogSceneEffects( void );
+
+		R_GXFogSceneEffects();	/* r_haze stops before the sprites and particles */
+	}
+#endif
 	// draw sprites seperately, because of alpha blending
 	for( int i = 0; i < tr.draw_list->num_solid_entities && !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ); i++ )
 	{
@@ -1347,6 +1355,12 @@ static void R_DrawEntitiesOnList( void )
 #endif
 		{
 			R_AllowFog( false );
+#if XASH_GAMECUBE
+			{
+				extern void R_GXLightsDraw( void );
+				R_GXLightsDraw();
+			}
+#endif
 			gEngfuncs.CL_DrawEFX( tr.frametime, true );
 			R_AllowFog( true );
 		}
@@ -1407,7 +1421,9 @@ static void R_DrawEntitiesOnList( void )
 				R_AllowFog( false );
 				{
 					extern void R_GXDecalRingDraw( void );
+					extern void R_GXLightsDraw( void );
 					R_GXDecalRingDraw();
+					R_GXLightsDraw();
 				}
 				gEngfuncs.CL_DrawEFX( tr.frametime, true );
 				R_AllowFog( true );
@@ -2749,6 +2765,14 @@ void GAME_EXPORT R_RenderScene( void )
 
 			R_GXFogSceneEnd();
 		}
+		/* A film shot's lens (r_gx_dof.c): depth of field on the finished
+		 * 3D frame, before the bloom so a blurred highlight still glows. */
+		{
+			extern qboolean R_GXDofApply( void *rmode_ptr );
+			extern void *GC_GetGxVideoMode( void );
+
+			R_GXDofApply( GC_GetGxVideoMode());
+		}
 		/* Bloom after the world is in the EFB. The kernel is a few texels
 		 * wide so bright edges glow without a second copy of the mesh. */
 		{
@@ -2860,6 +2884,36 @@ void R_SetupRefParams( const ref_viewpass_t *rvp )
 
 /*
 ===============
+R_ClientRenderFrame
+
+Hands the view to the client's GL_RenderFrame (HUD_GetRenderInterface).
+Returns true when the client drew it. On GameCube the client drives GX
+directly, so every GX binding the renderer caches is dropped afterwards.
+===============
+*/
+static qboolean R_ClientRenderFrame( const ref_viewpass_t *rvp )
+{
+	int drawn;
+
+	if( gEngfuncs.drawFuncs == NULL || gEngfuncs.drawFuncs->GL_RenderFrame == NULL )
+		return false;
+
+	tr.fCustomRendering = true;
+	drawn = gEngfuncs.drawFuncs->GL_RenderFrame( rvp );
+#if XASH_GAMECUBE
+	R_GXInvalidateForeignState();
+#endif
+	if( !drawn )
+		return false;
+
+	// R_GatherPlayerLight( tr.viewent );
+	tr.realframecount++;
+	tr.fResetVis = true;
+	return true;
+}
+
+/*
+===============
 R_RenderFrame
 ===============
 */
@@ -2903,6 +2957,10 @@ void GAME_EXPORT R_RenderFrame( const ref_viewpass_t *rvp )
 				|| tr.draw_list->num_trans_entities > 0 )))
 			R_ClearScene();
 		R_SetupRefParams( rvp );
+		/* A client render interface owns the 3D view on the probe routes
+		 * too (the -gcmap boot is how a non-HLSDK game starts a map). */
+		if( R_ClientRenderFrame( rvp ))
+			return;
 		tr.fCustomRendering = false;
 		tr.realframecount++;
 		R_RenderScene();
@@ -2921,18 +2979,8 @@ void GAME_EXPORT R_RenderFrame( const ref_viewpass_t *rvp )
 	R_SetupRefParams( rvp );
 
 	// completely override rendering
-	if( gEngfuncs.drawFuncs != NULL && gEngfuncs.drawFuncs->GL_RenderFrame != NULL )
-	{
-		tr.fCustomRendering = true;
-
-		if( gEngfuncs.drawFuncs->GL_RenderFrame( rvp ))
-		{
-			// R_GatherPlayerLight( tr.viewent );
-			tr.realframecount++;
-			tr.fResetVis = true;
-			return;
-		}
-	}
+	if( R_ClientRenderFrame( rvp ))
+		return;
 
 	tr.fCustomRendering = false;
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
@@ -3184,6 +3232,13 @@ qboolean GAME_EXPORT R_Init( void )
 	}
 #endif
 
+#if XASH_GAMECUBE
+	{
+		extern void R_GXDofInit( void );
+
+		R_GXDofInit();
+	}
+#endif
 	gEngfuncs.Cvar_RegisterVariable( &sw_clearcolor );
 	gEngfuncs.Cvar_RegisterVariable( &sw_drawflat );
 	gEngfuncs.Cvar_RegisterVariable( &sw_draworder );
@@ -3199,6 +3254,13 @@ qboolean GAME_EXPORT R_Init( void )
 	gEngfuncs.Cvar_RegisterVariable( &gc_max_brush_ents );
 	gEngfuncs.Cvar_RegisterVariable( &sw_noalphabrushes );
 	gEngfuncs.Cvar_RegisterVariable( &r_traceglow );
+#if XASH_GAMECUBE
+	R_GXSnowInit();
+	{
+		extern void R_GXLightsInit( void );
+		R_GXLightsInit();
+	}
+#endif
 #ifndef DISABLE_TEXFILTER
 	gEngfuncs.Cvar_RegisterVariable( &sw_texfilt );
 #endif

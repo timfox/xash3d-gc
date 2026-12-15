@@ -13059,6 +13059,8 @@ static void GC_DrawStatusPanelLines( unsigned short *dst, int width, int height,
 		detail_line, text, line_scale, max_chars );
 }
 
+static qboolean gc_panel_text_only;
+
 static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int height, int stride,
 	const char *message, const char *details, qboolean top_aligned )
 {
@@ -13146,6 +13148,9 @@ static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int he
 		message, details, text, text_scale, line_scale, max_chars );
 
 #if XASH_GAMECUBE
+	/* A text notice has no progress to show; the bar would cover its lines. */
+	if( gc_panel_text_only )
+		return;
 	bar_x = panel_x + pad + 2;
 	bar_w = panel_w - 2 * pad - 4;
 	bar_h = height >= 240 ? 12 : 6;
@@ -13162,17 +13167,60 @@ static void GC_DrawStatusPanelToBuffer( unsigned short *dst, int width, int heig
 	GC_DrawStatusPanelToBufferEx( dst, width, height, stride, message, details, false );
 }
 
-void GC_DrawBootFatalPanel( const char *message, const char *details )
+/* Full-layout text panel written straight into an XFB, for states where
+ * nothing else is drawing. Uses the shared GX staging buffer as scratch. */
+static void GC_PresentTextPanel( void *target_xfb, unsigned short fill,
+	const char *message, const char *details )
 {
 #if XASH_GAMECUBE
 	const int stage_w = GC_EARLY_XFB_STAGE_W;
 	const int stage_h = GC_EARLY_XFB_STAGE_H;
 	unsigned int *xfb_dst;
-	unsigned short fill;
 	int row, col;
 	int row_pairs;
 	size_t xfb_size;
 
+	for( row = 0; row < stage_h; row++ )
+	{
+		unsigned short *rowdst = gc_early_xfb_stage + row * stage_w;
+		for( col = 0; col < stage_w; col++ )
+			rowdst[col] = fill;
+	}
+	gc_loading_progress = 0.0f;
+	GC_DrawStatusPanelToBufferEx( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+		message, details, true );
+
+	xfb_dst = (unsigned int *)MEM_K1_TO_K0( target_xfb );
+	row_pairs = rmode->fbWidth / 2;
+	if( row_pairs <= 0 )
+		row_pairs = 1;
+	GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
+		xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
+	xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
+	DCFlushRange( MEM_K1_TO_K0( target_xfb ), (u32)xfb_size );
+	VIDEO_SetNextFramebuffer( target_xfb );
+	VIDEO_SetBlack( false );
+	VIDEO_Flush();
+	VIDEO_WaitVSync();
+#endif
+}
+
+/* Network progress and errors while if_config() blocks the main thread. The
+ * next game frame draws over it. */
+void GC_ShowNetNotice( const char *message, const char *details )
+{
+#if XASH_GAMECUBE
+	if( !rmode || !xfb[0] || !message )
+		return;
+	gc_panel_text_only = true;
+	GC_PresentTextPanel( xfb[0], GC_RGB8To565( 16, 16, 16 ), message, details ? details : "" );
+	gc_panel_text_only = false;
+#endif
+}
+
+void GC_DrawBootFatalPanel( const char *message, const char *details )
+{
+#if XASH_GAMECUBE
 	GC_EarlyBootSplash();
 	if( !rmode || !xfb[0] )
 	{
@@ -13182,29 +13230,8 @@ void GC_DrawBootFatalPanel( const char *message, const char *details )
 			;
 	}
 
-	fill = GC_RGB8To565( 48, 16, 16 );
-	for( row = 0; row < stage_h; row++ )
-	{
-		unsigned short *rowdst = gc_early_xfb_stage + row * stage_w;
-		for( col = 0; col < stage_w; col++ )
-			rowdst[col] = fill;
-	}
-	gc_loading_progress = 0.0f;
-	GC_DrawStatusPanelToBufferEx( gc_early_xfb_stage, stage_w, stage_h, stage_w,
-		message ? message : "BOOT ERROR", details ? details : "MISSING ASSETS", true );
-
-	xfb_dst = (unsigned int *)MEM_K1_TO_K0( xfb[0] );
-	row_pairs = rmode->fbWidth / 2;
-	if( row_pairs <= 0 )
-		row_pairs = 1;
-	GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
-		xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
-	xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
-	DCFlushRange( MEM_K1_TO_K0( xfb[0] ), (u32)xfb_size );
-	VIDEO_SetNextFramebuffer( xfb[0] );
-	VIDEO_SetBlack( false );
-	VIDEO_Flush();
-	VIDEO_WaitVSync();
+	GC_PresentTextPanel( xfb[0], GC_RGB8To565( 48, 16, 16 ),
+		message ? message : "BOOT ERROR", details ? details : "MISSING ASSETS" );
 
 	Con_Reportf( "Xash3D GameCube: boot fatal panel missing valve assets\n" );
 	Con_Reportf( "Xash3D GameCube: boot fatal %s (%s)\n",

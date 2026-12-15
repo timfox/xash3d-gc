@@ -541,10 +541,17 @@ FS_ZipZAlloc / FS_ZipZFree
 Streaming zip handles use libc calloc so failure is soft (NULL / MZ_MEM_ERROR).
 ===========
 */
-static void *FS_ZipZAlloc( void *opaque, size_t items, size_t size )
+/* miniz's alloc_func takes size_t; zlib and zlib-ng take unsigned int. */
+#if XASH_MINIZ
+typedef size_t fs_zsize_t;
+#else
+typedef unsigned int fs_zsize_t;
+#endif
+
+static void *FS_ZipZAlloc( void *opaque, fs_zsize_t items, fs_zsize_t size )
 {
 	(void)opaque;
-	if( !items || !size || items > (SIZE_MAX / size) )
+	if( !items || !size || (size_t)items > (SIZE_MAX / (size_t)size) )
 		return NULL;
 	return calloc( items, size );
 }
@@ -560,14 +567,14 @@ static void FS_ZipZFree( void *opaque, void *address )
 static byte     gc_zip_inflate_scratch[48 * 1024];
 static qboolean gc_zip_inflate_scratch_used;
 
-static void *FS_ZipZAllocLoad( void *opaque, size_t items, size_t size )
+static void *FS_ZipZAllocLoad( void *opaque, fs_zsize_t items, fs_zsize_t size )
 {
 	size_t need;
 
 	(void)opaque;
-	if( !items || !size || items > (SIZE_MAX / size) )
+	if( !items || !size || (size_t)items > (SIZE_MAX / (size_t)size) )
 		return NULL;
-	need = items * size;
+	need = (size_t)items * size;
 	if( need <= sizeof( gc_zip_inflate_scratch ) && !gc_zip_inflate_scratch_used )
 	{
 		gc_zip_inflate_scratch_used = true;

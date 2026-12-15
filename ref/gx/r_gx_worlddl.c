@@ -14,6 +14,7 @@ chunkdir / PVS rows are fetched from ARAM on demand.
 */
 
 #include "r_local.h"
+#include "r_gx_snow.h"
 
 void R_GXPropDrawHorizon( const float *org );
 
@@ -769,6 +770,29 @@ static void R_GXWorldDLChunkArrays( const byte *chunk )
 	}
 }
 
+/* Stage / texgen counts of the material TEV being built, so the snow
+ * stages (r_gx_snow.c) can follow them. */
+static int gc_wd_cur_stages = 1, gc_wd_cur_gens = 1;
+static qboolean gc_wd_snow_mat = true;	/* set by the batch loops per material */
+static qboolean gc_wd_snow_now;
+
+static inline qboolean R_GXWdSnowMat( const gc_wd_mat_t *m )
+{
+	return !( m->flags & ( GC_WD_MAT_WATER | GC_WD_MAT_ENVMAP | GC_WD_MAT_ENVNOMASK ));
+}
+
+static inline void R_GXWdSetStages( u8 n )
+{
+	GX_SetNumTevStages( n );
+	gc_wd_cur_stages = n;
+}
+
+static inline void R_GXWdSetGens( u8 n )
+{
+	GX_SetNumTexGens( n );
+	gc_wd_cur_gens = n;
+}
+
 static void R_GXWorldDLSetupLit( int lightmap )
 {
 	gc_wd_tev_key = -1;
@@ -781,8 +805,8 @@ static void R_GXWorldDLSetupLit( int lightmap )
 		GX_SetTexCoordGen( GX_TEXCOORD1, GX_TG_MTX2x4, GX_TG_TEX1, GX_IDENTITY );
 	if( lightmap )
 	{
-		GX_SetNumTexGens( 2 );
-		GX_SetNumTevStages( 2 );
+		R_GXWdSetGens( 2 );
+		R_GXWdSetStages( 2 );
 		GX_SetTevDirect( GX_TEVSTAGE0 );
 		GX_SetTevOrder( GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL );
 		GX_SetTevColorIn( GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC );
@@ -800,8 +824,8 @@ static void R_GXWorldDLSetupLit( int lightmap )
 		GX_SetTevAlphaOp( GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV );
 		return;
 	}
-	GX_SetNumTexGens( gc_wd_tev_gens );
-	GX_SetNumTevStages( 1 );
+	R_GXWdSetGens( gc_wd_tev_gens );
+	R_GXWdSetStages( 1 );
 	GX_SetTevDirect( GX_TEVSTAGE0 );
 	GX_SetTevOrder( GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0 );
 	GX_SetTevColorIn( GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_RASC, GX_CC_ZERO );
@@ -813,7 +837,7 @@ static void R_GXWorldDLSetupLit( int lightmap )
 
 /* id 0 restores the lit diffuse stage. Authored $detail adds mod2x (unlit
  * chunks only). $bumpmap without $envmap adds emboss on lit colour. */
-static void R_GXTevMatAppendStages( int id, int a, int b );
+static qboolean R_GXTevMatAppendStages( int id, int a, int b );
 
 /* GoldSrc '{' textures carry their mask in the CMPR alpha bit, but the lit
  * setup turned the alpha test off for every batch, so lattices and netting
@@ -822,7 +846,25 @@ static void R_GXTevMatAppendStages( int id, int a, int b );
  * texture is masked. */
 static void R_GXTevMatAppend( int id, int a, int b )
 {
-	R_GXTevMatAppendStages( id, a, b );
+	qboolean rebuilt;
+
+	/* Snow over this batch: outdoor-capable material (not water or an
+	 * $envmap reflection, whose texture maps the snow would take). */
+	gc_wd_snow_now = gc_wd_snow_mat && R_GXSnowActive();
+	rebuilt = R_GXTevMatAppendStages( id, a, b );
+	if( gc_wd_snow_now )
+	{
+		/* Entities drawn since the last world batch reload K2/K3 and the
+		 * planar matrices, and other passes take TEXMAP5..7: set them on
+		 * every material change, they are a handful of register writes. */
+		R_GXSnowWorldBegin();
+		if( rebuilt )
+			gc_wd_cur_stages = R_GXSnowAppend( gc_wd_cur_stages, gc_wd_cur_gens,
+				gc_wd_chunk_lm ? SNOW_LIGHT_LMAP : SNOW_LIGHT_RAS,
+				gc_wd_chunk_lm ? (( gc_wd_hdr.flags & GC_WD_FLAG_LIGHT_X1 ) ? GX_CS_SCALE_1 : GX_CS_SCALE_2 )
+					: ( gc_wd_hdr.version == 2 ? GX_CS_SCALE_1 : GX_CS_SCALE_2 ),
+				false, false );
+	}
 	if( id < 1 || id > (int)gc_tev_nmat )
 	{
 		if( gc_wd_masked )
@@ -838,7 +880,7 @@ static void R_GXTevMatAppend( int id, int a, int b )
 	}
 }
 
-static void R_GXTevMatAppendStages( int id, int a, int b )
+static qboolean R_GXTevMatAppendStages( int id, int a, int b )
 {
 	u8 flags, didx, aref;
 	u16 scale_fp;
@@ -854,15 +896,15 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 	(void)b;
 	if( id < 1 || id > (int)gc_tev_nmat )
 		id = 0;
-	if( gc_wd_tev_key == (( id << 2 ) | ( gc_wd_detail_off ? 2 : 0 ) | ( gc_wd_chunk_lm ? 1 : 0 )))
-		return;
+	if( gc_wd_tev_key == (( id << 3 ) | ( gc_wd_snow_now ? 4 : 0 ) | ( gc_wd_detail_off ? 2 : 0 ) | ( gc_wd_chunk_lm ? 1 : 0 )))
+		return false;
 	R_GXWorldDLSetupLit( gc_wd_chunk_lm );
-	gc_wd_tev_key = ( id << 2 ) | ( gc_wd_detail_off ? 2 : 0 ) | ( gc_wd_chunk_lm ? 1 : 0 );
+	gc_wd_tev_key = ( id << 3 ) | ( gc_wd_snow_now ? 4 : 0 ) | ( gc_wd_detail_off ? 2 : 0 ) | ( gc_wd_chunk_lm ? 1 : 0 );
 	base_stages = gc_wd_chunk_lm ? 2 : 1;
 	stages = base_stages;
 	ntex = gc_wd_tev_gens > 1 ? 2 : 1;
 	if( !id )
-		return;
+		return true;
 	flags = gc_tev_rec[id - 1][0];
 	didx = gc_tev_rec[id - 1][1];
 	scale_fp = (u16)( ( gc_tev_rec[id - 1][2] << 8 ) | gc_tev_rec[id - 1][3] );
@@ -883,10 +925,10 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 		tm[2][0] = 0.0f; tm[2][1] = 0.0f; tm[2][2] = 1.0f; tm[2][3] = 0.0f;
 		GX_LoadTexMtxImm( tm, GX_TEXMTX0, GX_MTX2x4 );
 		ntex = gc_wd_tev_gens > 1 ? 3 : 2;
-		GX_SetNumTexGens( (u8)ntex );
+		R_GXWdSetGens( (u8)ntex );
 		GX_SetTexCoordGen( GX_TEXCOORD2, GX_TG_MTX2x4, GX_TG_TEX0, GX_TEXMTX0 );
 		stages = base_stages + 1;
-		GX_SetNumTevStages( (u8)stages );
+		R_GXWdSetStages( (u8)stages );
 		GX_SetTevOrder( GX_TEVSTAGE0 + base_stages, GX_TEXCOORD2, GX_TEXMAP1, GX_COLORNULL );
 		GX_SetTevColorIn( GX_TEVSTAGE0 + base_stages, GX_CC_ZERO, GX_CC_CPREV, GX_CC_TEXC, GX_CC_ZERO );
 		GX_SetTevColorOp( GX_TEVSTAGE0 + base_stages, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVPREV );
@@ -908,7 +950,7 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 			tc0 = (u8)( GX_TEXCOORD0 + ntex );
 			GX_SetTexCoordGen( tc0, GX_TG_MTX2x4, GX_TG_TEX0, GX_TEXMTX1 );
 			ntex += 1;
-			GX_SetNumTexGens( (u8)ntex );
+			R_GXWdSetGens( (u8)ntex );
 			st = (u8)( GX_TEVSTAGE0 + stages );
 			GX_SetTevDirect( st );
 			GX_SetTevOrder( st, tc0, GX_TEXMAP3, GX_COLORNULL );
@@ -917,7 +959,7 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 			GX_SetTevAlphaIn( st, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV );
 			GX_SetTevAlphaOp( st, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV );
 			stages += 1;
-			GX_SetNumTevStages( (u8)stages );
+			R_GXWdSetStages( (u8)stages );
 		}
 		else
 		{
@@ -934,7 +976,7 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 		GX_SetTexCoordGen( tc0, GX_TG_MTX2x4, GX_TG_TEX0, GX_TEXMTX1 );
 		GX_SetTexCoordGen( tc1, GX_TG_MTX2x4, GX_TG_TEX0, GX_TEXMTX2 );
 		ntex += 2;
-		GX_SetNumTexGens( (u8)ntex );
+		R_GXWdSetGens( (u8)ntex );
 
 		st = (u8)( GX_TEVSTAGE0 + stages );
 		/* Save lit colour. HALF+h overflows 8-bit at mid-grey, so compute
@@ -971,7 +1013,7 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 		GX_SetTevAlphaOp( st, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV );
 		st++;
 		stages = (int)( st - GX_TEVSTAGE0 );
-		GX_SetNumTevStages( (u8)stages );
+		R_GXWdSetStages( (u8)stages );
 		}
 	}
 	/* Source $alphatest, $translucent and $decal: the alpha is the shape of
@@ -996,7 +1038,7 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 		const u8 soft = (u8)( GX_TEVSTAGE0 + base_stages );
 
 		GX_LoadTexObj( &gc_wd_dalpha_obj, GX_TEXMAP3 );
-		GX_SetNumTevStages( (u8)( base_stages + 1 ));
+		R_GXWdSetStages( (u8)( base_stages + 1 ));
 		GX_SetTevDirect( soft );
 		GX_SetTevOrder( soft, GX_TEXCOORD0, GX_TEXMAP3, GX_COLORNULL );
 		GX_SetTevColorIn( soft, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_CPREV );
@@ -1009,6 +1051,7 @@ static void R_GXTevMatAppendStages( int id, int a, int b )
 		GX_SetZMode( GX_TRUE, GX_LEQUAL, GX_FALSE );
 		gc_wd_soft_on = true;
 	}
+	return true;
 }
 static void R_GXTevMatEndAlphaTest( void ) {}
 /* Real Flipper fog lives in r_gx_bloom.c (d2_lostcoast env_fog_controller). */
@@ -1135,6 +1178,15 @@ static void R_GXWorldDLUnload( void )
 	gc_wd_disc_reads = gc_wd_disc_bytes = 0;
 	gc_wd_pvs_cluster = -2;
 	gc_wd_pvs_blk_id = -1;
+}
+
+/* Called after foreign GX drawing (client GL_RenderFrame): the next world
+ * face must reload its TEV material instead of trusting the cached index. */
+void R_GXWorldDLInvalidateTev( void )
+{
+	gc_tev_bound = -1;
+	gc_tev_envmask_bound = -1;
+	gc_tev_emboss_bound = -1;
 }
 
 static void R_GXMatPackLoad( void )
@@ -3537,8 +3589,13 @@ static void R_GXWorldDLFog( f32 z_near, f32 z_far )
 	extern qboolean R_GXMapFogSet( f32 z_near, f32 z_far );
 	const GXColor fog = { 151, 166, 181, 255 };
 
+	extern qboolean R_GXHazeSet( f32 z_near, f32 z_far );
+
 	/* A converted MOHAA map's far plane fog, not Lost Coast's haze. */
 	if( R_GXMapFogSet( z_near, z_far ))
+		return;
+	/* A film shot's r_haze (r_gx_dof.c). */
+	if( R_GXHazeSet( z_near, z_far ))
 		return;
 	GX_SetFog( GX_FOG_PERSP_LIN, 1600.0f, 50000.0f, z_near, z_far, fog );
 }
@@ -3865,6 +3922,7 @@ static void R_GXWorldDLDeferBlendLayer( const u16 *idx, int k0, int k1, u32 mat,
 		if( !tev_set )
 		{
 			gc_wd_tev_key = -1;
+			gc_wd_snow_mat = R_GXWdSnowMat( m );
 			R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
 			/* Coverage = vertex alpha, carried through the later stages. */
 			GX_SetTevOrder( GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0 );
@@ -3983,6 +4041,7 @@ static void R_GXWorldDLDeferFlush( int *drawn )
 				WD_PF( 4, ok = R_GXWorldDLBind( (unsigned)texnum ));
 				if( ok )
 				{
+					gc_wd_snow_mat = R_GXWdSnowMat( m );
 					R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
 					bound = true;
 				}
@@ -3991,6 +4050,7 @@ static void R_GXWorldDLDeferFlush( int *drawn )
 			{
 				/* Material whose texture is not in the pack: the missing-texture checker, not a vanished batch. */
 				gc_wd_masked = false;
+				gc_wd_snow_mat = true;
 				R_GXTevMatAppend( 0, 1, 1 );
 				bound = true;
 			}
@@ -4251,6 +4311,8 @@ int R_GXWorldDLDraw( void )
 	gc_wd_pf_enter = gettime();
 	if( gc_wd_state != 1 )
 		return 0;
+	/* Snow line for this map: built the first frame r_snow is on. */
+	R_GXSnowFrame();
 	/* Retire last frame's display lists before this frame fills the FIFO.
 	 * Without it the second present waits forever on the GP. */
 	if( gc_wd_frame > 0 )
@@ -4715,6 +4777,7 @@ int R_GXWorldDLDraw( void )
 							continue;
 						}
 					}
+					gc_wd_snow_mat = R_GXWdSnowMat( m );
 					R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
 					cur_mat = (int)b->mat;
 				}
@@ -4741,6 +4804,7 @@ int R_GXWorldDLDraw( void )
 					if( gc_wd_texnum2[b->mat] > 0
 						&& R_GXWorldDLBind( (unsigned)gc_wd_texnum2[b->mat] ))
 					{
+						gc_wd_snow_mat = R_GXWdSnowMat( m );
 						R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
 						/* Coverage = vertex alpha, carried through the later stages. */
 						GX_SetTevOrder( GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0 );
@@ -4756,6 +4820,7 @@ int R_GXWorldDLDraw( void )
 					}
 					/* Back to layer 1 for the spec pass and the next batch. */
 					if( R_GXWorldDLBind( (unsigned)gc_wd_texnum[b->mat] ))
+						gc_wd_snow_mat = R_GXWdSnowMat( m );
 						R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
 				}
 				/* $envmap: reflective batches carry their normal. Main view
@@ -4779,6 +4844,7 @@ int R_GXWorldDLDraw( void )
 						if( R_GXWorldDLEnvSetup( m, b->pad ))
 							GX_CallDispList( chunk + b->dl_ofs, b->dl_bytes );
 						R_GXWorldDLEnvOff();
+						gc_wd_snow_mat = R_GXWdSnowMat( m );
 						R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
 						if( R_GXWorldDLBind( (unsigned)gc_wd_texnum[b->mat] ))
 							cur_mat = (int)b->mat;
