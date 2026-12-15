@@ -2293,8 +2293,8 @@ void CL_DrawEFX( float time, qboolean fTrans )
 	/* Allocate deferred G320 proof beam on the first lean trans pass. */
 	if( fTrans )
 		CL_GCTrySeedLeanBeamProof();
-#endif
 	GC_WatchdogMark( fTrans ? "EFX trans beams" : "EFX solid beams" );
+#endif
 	CL_FreeDeadBeams();
 	/* G320: lean previously skipped trans beams — additive env_beam / env_laser
 	 * (reactor lightning, security lasers) never drew. Draw both passes. */

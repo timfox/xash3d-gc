@@ -1417,6 +1417,7 @@ static qboolean CL_GCArenaEdicts( int maxclients )
 }
 #endif
 
+#if XASH_GAMECUBE
 /* The server is about to hand this map's arena to the next map's BSP: move
  * the client off it first (the transition hold still draws a few frames). */
 void CL_GCLeaveMapArena( void )
@@ -1456,6 +1457,7 @@ void CL_GCLeaveMapArena( void )
 	cl_gc_arena_packet_entities = NULL;
 	Con_Reportf( "Xash3D GameCube: client entity tables left the map arena (%d kept)\n", clgame.maxEntities );
 }
+#endif
 
 void CL_InitEdicts( int maxclients )
 {
@@ -5177,9 +5179,11 @@ void CL_UnloadProgs( void )
 	COM_FreeLibrary( clgame.hInstance );
 	Mem_FreePool( &cls.mempool );
 	Mem_FreePool( &clgame.mempool );
+#if XASH_GAMECUBE
 	gc_sprite_list_pool = gc_sprite_list_pool_storage;
 	gc_sprite_list_pool_used = 0;
 	gc_sprite_list_pool_capacity = 0;
+#endif
 	memset( &clgame, 0, sizeof( clgame ));
 }
 
