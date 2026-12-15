@@ -1535,7 +1535,8 @@ static qboolean R_GXFilmFootIK( int k, float d )
 
 /* The ground under one foot: a short trace down from above the flat floor (the
  * floor the game stood the origin on, under the man's middle). Hull 0 holds the
- * map's own slopes, banks, stairs and rubble. false: no ground within reach, the
+ * map's own slopes, banks, stairs and rubble; PM_WORLD_MESH adds a converted MOHAA
+ * map's LOD terrain (.mcol). false: no ground within reach, the
  * start was in a wall, or what it hit is a wall face rather than ground. */
 #define FILM_SLOPE_UP		18.0f	/* probe start over the flat floor: a step a boot can stand on */
 #define FILM_SLOPE_DOWN		30.0f	/* probe end under it */
@@ -1552,7 +1553,7 @@ static qboolean R_GXFilmGroundUnder( const vec3_t at, float flat, float *ground 
 	start[1] = end[1] = at[1];
 	start[2] = flat + FILM_SLOPE_UP;
 	end[2] = flat - FILM_SLOPE_DOWN;
-	tr = gEngfuncs.CL_TraceLine( start, end, PM_STUDIO_IGNORE );
+	tr = gEngfuncs.CL_TraceLine( start, end, PM_STUDIO_IGNORE | PM_WORLD_MESH );
 	if( tr.allsolid || tr.startsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.5f )
 		return false;
 	*ground = tr.endpos[2];

@@ -18,7 +18,7 @@ Angles are unwrapped key to key before interpolating, so a yaw going from
 Text form (.cam), one statement per line, '#' starts a comment:
 
 	cam 1
-	key <t> <x> <y> <z> <pitch> <yaw> <roll> <fov> [smooth|linear|hold] [focus=<u>] [blur=<px>]
+	key <t> <x> <y> <z> <pitch> <yaw> <roll> <fov> [smooth|linear|hold] [focus=<u>] [blur=<px>] [haze=<start>,<end>[,<r>,<g>,<b>]|haze=off]
 
 Lens (optional, per key, inherited from the previous key when left out):
 	focus	distance in world units that is sharp; 0 = autofocus on the
@@ -26,6 +26,11 @@ Lens (optional, per key, inherited from the previous key when left out):
 		(1/distance), the way a focus puller turns the ring.
 	blur	circle of confusion, in 640-wide pixels, of something at
 		infinity; 0 = no depth of field. A long lens wants more.
+
+Haze (optional, per key, inherited like the lens): distance fog from start to
+end units in colour r g b (0..255, default 150 156 160), as r_haze takes it;
+haze=off clears it. Between two hazy keys that are not "hold" it eases from
+one to the other, so fog can roll in or lift during a shot.
 
 Pure C with no engine headers, so the host tests can build it alone.
 */
@@ -52,6 +57,9 @@ typedef struct
 	int	mode;
 	float	focus;	// units; 0 = autofocus
 	float	blur;	// px at infinity; 0 = no depth of field
+	int	haze_set;	// 1: this key or an earlier one named haze= (on or off)
+	int	haze_on;
+	float	haze[5];	// start end r g b
 } cine_key_t;
 
 typedef struct
@@ -74,6 +82,10 @@ int Cine_Sample( const cine_path_t *path, float t, float o[3], float a[3], float
 // (0 = none). A segment that is not "hold" pulls focus in dioptres with an
 // ease in and out; an autofocus key on either side holds the earlier key's.
 int Cine_SampleLens( const cine_path_t *path, float t, float *focus, float *blur );
+
+// Haze at time t into start end r g b. Returns 1 when on, 0 when off or
+// when no key names haze.
+int Cine_SampleHaze( const cine_path_t *path, float t, float haze[5] );
 
 // One "key ..." line for the given camera, the format Cine_ParsePath reads.
 int Cine_FormatKey( char *buf, size_t len, float t, const float o[3], const float a[3], float fov, int mode );

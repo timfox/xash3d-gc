@@ -21,6 +21,8 @@ keeps one image per stamp.
 	cine_onend ""		console text to run when a shot ends, e.g. "cine_play shot02" or "quit"
 	cine_dof_blur 0		depth of field for shots whose keys set no lens (px at infinity, autofocus)
 	cine_focus, cine_blur	the playing shot's lens, read by the renderer (set here every frame)
+	cine_haze		the playing shot's haze= keys as "start end r g b", "off", or "" when its
+				keys name none (then r_haze stands); wins over r_haze on GX
 
 Log lines "CINE START", "CINE DONE" are for capture scripts.
 */
@@ -46,6 +48,7 @@ static CVAR_DEFINE_AUTO( cine_clock, "-100000", 0, "seconds into the current cin
 static CVAR_DEFINE_AUTO( cine_dof_blur, "0", 0, "depth of field for shots whose keys set no lens: blur in pixels of something at infinity (0 = none)" );
 static CVAR_DEFINE_AUTO( cine_focus, "0", 0, "focus distance of the current shot in units, 0 = autofocus (set by the shot)" );
 static CVAR_DEFINE_AUTO( cine_blur, "0", 0, "depth-of-field blur of the current shot at infinity in pixels, 0 = none (set by the shot)" );
+static CVAR_DEFINE_AUTO( cine_haze, "", 0, "the current shot's haze from its haze= keys, \"start end r g b\", \"off\", or \"\" = r_haze stands (set by the shot)" );
 
 typedef enum
 {
@@ -121,6 +124,8 @@ static void CL_CineEnd( qboolean finished )
 	Cvar_DirectSetValue( &cine_clock, CINE_NO_CLOCK );
 	if( cine_blur.value != 0.0f )
 		Cvar_DirectSetValue( &cine_blur, 0.0f );
+	if( cine_haze.string[0] )
+		Cvar_DirectSet( &cine_haze, "" );
 	if( finished && cine_onend.string[0] )
 	{
 		Cbuf_AddText( cine_onend.string );
@@ -215,6 +220,7 @@ void CL_CineInit( void )
 	Cvar_RegisterVariable( &cine_dof_blur );
 	Cvar_RegisterVariable( &cine_focus );
 	Cvar_RegisterVariable( &cine_blur );
+	Cvar_RegisterVariable( &cine_haze );
 	Cmd_AddCommand( "cine_play", CL_CinePlay_f, "play a cinematic camera path from cine/<name>.cam" );
 	Cmd_AddCommand( "cine_stop", CL_CineStop_f, "stop the cinematic camera" );
 	Cmd_AddCommand( "cine_mark", CL_CineMark_f, "print a camera key for the current view and append it to cine/marks.cam" );
@@ -257,6 +263,25 @@ static void CL_CineUpdateLens( void )
 		Cvar_DirectSetValue( &cine_focus, focus );
 	if( blur != cine_blur.value )
 		Cvar_DirectSetValue( &cine_blur, blur );
+
+	/* haze= keys: fog that rolls in or lifts with the shot clock */
+	{
+		char spec[64] = "";
+		float hz[5];
+
+		for( i = 0; i < cine.path.count; i++ )
+			if( cine.path.keys[i].haze_set )
+				break;
+		if( i < cine.path.count )
+		{
+			if( Cine_SampleHaze( &cine.path, cine.clock < 0.0 ? 0.0f : (float)cine.clock, hz ))
+				Q_snprintf( spec, sizeof( spec ), "%.0f %.0f %.0f %.0f %.0f", hz[0], hz[1], hz[2], hz[3], hz[4] );
+			else
+				Q_strncpy( spec, "off", sizeof( spec ));
+		}
+		if( Q_strcmp( spec, cine_haze.string ))
+			Cvar_DirectSet( &cine_haze, spec );
+	}
 }
 
 /*

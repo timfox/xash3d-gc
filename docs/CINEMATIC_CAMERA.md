@@ -69,6 +69,18 @@ side of a field greys out like air. Sprites and particles draw after it
 without haze (an additive flash pushed toward a grey would glow). A MOHAA map's
 own far plane wins over it. For example `r_haze "900 14000 148 152 150"`.
 
+A shot can roll its own haze with keys, like MOHAA's scripted `$world farplane`
+changes: `haze=<start>,<end>` or `haze=<start>,<end>,<r>,<g>,<b>` (colour
+defaults to 150 156 160), `haze=off` to clear. It carries over to later keys
+like the lens, eases between two hazy keys that are not `hold`, and wins over
+`r_haze` while the shot plays (the engine writes it to `cine_haze` each frame).
+
+```
+key 0  -600 -2200 40  2 80 0  40  smooth haze=3000,16000
+key 6  -560 -2160 40  2 84 0  40  haze=300,2400,170,172,168   # fog rolls in
+key 9  -540 -2140 40  2 86 0  40  hold
+```
+
 ## Console
 
 | Command / cvar | |
@@ -84,6 +96,7 @@ own far plane wins over it. For example `r_haze "900 14000 148 152 150"`.
 | `cine_onend ""` | console text when a shot ends, e.g. `cine_play shot02` to chain shots |
 | `cine_dof_blur 0` | depth of field for shots whose keys set no lens (px at infinity, autofocus) |
 | `cine_focus` / `cine_blur` | the playing shot's lens, set every frame for the renderer |
+| `cine_haze` | the playing shot's haze= keys ("start end r g b", "off", "" = none), set every frame |
 | `r_dof 1` / `r_haze ""` | GameCube: depth of field on/off; distance haze, see above |
 
 The log prints `CINE START <name> ...` and `CINE DONE <name> frames=N` for
@@ -111,7 +124,6 @@ the bones are set up (`ref/gx/r_studio.c`, `R_GXFilmGround`):
   a step, rubble). A planted foot over falling ground lowers the hips to it,
   eased at 48 units a second and at most 14 units (under half the leg
   height), and the uphill leg folds to stand on its higher ground.
-  `-gcnofootslope` keeps the flat floor. Converted MOHAA maps' LOD terrain
-  collides only in the `.mcol` mesh, which point traces skip, so there the
-  feet keep the flat floor until the terrain is in hull 0
-  (`bsp19_to_map.py --terrain-brushes`) or point traces sweep `.mcol`.
+  `-gcnofootslope` keeps the flat floor. The traces pass `PM_WORLD_MESH`, so
+  on converted MOHAA maps they also hit the LOD terrain in the `.mcol` mesh
+  (other point traces still skip it).
