@@ -66,6 +66,10 @@ extern unsigned Mod_GCWorldArraySpillGeneration( void );
  * 64 KiB map on the heap killed one 783 frames in. */
 #define SNOW_SPILL_KEEP ( 64u * 1024u )
 #define SNOW_HEAP_KEEP ( 48u * 1024u )
+
+/* A rise between neighbouring snow line columns at least this tall is a
+ * wall (dilated over), less is a slope or a step (left to the filter). */
+#define SNOW_WALL_JUMP 56.0f
 #include "r_gx_snow.h"
 
 CVAR_DEFINE_AUTO( r_snow, "0", 0, "snow cover on the tops of everything the sky sees: 0 off, up to 1 full" );
@@ -422,10 +426,14 @@ static void R_GXSnowBuild( const model_t *world )
 	 * own snow line and went white from eave to footing (dod_kalt test).
 	 * Each open column takes the highest open line of its 3x3 neighbours,
 	 * so a wall reads its roof's line and only its top fades white; the
-	 * street keeps a one-cell bare strip at the foot of the wall. */
+	 * street keeps a one-cell bare strip at the foot of the wall.
+	 * Only a jump of a wall's height counts: on a roof slope the next cell
+	 * up is a cell's width higher, and taking it put the whole slope under
+	 * its line, bare tiles with hard-edged white blocks (dod_kalt v4). */
 	/* In place, three saved rows (no second map on the heap). */
 	{
 		u8 rows[3][256];
+		const int wall_jump = (int)ceilf( SNOW_WALL_JUMP * 255.0f / snow_zr );
 
 		for( i = 0; i < snow_n; i++ )
 		{
@@ -458,7 +466,7 @@ static void R_GXSnowBuild( const model_t *world )
 						if( x < 0 || x >= snow_n )
 							continue;
 						v = rows[dj][x];
-						if( v != SNOW_COVERED && v > best )
+						if( v != SNOW_COVERED && v > best && v - rows[1][i] >= wall_jump )
 							best = v;
 					}
 				snow_h[SnowI8Offset( i, j, snow_n )] = (u8)best;
