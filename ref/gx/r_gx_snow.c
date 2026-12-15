@@ -53,9 +53,19 @@ Cvars: r_snow <0..1> amount (0 = off), r_snow_fade <units>, r_snow_color
 
 extern size_t GC_MemHeapFreeBytes( void );
 
-/* Heap the snow line leaves free for the rest of the run (cast files,
- * filesystem pools, sounds): the same kind of keep the world DL tables use. */
-#define SNOW_HEAP_KEEP ( 192u * 1024u )
+extern void *Mod_GCWorldArraySpillTryAlloc( size_t bytes, const char *what );
+extern size_t Mod_GCWorldArraySpillFreeLasting( void );
+extern qboolean Mod_GCWorldArraySpillHolds( const void *ptr, size_t bytes );
+extern unsigned Mod_GCWorldArraySpillGeneration( void );
+
+/* The snow line map goes in the world-array spill when it has room (the
+ * world DL has already taken its tables and cache by the first snowy frame),
+ * leaving SNOW_SPILL_KEEP there for temp ents and the anim ring. Else the
+ * heap, leaving SNOW_HEAP_KEEP for the rest of the run (cast files,
+ * filesystem pools): a dod_kalt capture had only 82 KiB of heap there, and a
+ * 64 KiB map on the heap killed one 783 frames in. */
+#define SNOW_SPILL_KEEP ( 64u * 1024u )
+#define SNOW_HEAP_KEEP ( 48u * 1024u )
 #include "r_gx_snow.h"
 
 CVAR_DEFINE_AUTO( r_snow, "0", 0, "snow cover on the tops of everything the sky sees: 0 off, up to 1 full" );
@@ -81,6 +91,8 @@ CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-enti
 static u8 *snow_ramp;		/* 256x4 I8 */
 static u8 *snow_noise;		/* SNOW_NOISE^2 I8 */
 static u8 *snow_h;		/* heightmap, I8 tiled, snow_n x snow_n */
+static qboolean snow_h_spill;	/* snow_h is in the world-array spill (dies with the map) */
+static unsigned snow_h_gen;	/* spill generation it was taken in */
 static int snow_n;
 static GXTexObj snow_h_obj, snow_z_obj, snow_n_obj;
 static qboolean snow_static_ready;
@@ -283,12 +295,24 @@ static qboolean SnowColumn( const model_t *world, float x, float y, float *top )
 	return true;
 }
 
+/* Let go of the snow line map. A heap map is freed; a spill map is left
+ * where it is (the spill only rewinds from its tail, with the map). */
+static void SnowDropMap( void )
+{
+	if( snow_h && !snow_h_spill )
+		free( snow_h );
+	snow_h = NULL;
+	snow_h_spill = false;
+	snow_n = 0;
+}
+
 static void R_GXSnowBuild( const model_t *world )
 {
 	const u64 t0 = gettime();
 	float ext, zmin = 1e9f, zmax = -1e9f, top;
 	int want, i, j, n_open = 0, n_cov = 0;
-	size_t heap0;
+	size_t heap0, spill0;
+	const char *where = "heap";
 
 	if( !R_GXSnowStaticInit())
 	{
@@ -303,29 +327,38 @@ static void R_GXSnowBuild( const model_t *world )
 		return;
 	}
 	want = r_snow_res.value >= 192.0f ? 256 : 128;
-	if( snow_h && snow_n != want )
-	{
-		free( snow_h );
-		snow_h = NULL;
-	}
-	/* The capture keeps taking heap after the first frame (cast files,
-	 * filesystem pools): a 256x256 map taken with whatever was left killed a
-	 * dod_kalt capture on MEM1 783 frames in. Take a size only while
-	 * SNOW_HEAP_KEEP stays free after it, else a smaller one, else no snow. */
+	SnowDropMap();
 	heap0 = GC_MemHeapFreeBytes();
-	while( !snow_h && want >= 64 )
+	spill0 = Mod_GCWorldArraySpillFreeLasting();
+	for( ; !snow_h && want >= 64; want >>= 1 )
 	{
 		const size_t bytes = (size_t)want * want;
 
+		if( spill0 >= bytes + SNOW_SPILL_KEEP )
+		{
+			snow_h = Mod_GCWorldArraySpillTryAlloc( bytes, "snow line" );
+			if( snow_h )
+			{
+				snow_h_spill = true;
+				snow_h_gen = Mod_GCWorldArraySpillGeneration();
+				where = "spill";
+				break;
+			}
+		}
 		if( heap0 >= bytes + SNOW_HEAP_KEEP )
+		{
 			snow_h = memalign( 32, bytes );
-		if( !snow_h )
-			want >>= 1;
+			if( snow_h )
+			{
+				where = "heap";
+				break;
+			}
+		}
 	}
 	if( !snow_h )
 	{
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow off: heap free %u KiB, the snow line needs %u KiB kept free\n",
-			(unsigned)( heap0 >> 10 ), (unsigned)(( 64u * 64u + SNOW_HEAP_KEEP ) >> 10 ));
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow off: heap free %u KiB, spill free %u KiB, too little for even a 64x64 snow line\n",
+			(unsigned)( heap0 >> 10 ), (unsigned)( spill0 >> 10 ));
 		snow_state = -1;
 		return;
 	}
@@ -438,10 +471,11 @@ static void R_GXSnowBuild( const model_t *world )
 	GX_InvalidateTexAll();
 	snow_state = 1;
 	snow_built_res = (int)r_snow_res.value;
-	gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line %s %dx%d cell=%.1f z=%.0f..%.0f (%.1f units a step) open=%d covered=%d in %u ms heap free %u -> %u KiB\n",
+	gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line %s %dx%d cell=%.1f z=%.0f..%.0f (%.1f units a step) open=%d covered=%d in %u ms in %s (heap free %u KiB, spill free %u -> %u KiB)\n",
 		world->name, snow_n, snow_n, snow_cell, snow_z0, snow_z0 + snow_zr, snow_zr / 255.0f,
 		n_open, n_cov, (unsigned)ticks_to_millisecs( gettime() - t0 ),
-		(unsigned)( heap0 >> 10 ), (unsigned)( GC_MemHeapFreeBytes() >> 10 ));
+		where, (unsigned)( GC_MemHeapFreeBytes() >> 10 ), (unsigned)( spill0 >> 10 ),
+		(unsigned)( Mod_GCWorldArraySpillFreeLasting() >> 10 ));
 }
 
 void R_GXSnowInit( void )
@@ -460,15 +494,22 @@ void R_GXSnowFrame( void )
 	const model_t *world = WORLDMODEL;
 	char base[64];
 
-	if( r_snow.value <= 0.0f && snow_h )
+	/* A spill map dies when the spill rewinds (new map): build again. */
+	if( snow_h && snow_h_spill && ( snow_h_gen != Mod_GCWorldArraySpillGeneration()
+		|| !Mod_GCWorldArraySpillHolds( snow_h, (size_t)snow_n * snow_n )))
 	{
-		/* Off again: give the heap back; the next r_snow > 0 rebuilds. */
-		free( snow_h );
 		snow_h = NULL;
-		snow_n = 0;
+		snow_h_spill = false;
 		snow_state = 0;
 		snow_world = NULL;
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line freed (r_snow 0)\n" );
+	}
+	if( r_snow.value <= 0.0f && snow_h )
+	{
+		/* Off again: give a heap map back; the next r_snow > 0 rebuilds. */
+		SnowDropMap();
+		snow_state = 0;
+		snow_world = NULL;
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: snow line dropped (r_snow 0)\n" );
 	}
 	if( r_snow.value <= 0.0f || !world || !world->name[0] )
 		return;

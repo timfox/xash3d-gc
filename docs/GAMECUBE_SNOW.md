@@ -71,9 +71,11 @@ entity top, amount) are the snow's.
 
 ## Memory
 
-The snow line map lives on the MEM1 heap: 64 KiB at 256, 16 KiB at 128, plus
-5 KiB of ramp and grain. It is taken only while 192 KiB of heap stays free
-after it, else a smaller size, else snow stays off for that map and the log
-says `snow off: heap free ...`. The build log line ends with the heap free
-before and after. Setting `r_snow 0` frees the map. The wall dilation works in
-place (no second map).
+The snow line map takes 64 KiB at 256 or 16 KiB at 128, plus 5 KiB of ramp
+and grain on the heap. It goes in the world-array spill when the spill keeps
+64 KiB free after it (it dies with the map and is built again on the next),
+else on the MEM1 heap when 48 KiB stays free after it, else at a smaller size,
+else snow stays off for that map with `snow off: heap free ..., spill free ...`
+in the log. The build line says where it went and what was left. A dod_kalt
+film capture had only 82 KiB of heap at the first snowy frame, so the heap is
+the last resort. `r_snow 0` drops the map. The wall dilation works in place.
