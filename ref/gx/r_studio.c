@@ -117,6 +117,7 @@ typedef struct
 CVAR_DEFINE_AUTO( r_studio_sort_textures, "0", FCVAR_GLCONFIG, "change draw order for additive meshes" );
 static cvar_t *cl_righthand = NULL;
 static CVAR_DEFINE_AUTO( r_gc_aim_yaw_flip, "0", 0, "DoD aim grid: mirror the torso yaw row (test)" );
+static CVAR_DEFINE_AUTO( r_film_footslope, "1", 0, "film actors' feet stand on uneven ground (0 = one flat floor; -gcnofootslope also turns it off)" );
 
 static r_studio_interface_t *pStudioDraw;
 static studio_draw_state_t  g_studio;                   // global studio state
@@ -148,6 +149,7 @@ void R_StudioInit( void )
 //	gEngfuncs.Cvar_RegisterVariable( &r_shadows );
 
 	gEngfuncs.Cvar_RegisterVariable( &r_gc_aim_yaw_flip );
+	gEngfuncs.Cvar_RegisterVariable( &r_film_footslope );
 	g_studio.interpolate = true;
 	g_studio.framecount = 0;
 	m_fDoRemap = false;
@@ -1189,6 +1191,8 @@ typedef struct
 	float	prevframe, prevgaitframe;
 	byte	prevblend[2];
 	float	changetime;		/* 0: nothing to fade */
+	float	drop;			/* hips lowered onto falling ground (R_GXFilmGround), eased */
+	float	groundtime;		/* g_studio.time of that, 0 none yet */
 } film_latch_t;
 
 static film_latch_t film_latch[FILM_LATCH_MAX];
@@ -1531,32 +1535,105 @@ static qboolean R_GXFilmFootIK( int k, float d )
 	return true;
 }
 
+/* The ground under one foot: a short trace down from above the flat floor (the
+ * floor the game stood the origin on, under the man's middle). Hull 0 holds the
+ * map's own slopes, banks, stairs and rubble; PM_WORLD_MESH adds a converted MOHAA
+ * map's LOD terrain (.mcol). false: no ground within reach, the
+ * start was in a wall, or what it hit is a wall face rather than ground. */
+#define FILM_SLOPE_UP		18.0f	/* probe start over the flat floor: a step a boot can stand on */
+#define FILM_SLOPE_DOWN		30.0f	/* probe end under it */
+#define FILM_SLOPE_DROP_MAX	14.0f	/* the most the hips go down for falling ground */
+#define FILM_SLOPE_PLANTED	4.0f	/* a foot this close to the flat floor carries weight */
+#define FILM_SLOPE_RATE		48.0f	/* units a second the hips settle (no bob as the feet trade) */
+
+static qboolean R_GXFilmGroundUnder( const vec3_t at, float flat, float *ground )
+{
+	vec3_t start, end;
+	pmtrace_t tr;
+
+	start[0] = end[0] = at[0];
+	start[1] = end[1] = at[1];
+	start[2] = flat + FILM_SLOPE_UP;
+	end[2] = flat - FILM_SLOPE_DOWN;
+	tr = gEngfuncs.CL_TraceLine( start, end, PM_STUDIO_IGNORE | PM_WORLD_MESH );
+	if( tr.allsolid || tr.startsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.5f )
+		return false;
+	*ground = tr.endpos[2];
+	return true;
+}
+
+/* Feet on uneven ground (a hill, a bank, a step, rubble), after the flat-floor
+ * fix above: each foot finds its own ground. A planted foot over falling ground
+ * takes the hips down to it (eased, at most FILM_SLOPE_DROP_MAX and under half the
+ * leg height), then each leg whose foot is under its own ground folds at the knee
+ * to stand on it. r_film_footslope 0 (a session cfg can set it) or -gcnofootslope
+ * keeps the flat floor (the old behaviour). */
 static void R_GXFilmGround( cl_entity_t *e )
 {
-	static int noik = -1;
-	const film_latch_t *l = g_film_latch;
-	float h, floor, lift = 0.0f;
+	static int noik = -1, noslope = -1;
+	film_latch_t *l = g_film_latch;
+	float h, flat, lift = 0.0f, want = 0.0f, dt;
+	float low[2], ground[2] = { 0.0f, 0.0f };
+	qboolean has[2] = { false, false };
 	int k, i;
 
 	if( noik < 0 )
+	{
 		noik = gEngfuncs.Sys_CheckParm( "-gcnofootik" ) ? 1 : 0;
+		noslope = gEngfuncs.Sys_CheckParm( "-gcnofootslope" ) ? 1 : 0;
+	}
 	if( noik || !l )
 		return;
 	h = R_GXFilmFootHeight( l->gait > 0 ? l->gait : e->curstate.sequence );
 	if( h <= 0.0f )
 		return;
 	R_GXFilmLegsIndex( );
-	floor = g_studio.rotationmatrix[2][3] - h + FILM_FOOT_CLEAR;
+	flat = g_studio.rotationmatrix[2][3] - h;
 	for( k = 0; k < 2; k++ )
 	{
-		float low = 1e9f, d;
+		vec3_t at;
 
+		low[k] = 1e9f;
 		if( film_legs.foot[k] >= 0 )
-			low = Q_min( low, g_studio.bonestransform[film_legs.foot[k]][2][3] );
+			low[k] = Q_min( low[k], g_studio.bonestransform[film_legs.foot[k]][2][3] );
 		if( film_legs.toe[k] >= 0 )
-			low = Q_min( low, g_studio.bonestransform[film_legs.toe[k]][2][3] );
-		d = floor - low;
-		if( low > 1e8f || d <= 0.05f || d > FILM_FOOT_MAX )
+			low[k] = Q_min( low[k], g_studio.bonestransform[film_legs.toe[k]][2][3] );
+		if( noslope || r_film_footslope.value == 0.0f || low[k] > 1e8f || film_legs.foot[k] < 0 )
+			continue;
+		Matrix3x4_OriginFromMatrix( g_studio.bonestransform[film_legs.foot[k]], at );
+		has[k] = R_GXFilmGroundUnder( at, flat, &ground[k] );
+		if( has[k] && low[k] - flat < FILM_SLOPE_PLANTED && ground[k] < flat )
+			want = Q_max( want, flat - ground[k] );
+	}
+	want = Q_min( want, Q_min( FILM_SLOPE_DROP_MAX, h * 0.45f ));
+
+	/* ease the hips: a stride trades the planted foot every half second */
+	dt = (float)g_studio.time - l->groundtime;
+	if( l->groundtime <= 0.0f || dt < 0.0f || dt > 0.5f )
+		l->drop = want;
+	else if( l->drop < want )
+		l->drop = Q_min( want, l->drop + FILM_SLOPE_RATE * dt );
+	else
+		l->drop = Q_max( want, l->drop - FILM_SLOPE_RATE * dt );
+	l->groundtime = (float)g_studio.time;
+
+	if( l->drop > 0.0f )
+	{
+		for( i = 0; i < m_pStudioHeader->numbones; i++ )
+		{
+			g_studio.bonestransform[i][2][3] -= l->drop;
+			g_studio.lighttransform[i][2][3] -= l->drop;
+		}
+		low[0] -= l->drop;
+		low[1] -= l->drop;
+	}
+
+	for( k = 0; k < 2; k++ )
+	{
+		const float floor = ( has[k] ? ground[k] : flat ) + FILM_FOOT_CLEAR;
+		const float d = floor - low[k];
+
+		if( low[k] > 1e8f || d <= 0.05f || d > FILM_FOOT_MAX )
 			continue;
 		if( !R_GXFilmFootIK( k, d ))
 			lift = Q_max( lift, d );

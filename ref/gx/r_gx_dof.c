@@ -390,13 +390,24 @@ static struct
 
 qboolean R_GXHazeActive( void )
 {
-	if( Q_strncmp( r_haze.string, haze.spec, sizeof( haze.spec ) - 1 ))
+	static cvar_t *cine_haze_cv;
+	static int haze_logs;
+	static float haze_logged;
+	const char *src = r_haze.string;
+
+	/* a film shot's haze= keys (cl_cine.c) win over r_haze while it plays */
+	if( !cine_haze_cv )
+		cine_haze_cv = gEngfuncs.pfnGetCvarPointer( "cine_haze" );
+	if( cine_haze_cv && cine_haze_cv->string && cine_haze_cv->string[0] )
+		src = cine_haze_cv->string;
+	if( Q_strncmp( src, haze.spec, sizeof( haze.spec ) - 1 ))
 	{
+		const qboolean was = haze.on;
 		float v[5] = { 0, 0, 150, 156, 160 };
 		char *p;
 		int n;
 
-		Q_strncpy( haze.spec, r_haze.string, sizeof( haze.spec ));
+		Q_strncpy( haze.spec, src, sizeof( haze.spec ));
 		p = haze.spec;
 		for( n = 0; n < 5; n++ )
 		{
@@ -415,8 +426,15 @@ qboolean R_GXHazeActive( void )
 		haze.col.g = (u8)bound( 0.0f, v[3], 255.0f );
 		haze.col.b = (u8)bound( 0.0f, v[4], 255.0f );
 		haze.col.a = 255;
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: haze %s start=%.0f end=%.0f colour=%u,%u,%u\n",
-			haze.on ? "on" : "off", haze.start, haze.end, haze.col.r, haze.col.g, haze.col.b );
+		/* a rolling haze changes every frame: log the switches, the first few, and each
+		 * time the start has moved a tenth since the last line */
+		if( haze.on != was || haze_logs < 4 || fabsf( haze.start - haze_logged ) >= 0.1f * Q_max( haze_logged, 100.0f ))
+		{
+			haze_logs++;
+			haze_logged = haze.start;
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: haze %s start=%.0f end=%.0f colour=%u,%u,%u\n",
+				haze.on ? "on" : "off", haze.start, haze.end, haze.col.r, haze.col.g, haze.col.b );
+		}
 	}
 	/* a MOHAA far plane is the map's own fog and wins */
 	return haze.on && R_GXMapFarplane() <= 0.0f;

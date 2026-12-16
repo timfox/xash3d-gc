@@ -101,6 +101,9 @@ int Cine_ParsePath( cine_path_t *path, const char *text, char *err, size_t errle
 		{
 			k.focus = path->keys[path->count - 1].focus;
 			k.blur = path->keys[path->count - 1].blur;
+			k.haze_set = path->keys[path->count - 1].haze_set;
+			k.haze_on = path->keys[path->count - 1].haze_on;
+			memcpy( k.haze, path->keys[path->count - 1].haze, sizeof( k.haze ));
 		}
 		{
 			const char *rest = line + consumed;
@@ -123,6 +126,48 @@ int Cine_ParsePath( cine_path_t *path, const char *text, char *err, size_t errle
 					}
 					if( is_focus ) k.focus = v;
 					else k.blur = v;
+				}
+				else if( !strncmp( tok, "haze=", 5 ))
+				{
+					float v[5] = { 0.0f, 0.0f, 150.0f, 156.0f, 160.0f };
+					const char *p = tok + 5;
+					int nv = 0, bad = 0;
+
+					k.haze_set = 1;
+					if( !strcmp( p, "off" ))
+						k.haze_on = 0;
+					else
+					{
+						while( nv < 5 )
+						{
+							char *end;
+
+							v[nv] = strtof( p, &end );
+							if( end == p )
+							{
+								bad = 1;
+								break;
+							}
+							nv++;
+							p = end;
+							if( *p == ',' && nv < 5 )
+								p++;
+							else
+								break;
+						}
+						if( *p || ( nv != 2 && nv != 5 ) || v[0] < 0.0f || v[1] <= v[0] )
+							bad = 1;
+						for( n = 2; n < 5; n++ )
+							if( v[n] < 0.0f || v[n] > 255.0f )
+								bad = 1;
+						if( bad )
+						{
+							Cine_Err( err, errlen, lineno, "haze= wants start,end or start,end,r,g,b (0..255), or off" );
+							return 0;
+						}
+						k.haze_on = 1;
+						memcpy( k.haze, v, sizeof( k.haze ));
+					}
 				}
 				else if( !mode[0] && strlen( tok ) < sizeof( mode ))
 					strcpy( mode, tok );
@@ -330,6 +375,39 @@ int Cine_SampleLens( const cine_path_t *path, float t, float *focus, float *blur
 	}
 	if( focus ) *focus = f;
 	if( blur ) *blur = b;
+	return 1;
+}
+
+int Cine_SampleHaze( const cine_path_t *path, float t, float haze[5] )
+{
+	const cine_key_t *k0, *k1;
+	float s;
+	int i;
+
+	if( !path || path->count < 1 )
+		return 0;
+	if( path->count == 1 || t <= path->keys[0].t )
+		k0 = k1 = &path->keys[0];
+	else if( t >= path->keys[path->count - 1].t )
+		k0 = k1 = &path->keys[path->count - 1];
+	else
+	{
+		for( i = 0; i < path->count - 2; i++ )
+			if( t < path->keys[i + 1].t )
+				break;
+		k0 = &path->keys[i];
+		k1 = &path->keys[i + 1];
+	}
+	if( !k0->haze_on )
+		return 0;
+	s = 0.0f;
+	if( k1 != k0 && k1->haze_on && k0->mode != CINE_HOLD )
+	{
+		s = ( t - k0->t ) / ( k1->t - k0->t );
+		s = s * s * ( 3.0f - 2.0f * s );	// fog rolls in and settles
+	}
+	for( i = 0; i < 5; i++ )
+		haze[i] = k0->haze[i] + ( k1->haze[i] - k0->haze[i] ) * s;
 	return 1;
 }
 
