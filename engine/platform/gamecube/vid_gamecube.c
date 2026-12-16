@@ -14281,6 +14281,20 @@ qboolean GC_WorldDLShotMarkPos( float *out )
 	return true;
 }
 
+/* Underwater veil for maps without packed water faces (ref/gx/r_gx_world.c
+ * R_GXDrawUnderwaterFog). The lean listen client has no world physent and no
+ * water level, so ask the server's world hull; on a remote client this is
+ * simply false. */
+qboolean GC_EyeInWater( const float *org )
+{
+	int cont;
+
+	if( !org || !SV_Active() || !sv.worldmodel )
+		return false;
+	cont = SV_TruePointContents( org );
+	return cont == CONTENTS_WATER || cont == CONTENTS_SLIME || cont == CONTENTS_LAVA;
+}
+
 int GC_WorldDLStickyShotMarkCount( void )
 {
 	return gc_wd_sticky_count;
@@ -14380,11 +14394,11 @@ static void GC_CapFacesSeedLeanDecals( const float *org )
 				}
 			}
 		}
+		/* No surface in reach: leave no mark. The old fallback put a flat
+		 * quad 96 units out along the view, which on Battleship Row hung
+		 * in the sky as a dark slab in front of the AA gunner. */
 		if( !hit )
-		{
-			VectorMA( org, 96.0f, dir, pos );
-			tr.fraction = 1.0f;
-		}
+			return;
 	}
 	tex = CL_GCEnsureLeanShotDecal();
 	if( tex <= 0 )
@@ -18576,6 +18590,11 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 		if( ( Sys_CheckParm( "-gcnewgame" ) || Sys_CheckParm( "-gcworldrender" ))
 			&& GC_UseGxWorldDraw() )
 			CL_GameCubeLeanEmitBrushEntities();
+		{
+			/* Pearl Harbor air raid aircraft cards (cl_frame.c): sprite edicts no list above carries */
+			extern void CL_GameCubeEmitRaidSprites( void );
+			CL_GameCubeEmitRaidSprites();
+		}
 		GC_ProfMark( "render: lean entity emit" );
 		ref.dllFuncs.GL_RenderFrame( &rvp );
 		GC_ProfMark( "render: GL_RenderFrame after world" );

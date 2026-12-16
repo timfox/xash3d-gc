@@ -2174,6 +2174,87 @@ static cl_entity_t *CL_GCLeanWallPool( void )
 }
 
 extern byte sv_gc_muzzleflash[MAX_CLIENTS + 1];
+/* Pearl Harbor air raid (dod-gc claude/ph-gameplay, src/dod_airraid.cpp): the lean listen path rebuilds the scene
+ * from edicts and only knows brush and studio entities, so the raid's aircraft cards (ph_strafer, sprite models)
+ * and any film_imposter cards are submitted here from the client sprite cache, like the film's lean sprites. */
+#include <ogc/system.h>
+void CL_GameCubeEmitRaidSprites( void )
+{
+	/* 6 aircraft, up to 6 AA guns and Wheeler's flight line of parked fighters */
+	static cl_entity_t pool[28];
+	static int previous_count = -1, previous_seen = -1;
+	static qboolean raid_cards_loaded;
+	int count = 0, seen = 0, nosprite = 0, badsprite = 0, rejected = 0;
+
+	static int entry_logs;
+	if( entry_logs < 3 )
+	{
+		entry_logs++;
+		SYS_Report( "Xash3D GameCube: raid sprites entry sv=%d cls=%d ents=%d\n", SV_Active(), cls.state, svgame.numEntities );
+	}
+	if( !SV_Active())
+		return;
+	for( int e = svs.maxclients + 1; e < svgame.numEntities && count < (int)ARRAYSIZE( pool ); e++ )
+	{
+		edict_t *ed = SV_EdictNum( e );
+		cl_entity_t *ent;
+		model_t *sprite;
+		const char *cn;
+
+		if( !SV_IsValidEdict( ed ) || !ed->v.modelindex || FBitSet( ed->v.effects, EF_NODRAW ))
+			continue;
+		cn = SV_GetString( ed->v.classname );
+		if( Q_strcmp( cn, "ph_strafer" ) && Q_strcmp( cn, "film_imposter" ) && Q_strcmp( cn, "ph_aa_gun" )
+			&& Q_strcmp( cn, "ph_parked_plane" ))
+			continue;
+		/* Load all three aircraft cards together when the first plane shows: a later kind (Val, Kate) loaded
+		 * mid-raid drew from a stale texture, and loading them at map start lost their alpha test in Dolphin. */
+		if( !raid_cards_loaded && !Q_strcmp( cn, "ph_strafer" ))
+		{
+			raid_cards_loaded = true;
+			for( int i = 1; i < MAX_MODELS && sv.model_precache[i][0]; i++ )
+			{
+				if( Q_stristr( sv.model_precache[i], "ph_aircraft_" ))
+				{
+					model_t *m = CL_LoadClientSprite( sv.model_precache[i] );
+					SYS_Report( "Xash3D GameCube: raid card preload %s %s\n", sv.model_precache[i], m ? "ok" : "FAILED" );
+				}
+			}
+		}
+		seen++;
+		sprite = CL_LoadClientSprite( SV_GetString( ed->v.model ));
+		if( !sprite || sprite->type != mod_sprite || !sprite->cache.data )
+		{
+			if( !sprite ) nosprite++; else badsprite++;
+			continue;
+		}
+		ent = &pool[count];
+		memset( ent, 0, sizeof( *ent ));
+		ent->index = e;
+		ent->model = sprite;
+		VectorCopy( ed->v.origin, ent->origin );
+		VectorCopy( ed->v.angles, ent->angles );
+		VectorCopy( ent->origin, ent->curstate.origin );
+		VectorCopy( ent->angles, ent->curstate.angles );
+		ent->curstate.frame = ed->v.frame;
+		ent->curstate.scale = ed->v.scale;
+		ent->curstate.rendermode = ed->v.rendermode;
+		ent->curstate.renderamt = (int)ed->v.renderamt;
+		ent->curstate.modelindex = ed->v.modelindex;
+		ent->curstate.entityType = ENTITY_NORMAL;
+		ent->prevstate = ent->curstate;
+		if( ref.dllFuncs.R_AddEntity( ent, ET_NORMAL ))
+			count++;
+		else
+			rejected++;
+	}
+	if( count != previous_count || seen != previous_seen )
+	{
+		SYS_Report( "Xash3D GameCube: lean raid sprites submitted=%d seen=%d nosprite=%d bad=%d rejected=%d\n", count, seen, nosprite, badsprite, rejected );
+		previous_count = count;
+		previous_seen = seen;
+	}
+}
 
 void CL_GameCubeLeanEmitBrushEntities( void )
 {
@@ -3799,6 +3880,14 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 				clgame.viewent.model = NULL;
 				clgame.viewent.curstate.modelindex = 0;
 			}
+			/* A sprite view model (the Pearl Harbor AA gun's M2 card) is
+			 * drawn by the HUD pass (cl_game.c CL_GCDrawSpriteViewModel):
+			 * drop the studio gun, or the Thompson stayed in view under it. */
+			if( held && held->type == mod_sprite && clgame.viewent.model )
+			{
+				clgame.viewent.model = NULL;
+				clgame.viewent.curstate.modelindex = 0;
+			}
 			if( held && held->type == mod_studio && held->cache.data
 				&& clgame.viewent.model != held )
 			{
@@ -3834,9 +3923,13 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 		 * the world (the monastery stairs, the church). */
 		if( 0 )
 #else
-		if( !clgame.viewent.model
+		/* not while the held "weapon" is a sprite view model (the Pearl Harbor
+		 * M2 card): the last studio gun came back under it whenever it fired */
+		if(( !clgame.viewent.model
 			|| clgame.viewent.model->type != mod_studio
 			|| !clgame.viewent.model->cache.data )
+			&& !( cl.local.viewmodel > 0 && CL_ModelHandle( cl.local.viewmodel )
+				&& CL_ModelHandle( cl.local.viewmodel )->type == mod_sprite ))
 #endif
 		{
 			const char *vpath = Mod_GCLandmarkViewModelPath();

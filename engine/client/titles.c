@@ -536,7 +536,7 @@ static qboolean CL_GCCreditsFontTextureOk( const cl_font_t *font )
 		|| tex == ref.dllFuncs.GL_FindTexture( "#gc_aram_hudfont" ));
 }
 
-static void CL_GCHudTextEnsureFont( void )
+void CL_GCHudTextEnsureFont( void )
 {
 	cl_font_t *font = &cls.creditsFont;
 	static double next_retry;
