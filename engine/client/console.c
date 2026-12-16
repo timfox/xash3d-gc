@@ -52,7 +52,12 @@ static qboolean g_messagemode_privileged = true;
 #if XASH_LOW_MEMORY
 #define CON_NUMFONTS	1		// do not load different font textures
 #define CON_TEXTSIZE	32768	// max scrollback buffer characters in console (32 kb)
+#if XASH_GAMECUBE
+// the line table is one boot allocation; at 2048 lines it is 48 KiB and does not fit
+#define CON_MAXLINES	512	// max scrollback buffer lines in console
+#else
 #define CON_MAXLINES	2048	// max scrollback buffer lines in console
+#endif
 #else
 #define CON_NUMFONTS	3	// maxfonts
 #define CON_TEXTSIZE	1048576	// max scrollback buffer characters in console (1 Mb)
