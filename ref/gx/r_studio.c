@@ -4717,17 +4717,6 @@ void R_DrawStudioModel( cl_entity_t *e )
 	{
 		cl_entity_t *parent = CL_GetEntityByIndex( e->curstate.aiment );
 
-		/* The weapon the local player holds follows his body (aiment = the player).  In first person only the viewmodel is
-		 * seen: drawing the held weapon's world model put a white crowbar hook next to the gun. */
-		if( e->curstate.aiment == gp_cl->viewentity )		/* the body we are looking out of */
-		{
-#if XASH_GAMECUBE
-			if( gx_studio )
-				R_GXStudioEnd();
-#endif
-			return;
-		}
-
 		if( !parent || !parent->model || parent->model->type != mod_studio )
 		{
 #if XASH_GAMECUBE
