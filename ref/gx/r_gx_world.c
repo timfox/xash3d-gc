@@ -6775,6 +6775,19 @@ static struct
 	float	speed, drag, stop, start;	/* the swing: degrees a second at start, lost at drag a second, until stop degrees */
 } gc_prop_hinge[GC_PROP_HINGES];
 static int gc_prop_nhinge;
+/* Props the game code carries and sets down (Lost Coast: the candlestick
+ * the player picks up and wedges into the headcrab gun's bolt). The prop
+ * stays the renderer's; it is drawn where the game says. */
+#define GC_PROP_POSES	4
+static struct
+{
+	float	at[3];	/* where the map placed it: the key */
+	int	inst;	/* + 1, 0 = free */
+	float	org[3], ang[3];
+	s16	half[3];	/* its box, half sizes */
+	s16	lo;	/* box bottom below the origin */
+} gc_prop_pose[GC_PROP_POSES];
+static int gc_prop_npose;
 /* Pack v7: per-face prop lighting. Every vertex carries an index into 256
  * octahedral directions (the table lostcoast-gc tools/bake_lostcoast_props.py
  * also builds), and every instance three display-space colours taken from
@@ -7050,6 +7063,8 @@ static void R_GXPropMapCheck( void )
 	gc_prop_ninst = 0;
 	gc_prop_nmodels = 0;
 	gc_prop_nhinge = 0;
+	gc_prop_npose = 0;
+	memset( gc_prop_pose, 0, sizeof( gc_prop_pose ));
 	R_GXPropTablesReset();
 	memset( gc_prop_hinge, 0, sizeof( gc_prop_hinge ));
 	R_GXPropCacheHeapFree();
@@ -8427,6 +8442,84 @@ void GC_PropHinge( const float *pivot, float speed, float drag, float stop, floa
 	gc_prop_hinge[h].start = start;
 }
 
+/* Draw the placed prop nearest 'at' (within 24 units of its origin) at
+ * org with Source angles ang (degrees) from now on. The first call picks
+ * the prop; later ones with the same 'at' move it. */
+void GC_PropPose( const float *at, const float *org, const float *ang )
+{
+	int i, p = -1;
+	gc_prop_inst_t *in;
+
+	if( gc_prop_state != 1 || !at || !org || !ang )
+		return;
+	for( i = 0; i < GC_PROP_POSES; i++ )
+	{
+		if( gc_prop_pose[i].inst && VectorCompare( gc_prop_pose[i].at, at ))
+		{
+			p = i;
+			break;
+		}
+	}
+	if( p < 0 )
+	{
+		int best = -1;
+		float bestd = 24.0f * 24.0f;
+
+		for( p = 0; p < GC_PROP_POSES && gc_prop_pose[p].inst; p++ );
+		if( p == GC_PROP_POSES )
+			return;
+		for( i = 0; i < gc_prop_ninst; i++ )
+		{
+			const float dx = (float)gc_prop_inst[i].org[0] - at[0], dy = (float)gc_prop_inst[i].org[1] - at[1];
+			const float dz = (float)gc_prop_inst[i].org[2] - at[2], d = dx * dx + dy * dy + dz * dz;
+
+			if( d < bestd )
+			{
+				best = i;
+				bestd = d;
+			}
+		}
+		if( best < 0 )
+		{
+			gEngfuncs.Con_Reportf( S_WARN "Xash3D GameCube: no prop at %.0f %.0f %.0f to carry\n", at[0], at[1], at[2] );
+			return;
+		}
+		in = &gc_prop_inst[best];
+		gc_prop_pose[p].inst = best + 1;
+		VectorCopy( at, gc_prop_pose[p].at );
+		{
+			/* the box as a sphere round the origin: right at any angle */
+			float r = 0.0f;
+			int k;
+
+			for( k = 0; k < 3; k++ )
+			{
+				const float e = Q_max( fabsf( (float)in->mins[k] - (float)in->org[k] ), fabsf( (float)in->maxs[k] - (float)in->org[k] ));
+				r += e * e;
+			}
+			r = sqrtf( r ) + 1.0f;
+			gc_prop_pose[p].half[0] = gc_prop_pose[p].half[1] = gc_prop_pose[p].half[2] = (s16)r;
+		}
+		gc_prop_npose++;
+		/* (a carried prop is drawn on its own, never from a far cell) */
+		if( gc_prop_ncells )
+			gc_prop_cellof[best] = GC_PROP_CELL_NONE;
+	}
+	in = &gc_prop_inst[gc_prop_pose[p].inst - 1];
+	VectorCopy( org, gc_prop_pose[p].org );
+	VectorCopy( ang, gc_prop_pose[p].ang );
+	for( i = 0; i < 3; i++ )
+	{
+		in->mins[i] = (s16)( org[i] - gc_prop_pose[p].half[i] );
+		in->maxs[i] = (s16)( org[i] + gc_prop_pose[p].half[i] );
+	}
+	/* its light is sampled again where it now stands */
+	in->pad &= ~0xffu;
+#ifdef GC_PROP_VIS_ALL
+	gc_prop_visnode[gc_prop_pose[p].inst - 1] = GC_PROP_VIS_ALL;
+#endif
+}
+
 static int R_GXPropEmitReal( const gc_prop_inst_t *in )
 {
 	float mid[3], org[3];
@@ -8474,6 +8567,28 @@ static int R_GXPropEmitReal( const gc_prop_inst_t *in )
 	org[0] = (float)in->org[0];
 	org[1] = (float)in->org[1];
 	org[2] = (float)in->org[2];
+	if( gc_prop_npose )
+	{
+		int q;
+
+		for( q = 0; q < GC_PROP_POSES; q++ )
+		{
+			if( gc_prop_pose[q].inst == ( in - gc_prop_inst ) + 1 )
+			{
+				const float kd = 3.14159265f / 180.0f;
+
+				gc_prop_cur_light = gc_prop_light[in - gc_prop_inst];
+				gc_prop_tex_far = cover2 < 0.30f * 0.30f;
+				gc_prop_cur_scale = gc_prop_v9 ? gc_prop_scale_of[in->model >> 8] : 1.0f;
+				q = R_GXPropEmitModel( in->model & 0xffu, gc_prop_pose[q].org, gc_prop_pose[q].ang[0] * kd,
+					gc_prop_pose[q].ang[1] * kd, gc_prop_pose[q].ang[2] * kd, r_gx_mirror || cover2 < gc_prop_far_cover * gc_prop_far_cover );
+				gc_prop_cur_scale = 1.0f;
+				gc_prop_cur_light = NULL;
+				gc_prop_tex_far = false;
+				return q;
+			}
+		}
+	}
 	if( gc_prop_nhinge )
 	{
 		int h;

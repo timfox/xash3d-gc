@@ -1,0 +1,544 @@
+From 4cf1e3426c90189da74bcb2c573eff96a889175f Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Tue, 15 Dec 2026 20:31:16 -0800
+Subject: [PATCH] Lost Coast: the headcrab gun's bolt, shell trains, carried
+ props, shakes and blasts
+
+lc_train runs a func_tracktrain along its path_tracks firing OnPass;
+lc_gunbolt takes thruster_gun's inputs and fires the bolt triggers' touches;
+lc_carry lets the player pick up a small prop with use and wedge it in the
+bolt's track, which jams the gun as in retail. lc_io gains CancelPending.
+lc_fx: env_shake and env_explosion from the map's I/O.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 473 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 471 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 14e9608c..266cfe3c 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -2818,7 +2818,7 @@ static short		g_ioTimes[LCIO_MAX_OUTS];	// fires left; -1 for ever
+ typedef struct
+ {
+ 	float		time;
+-	unsigned short	out;
++	unsigned short	out, src;	// src: the entity whose output it is (CancelPending)
+ } lcio_ev_t;
+ 
+ class CLCIO : public CBaseEntity
+@@ -2831,12 +2831,12 @@ public:
+ 	void Fire( int node, const char *output );
+ 	int Find( const char *name, int nth = 0 );
+ 	const char *Str( unsigned short s );
++	void Input( int n, const char *in, const char *par );
+ private:
+ 	BOOL Load( void );
+ 	void Get( unsigned int off, void *dst, int n );
+ 	void Out( int i, lcio_out_t *o ) { Get( m_offOut + i * sizeof( lcio_out_t ), o, sizeof( *o )); }
+ 	void Deliver( int out );
+-	void Input( int n, const char *in, const char *par );
+ 	void Trigger( int n, CBaseEntity *pl );
+ 	string_t	m_iszFile;
+ 	BOOL		m_bLoaded, m_bStarted;
+@@ -3012,6 +3012,7 @@ void CLCIO::Fire( int n, const char *output )
+ 		}
+ 		m_queue[m_nQueue].time = gpGlobals->time + o.delay;
+ 		m_queue[m_nQueue].out = i;
++		m_queue[m_nQueue].src = n;
+ 		m_nQueue++;
+ 	}
+ 	static int s_logs;
+@@ -3097,6 +3098,18 @@ void CLCIO::Input( int n, const char *in, const char *par )
+ 	}
+ 	if( node->done )
+ 		return;
++	if( !strcmp( in, "cancelpending" ))
++	{
++		// CEventQueue::CancelEvents: what this entity's outputs still have
++		// waiting on the queue is dropped
++		int k, j;
++
++		for( k = j = 0; k < m_nQueue; k++ )
++			if( m_queue[k].src != n )
++				m_queue[j++] = m_queue[k];
++		m_nQueue = j;
++		return;
++	}
+ 	if( !strcmp( in, "enable" ) || !strcmp( in, "turnon" ))
+ 	{
+ 		node->off = FALSE;
+@@ -3593,6 +3606,456 @@ BOOL CLCMaker::Input( const char *in, const char *par )
+ 	return TRUE;
+ }
+ 
++//=========================================================
++// lc_train: a func_tracktrain the map's I/O drives (the headcrab gun's
++// shell feed). It runs from path_track to path_track at the speed the last
++// one set (startspeed until then) and fires each one's OnPass as it gets
++// there; Stop and Resume / StartForward as Source's. Nothing is drawn: the
++// trains are rendermode 10, what they carry is the map's prop_dynamics.
++//=========================================================
++#define LC_TRAIN_PATH	16
++
++class CLCTrain : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void KeyValue( KeyValueData *pkvd );
++	void EXPORT TrainThink( void );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par );
++private:
++	char	m_name[LC_TRAIN_PATH][32];
++	float	m_pos[LC_TRAIN_PATH][4];	// xyz, speed
++	int	m_n, m_at, m_next;
++	BOOL	m_bLoop, m_bMoving;
++	float	m_flSpeed, m_flLast;
++	Vector	m_vecPos;
++};
++LINK_ENTITY_TO_CLASS( lc_train, CLCTrain )
++
++void CLCTrain::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_path" ))
++	{
++		const char *p = pkvd->szValue;
++		int n;
++
++		for( m_n = 0; m_n < LC_TRAIN_PATH && sscanf( p, " %31s %f %f %f %f%n", m_name[m_n], &m_pos[m_n][0],
++			&m_pos[m_n][1], &m_pos[m_n][2], &m_pos[m_n][3], &n ) == 5; m_n++ )
++		{
++			p += n;
++			while( *p == ';' || *p == ' ' )
++				p++;
++		}
++	}
++	else if( FStrEq( pkvd->szKeyName, "lc_loop" ))
++		m_bLoop = atoi( pkvd->szValue ) != 0;
++	else if( FStrEq( pkvd->szKeyName, "lc_speed" ))
++		m_flSpeed = atof( pkvd->szValue );
++	else
++	{
++		CBaseEntity::KeyValue( pkvd );
++		return;
++	}
++	pkvd->fHandled = TRUE;
++}
++
++void CLCTrain::Spawn( void )
++{
++	pev->solid = SOLID_NOT;
++	pev->movetype = MOVETYPE_NONE;
++	pev->effects |= EF_NODRAW;
++	if( m_flSpeed <= 0 )
++		m_flSpeed = 100;
++	if( m_n )
++		m_vecPos = Vector( m_pos[0][0], m_pos[0][1], m_pos[0][2] );
++	m_at = 0;
++	m_next = m_n > 1 ? 1 : 0;
++	SetThink( &CLCTrain::TrainThink );
++	pev->nextthink = gpGlobals->time + 0.1f;
++}
++
++BOOL CLCTrain::Input( const char *in, const char *par )
++{
++	if( !strcmp( in, "startforward" ) || !strcmp( in, "resume" ))
++		m_bMoving = m_next != m_at;
++	else if( !strcmp( in, "stop" ))
++		m_bMoving = FALSE;
++	else if( !strcmp( in, "toggle" ))
++		m_bMoving = !m_bMoving && m_next != m_at;
++	else if( !strcmp( in, "setspeed" ) || !strcmp( in, "setspeedreal" ))
++		m_flSpeed = atof( par );
++	else
++		return FALSE;
++	m_flLast = gpGlobals->time;
++	return TRUE;
++}
++
++void CLCTrain::TrainThink( void )
++{
++	float dt = gpGlobals->time - m_flLast;
++
++	m_flLast = gpGlobals->time;
++	pev->nextthink = gpGlobals->time + 0.05f;
++	if( !m_bMoving || m_n < 2 )
++		return;
++	Vector to = Vector( m_pos[m_next][0], m_pos[m_next][1], m_pos[m_next][2] ) - m_vecPos;
++	float d = to.Length(), step = m_flSpeed * ( dt > 0.25f ? 0.25f : dt );
++
++	if( d > step )
++	{
++		m_vecPos = m_vecPos + to * ( step / d );
++		return;
++	}
++	m_vecPos = Vector( m_pos[m_next][0], m_pos[m_next][1], m_pos[m_next][2] );
++	m_at = m_next;
++	if( m_pos[m_at][3] > 0 )
++		m_flSpeed = m_pos[m_at][3];
++	m_next = m_at + 1 < m_n ? m_at + 1 : ( m_bLoop ? 0 : m_at );
++	if( m_next == m_at )
++		m_bMoving = FALSE;
++	ALERT( at_console, "Lost Coast: %s passes %s\n", STRING( pev->targetname ), m_name[m_at] );
++	LC_IOFire( m_name[m_at], "onpass" );
++}
++
++//=========================================================
++// lc_gunbolt: the headcrab gun's bolt (func_physbox physbox_gunbolt on a
++// phys_slideconstraint, pushed up by phys_thruster thruster_gun). This
++// entity takes the thruster's name and inputs. Activated, the bolt is
++// pushed up its track into trigger_gunboltaction_top; deactivated, it falls
++// back into trigger_gunboltaction_bottom; the map's relays run the gun off
++// those touches. A prop wedged into the track (lc_carry) holds it: no touch
++// comes, and the map's eight second buffer breaks the gun. The bolt's brush
++// is baked into the world and does not move yet.
++//=========================================================
++class CLCGunBolt : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void KeyValue( KeyValueData *pkvd );
++	void EXPORT BoltThink( void );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par );
++	BOOL InSlot( const Vector &at ) const;
++	Vector SlotFloor( void ) const;
++	void Jam( void );
++	BOOL Jammed( void ) const { return m_bJam; }
++private:
++	char	m_top[40], m_bottom[40];
++	float	m_slot[6], m_flRise;
++	BOOL	m_bJam, m_bUp, m_bOn, m_bDead;
++	float	m_flAt;
++	int	m_iPending;	// 1 top touch due, 2 bottom touch due
++	float	m_flTest;
++};
++LINK_ENTITY_TO_CLASS( lc_gunbolt, CLCGunBolt )
++static CLCGunBolt *g_lcBolt;
++
++void CLCGunBolt::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_top" ))
++		strncpy( m_top, pkvd->szValue, sizeof( m_top ) - 1 );
++	else if( FStrEq( pkvd->szKeyName, "lc_bottom" ))
++		strncpy( m_bottom, pkvd->szValue, sizeof( m_bottom ) - 1 );
++	else if( FStrEq( pkvd->szKeyName, "lc_rise" ))
++		m_flRise = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_slot" ))
++		sscanf( pkvd->szValue, "%f %f %f %f %f %f", &m_slot[0], &m_slot[1], &m_slot[2], &m_slot[3], &m_slot[4], &m_slot[5] );
++	else
++	{
++		CBaseEntity::KeyValue( pkvd );
++		return;
++	}
++	pkvd->fHandled = TRUE;
++}
++
++void CLCGunBolt::Spawn( void )
++{
++	pev->solid = SOLID_NOT;
++	pev->movetype = MOVETYPE_NONE;
++	pev->effects |= EF_NODRAW;
++	if( m_flRise <= 0 )
++		m_flRise = 450;
++	g_lcBolt = this;
++	// a probe with nobody at the controls: the gun starts at once
++	m_flTest = LC_BootSwitch( "lcbolttest" ) ? gpGlobals->time + 5.0f : 0.0f;
++	SetThink( &CLCGunBolt::BoltThink );
++	pev->nextthink = gpGlobals->time + 0.1f;
++}
++
++BOOL CLCGunBolt::InSlot( const Vector &at ) const
++{
++	return at.x >= m_slot[0] && at.y >= m_slot[1] && at.z >= m_slot[2] - 48
++		&& at.x <= m_slot[3] && at.y <= m_slot[4] && at.z <= m_slot[5];
++}
++
++Vector CLCGunBolt::SlotFloor( void ) const
++{
++	return Vector(( m_slot[0] + m_slot[3] ) * 0.5f, ( m_slot[1] + m_slot[4] ) * 0.5f, m_slot[2] + 8.0f );
++}
++
++void CLCGunBolt::Jam( void )
++{
++	if( m_bJam )
++		return;
++	m_bJam = TRUE;
++	m_iPending = 0; // the bolt meets the prop: no touch comes
++	ALERT( at_console, "Lost Coast: a prop is wedged in the gun's bolt\n" );
++}
++
++BOOL CLCGunBolt::Input( const char *in, const char *par )
++{
++	if( !strcmp( in, "activate" ))
++	{
++		m_bOn = TRUE;
++		// 400000 of thrust on the bolt: up the track in about half a second
++		if( !m_bJam && !m_bUp && !m_bDead )
++		{
++			m_iPending = 1;
++			m_flAt = gpGlobals->time + 0.5f;
++		}
++	}
++	else if( !strcmp( in, "deactivate" ))
++	{
++		m_bOn = FALSE;
++		// it falls the track's height under sv_gravity 600
++		if( !m_bJam && m_bUp && !m_bDead )
++		{
++			m_iPending = 2;
++			m_flAt = gpGlobals->time + sqrtf( 2.0f * m_flRise / 600.0f );
++		}
++	}
++	else if( !strcmp( in, "kill" ))
++	{
++		m_bDead = TRUE;
++		m_iPending = 0;
++	}
++	else
++		return FALSE;
++	return TRUE;
++}
++
++void CLCGunBolt::BoltThink( void )
++{
++	pev->nextthink = gpGlobals->time + 0.05f;
++	if( m_flTest > 0 && gpGlobals->time >= m_flTest && g_lcIO )
++	{
++		int n = g_lcIO->Find( "timer_gun" );
++
++		m_flTest = 0;
++		if( n >= 0 )
++		{
++			g_lcIO->Input( n, "enable", "" );
++			n = g_lcIO->Find( "relay_gunfire" );
++			if( n >= 0 )
++				g_lcIO->Input( n, "enable", "" );
++			ALERT( at_console, "Lost Coast: bolt probe: the gun's timer is on\n" );
++		}
++	}
++	if( !m_iPending || gpGlobals->time < m_flAt )
++		return;
++	if( m_iPending == 1 )
++	{
++		m_bUp = TRUE;
++		ALERT( at_console, "Lost Coast: the gun's bolt goes up\n" );
++		LC_IOFire( m_top, "onstarttouch" );
++	}
++	else
++	{
++		m_bUp = FALSE;
++		ALERT( at_console, "Lost Coast: the gun's bolt drops back\n" );
++		LC_IOFire( m_bottom, "onstarttouch" );
++	}
++	m_iPending = 0;
++}
++
++//=========================================================
++// lc_carry: a small physics prop the player can pick up with the use
++// button (Source lets +use carry what the gravity gun can) and set down;
++// set down in the gun's bolt track, it wedges there and jams the gun. The
++// prop is the renderer's (GC_PropPose draws it where the player has it).
++//=========================================================
++extern "C" void GC_PropPose( const float *at, const float *org, const float *ang ) __attribute__(( weak ));
++
++class CLCCarry : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void EXPORT CarryThink( void );
++	void Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value );
++	int ObjectCaps( void ) { return FCAP_IMPULSE_USE | FCAP_DONT_SAVE; }
++	void SetDown( CBaseEntity *pl );
++private:
++	void Pose( const Vector &org, float yaw );
++	Vector	m_vecAt, m_vecAng;
++	BOOL	m_bHeld, m_bWedged;
++	float	m_flNextUse, m_flTest;
++};
++LINK_ENTITY_TO_CLASS( lc_carry, CLCCarry )
++
++void CLCCarry::Spawn( void )
++{
++	pev->solid = SOLID_NOT;
++	pev->movetype = MOVETYPE_NONE;
++	m_vecAt = pev->origin;
++	m_vecAng = pev->angles;
++	pev->effects |= EF_NODRAW;
++	// found by the player's use search (it looks at the box's middle)
++	UTIL_SetSize( pev, Vector( -8, -8, 0 ), Vector( 8, 8, 32 ));
++	UTIL_SetOrigin( pev, pev->origin );
++	m_flTest = LC_BootSwitch( "lcbolttest" ) ? gpGlobals->time + 30.0f : 0.0f;
++	SetThink( &CLCCarry::CarryThink );
++	pev->nextthink = gpGlobals->time + 0.5f;
++}
++
++void CLCCarry::Pose( const Vector &org, float yaw )
++{
++	float o[3] = { org.x, org.y, org.z }, a[3] = { m_vecAng.x, yaw, m_vecAng.z }, at[3] = { m_vecAt.x, m_vecAt.y, m_vecAt.z };
++
++	if( GC_PropPose )
++		GC_PropPose( at, o, a );
++	UTIL_SetOrigin( pev, org );
++}
++
++void CLCCarry::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value )
++{
++	if( !pActivator || !pActivator->IsPlayer() || m_bWedged || gpGlobals->time < m_flNextUse )
++		return;
++	m_flNextUse = gpGlobals->time + 0.4f;
++	if( m_bHeld )
++	{
++		SetDown( pActivator );
++		return;
++	}
++	m_bHeld = TRUE;
++	ALERT( at_console, "Lost Coast: the player picks up a prop at %.0f %.0f %.0f\n", pev->origin.x, pev->origin.y, pev->origin.z );
++	pev->nextthink = gpGlobals->time;
++}
++
++void CLCCarry::SetDown( CBaseEntity *pl )
++{
++	TraceResult tr;
++	Vector at = pev->origin;
++	float ground = pl->pev->origin.z - 36.0f;
++
++	m_bHeld = FALSE;
++	UTIL_TraceHull( at, at - Vector( 0, 0, 256 ), ignore_monsters, human_hull, ENT( pl->pev ), &tr );
++	// (no deeper than a step under his feet: the gun's pit has no floor in
++	// the stub's hulls)
++	if( !tr.fStartSolid && tr.flFraction < 1.0f && tr.vecEndPos.z - 36.0f > ground - 64.0f )
++		ground = tr.vecEndPos.z - 36.0f;
++	if( g_lcBolt && !g_lcBolt->Jammed() && ( g_lcBolt->InSlot( at ) || g_lcBolt->InSlot( Vector( at.x, at.y, ground ))))
++	{
++		// in the bolt's track: it wedges there, standing in the way
++		m_bWedged = TRUE;
++		Pose( g_lcBolt->SlotFloor(), m_vecAng.y );
++		g_lcBolt->Jam();
++		return;
++	}
++	Pose( Vector( at.x, at.y, ground ), pev->angles.y );
++	ALERT( at_console, "Lost Coast: the player sets the prop down at %.0f %.0f %.0f\n", at.x, at.y, ground );
++}
++
++void CLCCarry::CarryThink( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++	pev->nextthink = gpGlobals->time + ( m_bHeld ? 0.02f : 0.25f );
++	if( !pl )
++		return;
++	if( m_flTest > 0 && gpGlobals->time >= m_flTest && g_lcBolt && !g_lcBolt->Jammed())
++	{
++		// the bolt probe: the nearest prop to the gun is carried to it
++		CBaseEntity *other = NULL;
++		BOOL nearest = TRUE;
++		Vector slot = g_lcBolt->SlotFloor();
++
++		m_flTest = 0;
++		while(( other = UTIL_FindEntityByClassname( other, "lc_carry" )) != NULL )
++			if( other != this && ( other->pev->origin - slot ).Length() < ( pev->origin - slot ).Length())
++				nearest = FALSE;
++		if( nearest )
++		{
++			m_bHeld = TRUE;
++			UTIL_SetOrigin( pev, slot + Vector( 0, 0, 40 ));
++			SetDown( pl );
++			return;
++		}
++	}
++	if( !m_bHeld )
++		return;
++	if( !pl->IsAlive())
++	{
++		SetDown( pl );
++		return;
++	}
++	Vector fwd;
++	UTIL_MakeVectorsPrivate( Vector( 0, pl->pev->v_angle.y, 0 ), fwd, NULL, NULL );
++	Pose( pl->pev->origin + pl->pev->view_ofs + fwd * 44.0f - Vector( 0, 0, 30 ), pl->pev->v_angle.y + m_vecAng.y );
++}
++
++//=========================================================
++// lc_fx: an env_shake or env_explosion the map's I/O sets off. A shake is
++// the engine's own screen shake with the map's numbers; an explosion does
++// Source's radius damage (magnitude, radius magnitude * 2.5 unless the map
++// overrides it; spawnflag 1 no damage).
++//=========================================================
++class CLCFx : public CBaseEntity
++{
++public:
++	void Spawn( void ) { pev->solid = SOLID_NOT; pev->movetype = MOVETYPE_NONE; pev->effects |= EF_NODRAW; }
++	void KeyValue( KeyValueData *pkvd );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par );
++private:
++	BOOL	m_bShake, m_bGlobal;
++	float	m_flAmp, m_flFreq, m_flDur, m_flRadius;
++};
++LINK_ENTITY_TO_CLASS( lc_fx, CLCFx )
++
++void CLCFx::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_kind" ))
++		m_bShake = !strcmp( pkvd->szValue, "shake" );
++	else if( FStrEq( pkvd->szKeyName, "lc_amp" ))
++		m_flAmp = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_freq" ))
++		m_flFreq = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_dur" ))
++		m_flDur = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_radius" ))
++		m_flRadius = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_global" ))
++		m_bGlobal = atoi( pkvd->szValue ) != 0;
++	else
++	{
++		CBaseEntity::KeyValue( pkvd );
++		return;
++	}
++	pkvd->fHandled = TRUE;
++}
++
++BOOL CLCFx::Input( const char *in, const char *par )
++{
++	if( m_bShake && !strcmp( in, "startshake" ))
++	{
++		if( m_bGlobal )
++			UTIL_ScreenShakeAll( pev->origin, m_flAmp, m_flFreq, m_flDur );
++		else
++			UTIL_ScreenShake( pev->origin, m_flAmp, m_flFreq, m_flDur, m_flRadius );
++		ALERT( at_console, "Lost Coast: %s shakes (%g for %g s)\n", STRING( pev->targetname ), m_flAmp, m_flDur );
++		return TRUE;
++	}
++	if( !m_bShake && !strcmp( in, "explode" ))
++	{
++		if( !m_bGlobal && m_flAmp > 0 )
++			::RadiusDamage( pev->origin, pev, pev, m_flAmp, m_flRadius, CLASS_NONE, DMG_BLAST );
++		ALERT( at_console, "Lost Coast: %s explodes (%g, radius %g)\n", STRING( pev->targetname ), m_flAmp, m_flRadius );
++		return TRUE;
++	}
++	return FALSE;
++}
++
+ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ {
+ 	const char *cls = STRING( ent->pev->classname );
+@@ -3604,6 +4067,12 @@ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ 	}
+ 	if( !strcmp( cls, "monster_lc_maker" ))
+ 		return ((CLCMaker *)ent )->Input( in, par );
++	if( !strcmp( cls, "lc_train" ))
++		return ((CLCTrain *)ent )->Input( in, par );
++	if( !strcmp( cls, "lc_gunbolt" ))
++		return ((CLCGunBolt *)ent )->Input( in, par );
++	if( !strcmp( cls, "lc_fx" ))
++		return ((CLCFx *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "monster_lc_soldier" ))
+ 	{
+ 		if( !strcmp( in, "beginrappel" ))
+-- 
+2.53.0
+

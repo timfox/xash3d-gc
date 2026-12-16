@@ -2082,8 +2082,11 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite, 
 			 * as a whole file: the pool request below fails (a "mem FAIL FileSystem Pool" line and a texture-mip trim
 			 * on every map that loads one) and the streaming shrink at the end of the ladder is what serves it.
 			 * Take the shrink first for those. */
+			/* Also when the whole file would not fit the free heap with a margin (a 96 px film fireball,
+			 * 82 KiB, against 56 KiB free on dod_merderet): its frames are shrunk on load anyway. */
 			if( buf == NULL && gc_sprite_effect_load && type == SPR_CLIENT && GC_MapLoadMemoryOpt()
-				&& FS_FileSize( loadname, false ) > (fs_offset_t)( 128 * 1024 ))
+				&& ( FS_FileSize( loadname, false ) > (fs_offset_t)( 128 * 1024 )
+				|| (size_t)FS_FileSize( loadname, false ) + 32 * 1024 > GC_MemHeapFreeBytes( )))
 			{
 				buf = CL_GCLoadEffectSpriteShrunk( loadname, &size, &gc_sprite_fx_prescale );
 				used_sys = buf != NULL;
