@@ -14,6 +14,7 @@ r_snow_color "232 238 248"
 r_snow_res 256      // snow line map: 256 (128 KiB) or 128 (32 KiB) texels across
 r_snow_props 1      // props and brush entities too
 r_snow_peak 1       // brightest the lit snow gets (1, 0.875 or 0.75); under 1 gives glints headroom but warm light then reads cream
+r_snow_shade 0.25    // lift snow in shade toward the light (0 off, .125/.25/.375/.5; one TEV stage): shaded streets read as grey slush without it
 r_snow_debug 1      // log each model's snow decision once (first 48 models); 2 also draws the snowpack flat red
 r_snowfall 400      // falling flakes around the camera, 0 = none (default), up to 768
 r_snowfall_wind "10 4"  // their drift, x y units a second

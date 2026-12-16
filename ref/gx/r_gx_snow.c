@@ -80,6 +80,7 @@ CVAR_DEFINE_AUTO( r_snow_fade, "24", FCVAR_ARCHIVE, "how far (units) the snow fa
 CVAR_DEFINE_AUTO( r_snow_color, "232 238 248", FCVAR_ARCHIVE, "snow colour r g b (lit by the surface's own light)" );
 CVAR_DEFINE_AUTO( r_snow_res, "256", FCVAR_ARCHIVE, "snow line map resolution: 128 or 256 texels across the map" );
 CVAR_DEFINE_AUTO( r_snow_props, "1", FCVAR_ARCHIVE, "snow on studio props and brush entities too" );
+CVAR_DEFINE_AUTO( r_snow_shade, "0.25", FCVAR_ARCHIVE, "lift the snow in shade toward the light: 0 off, 0.125, 0.25, 0.375 or 0.5 (shaded streets read as grey slush)" );
 CVAR_DEFINE_AUTO( r_snow_peak, "1", FCVAR_ARCHIVE, "brightest the lit snow gets: 1, 0.875 or 0.75 (headroom for r_snowglint)" );
 CVAR_DEFINE_AUTO( r_snow_prop_normals, "0", 0, "experimental: up-facing faces of prop-pack props snow at any height (washed dod_kalt's Sherman pale in v12/v13)" );
 CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-entity decisions" );
@@ -551,6 +552,7 @@ void R_GXSnowInit( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_props );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_debug );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_peak );
+	gEngfuncs.Cvar_RegisterVariable( &r_snow_shade );
 	gEngfuncs.Cvar_RegisterVariable( &r_snow_prop_normals );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowfall );
 	gEngfuncs.Cvar_RegisterVariable( &r_snowfall_wind );
@@ -793,7 +795,8 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 	int st = stage, p;
 	u8 s;
 
-	qboolean peak;
+	qboolean peak, lift;
+	u8 lift_k = GX_TEV_KCSEL_1_4;
 
 	for( p = prod; p > 4; p >>= 2 )
 		need++;
@@ -802,6 +805,15 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 	/* Lit snow clipped to white in sunlight, so the glints had nothing to
 	 * add (dod_kalt v9). Scale it down a step when a stage is to spare. */
 	peak = !overlay && r_snow_peak.value < 0.99f && stage + need + 1 <= SNOW_MAX_STAGES;
+	/* Snow in shade is the snow colour times a dark lightmap: grey slush on a
+	 * shaded street (Christmas Dinner Reel, dod_kalt south wall). Lift the
+	 * light toward full before the colour: L' = L + lift x ( 1 - L ). */
+	lift = !overlay && light != SNOW_LIGHT_KONST && r_snow_shade.value > 0.06f
+		&& stage + need + 1 + ( peak ? 1 : 0 ) <= SNOW_MAX_STAGES;
+	if( r_snow_shade.value < 0.19f ) lift_k = GX_TEV_KCSEL_1_8;
+	else if( r_snow_shade.value < 0.31f ) lift_k = GX_TEV_KCSEL_1_4;
+	else if( r_snow_shade.value < 0.44f ) lift_k = GX_TEV_KCSEL_3_8;
+	else lift_k = GX_TEV_KCSEL_1_2;
 
 	GX_SetTexCoordGen( tch, GX_TG_MTX2x4, GX_TG_POS, SNOW_TEXMTX_H );
 	GX_SetTexCoordGen( tcz, GX_TG_MTX2x4, GX_TG_POS, SNOW_TEXMTX_Z );
@@ -903,6 +915,22 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 		return st;
 	}
 
+	if( lift )
+	{
+		/* C2 = lerp( lift, 1, light ): the shade lifted, the sun kept. */
+		s = (u8)( GX_TEVSTAGE0 + st++ );
+		GX_SetTevDirect( s );
+		if( light == SNOW_LIGHT_LMAP )
+			GX_SetTevOrder( s, GX_TEXCOORD1, GX_TEXMAP2, GX_COLORNULL );
+		else
+			GX_SetTevOrder( s, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0 );
+		GX_SetTevKColorSel( s, lift_k );
+		GX_SetTevColorIn( s, GX_CC_KONST, GX_CC_ONE, light == SNOW_LIGHT_LMAP ? GX_CC_TEXC : GX_CC_RASC, GX_CC_ZERO );
+		GX_SetTevColorOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG2 );
+		GX_SetTevAlphaIn( s, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A1 );
+		GX_SetTevAlphaOp( s, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1 );
+	}
+
 	/* C2 = snow colour x the surface's light; A1 *= amount. */
 	s = (u8)( GX_TEVSTAGE0 + st++ );
 	GX_SetTevDirect( s );
@@ -914,7 +942,9 @@ int R_GXSnowAppend( int stage, int gens, int light, int light_scale, qboolean en
 		GX_SetTevOrder( s, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL );
 	GX_SetTevKColorSel( s, GX_TEV_KCSEL_K2 );
 	GX_SetTevKAlphaSel( s, GX_TEV_KASEL_K3_B );
-	if( light == SNOW_LIGHT_LMAP )
+	if( lift )
+		GX_SetTevColorIn( s, GX_CC_ZERO, GX_CC_C2, GX_CC_KONST, GX_CC_ZERO );
+	else if( light == SNOW_LIGHT_LMAP )
 		GX_SetTevColorIn( s, GX_CC_ZERO, GX_CC_TEXC, GX_CC_KONST, GX_CC_ZERO );
 	else if( light == SNOW_LIGHT_RAS )
 		GX_SetTevColorIn( s, GX_CC_ZERO, GX_CC_RASC, GX_CC_KONST, GX_CC_ZERO );
