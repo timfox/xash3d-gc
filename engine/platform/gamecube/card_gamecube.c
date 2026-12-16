@@ -85,7 +85,50 @@ static CVAR_DEFINE_AUTO( gc_card_status, "", FCVAR_READ_ONLY, "memory card: resu
 static CVAR_DEFINE_AUTO( gc_ach, "", 0, "DoD achievement progress as hex (written by the game DLL, saved with the settings)" );
 static qboolean gc_card_silent;           // gc_card_load silent: no result text for "no card" / "no file" (start-up load)
 static qboolean gc_card_format_allowed; // set only by a NEEDS_FORMAT answer, consumed by gc_card_format
-static unsigned char *gc_card_work;      // 40 KiB work area, allocated while mounted only
+static unsigned char *gc_card_work;      // 40 KiB work area, held while mounted only
+
+extern void *GC_CardScratch( size_t size );
+static unsigned char *gc_card_scratch;   // set while the video staging buffer stands in for the heap
+
+/* Half-Life does not have 48 KiB of heap to spare, even at start-up. */
+static qboolean GC_CardAllocWork( void )
+{
+	gc_card_scratch = NULL;
+	gc_card_work = memalign( 32, CARD_WORKAREA_SIZE );
+	if( !gc_card_work )
+		gc_card_work = gc_card_scratch = GC_CardScratch( CARD_WORKAREA_SIZE );
+	return gc_card_work != NULL;
+}
+
+static void GC_CardFreeWork( void )
+{
+	if( !gc_card_scratch )
+		free( gc_card_work );
+	gc_card_work = gc_card_scratch = NULL;
+}
+
+/* the sector sits behind the work area when that is the staging buffer */
+static unsigned char *GC_CardAllocSector( u32 size )
+{
+	unsigned char *p, *base;
+
+	if( !gc_card_scratch )
+	{
+		p = memalign( 32, size );
+		if( p )
+			return p;
+	}
+	base = GC_CardScratch( CARD_WORKAREA_SIZE + size );
+	return base ? base + CARD_WORKAREA_SIZE : NULL;
+}
+
+static void GC_CardFreeSector( unsigned char *p )
+{
+	unsigned char *base = GC_CardScratch( CARD_WORKAREA_SIZE );
+
+	if( p != base + CARD_WORKAREA_SIZE )
+		free( p );
+}
 
 static void GC_CardResult( gc_card_status_t st, const char *ok_text )
 {
@@ -106,14 +149,12 @@ static gc_card_status_t GC_CardMount( void )
 		return GC_CARD_NO_CARD;
 	if( ret < 0 && ret != CARD_ERROR_BROKEN && ret != CARD_ERROR_ENCODING )
 		return GC_CARD_ERROR;
-	gc_card_work = memalign( 32, CARD_WORKAREA_SIZE );
-	if( !gc_card_work )
+	if( !GC_CardAllocWork( ))
 		return GC_CARD_ERROR;
 	ret = CARD_Mount( CARD_SLOTA, gc_card_work, NULL );
 	if( ret == CARD_ERROR_READY || ret == CARD_ERROR_UNLOCKED )
 		return GC_CARD_OK;
-	free( gc_card_work );
-	gc_card_work = NULL;
+	GC_CardFreeWork();
 	if( ret == CARD_ERROR_BROKEN || ret == CARD_ERROR_ENCODING )
 		return GC_CARD_NEEDS_FORMAT;
 	return ret == CARD_ERROR_NOCARD ? GC_CARD_NO_CARD : GC_CARD_ERROR;
@@ -122,8 +163,7 @@ static gc_card_status_t GC_CardMount( void )
 static void GC_CardUnmount( void )
 {
 	CARD_Unmount( CARD_SLOTA );
-	free( gc_card_work );
-	gc_card_work = NULL;
+	GC_CardFreeWork();
 }
 
 static void GC_CardFillArt( unsigned char *sector )
@@ -175,6 +215,8 @@ static gc_card_status_t GC_CardSave( void )
 	{
 		items[n].key = gc_settings_keys[i];
 		Q_strncpy( items[n].value, Cvar_VariableString( gc_settings_keys[i] ), sizeof( items[n].value ));
+		/* one unstorable character must not make the packer refuse every setting */
+		GC_SettingsSanitize( items[n].value );
 		if( items[n].value[0] )
 			n++;
 	}
@@ -184,7 +226,7 @@ static gc_card_status_t GC_CardSave( void )
 		GC_CardUnmount();
 		return GC_CARD_ERROR;
 	}
-	sector = memalign( 32, sect_size );
+	sector = GC_CardAllocSector( sect_size );
 	if( !sector )
 	{
 		GC_CardUnmount();
@@ -203,7 +245,7 @@ static gc_card_status_t GC_CardSave( void )
 			GC_CardSetStatus( &file );
 		CARD_Close( &file );
 	}
-	free( sector );
+	GC_CardFreeSector( sector );
 	GC_CardUnmount();
 	if( ret == CARD_ERROR_READY )
 		return GC_CARD_OK;
@@ -235,7 +277,7 @@ static gc_card_status_t GC_CardLoad( void )
 		GC_CardUnmount();
 		return GC_CARD_ERROR;
 	}
-	sector = memalign( 32, sect_size );
+	sector = GC_CardAllocSector( sect_size );
 	if( !sector )
 	{
 		CARD_Close( &file );
@@ -247,11 +289,11 @@ static gc_card_status_t GC_CardLoad( void )
 	GC_CardUnmount();
 	if( ret != CARD_ERROR_READY )
 	{
-		free( sector );
+		GC_CardFreeSector( sector );
 		return GC_CARD_ERROR;
 	}
 	n = GC_SettingsUnpack( sector + GC_CARD_OFF_BLOB, GC_SETTINGS_MAX_BLOB, items, 8 );
-	free( sector );
+	GC_CardFreeSector( sector );
 	if( n < 0 )
 		return GC_CARD_BAD_SAVE;
 	for( i = 0; i < n; i++ )

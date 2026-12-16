@@ -25,6 +25,8 @@ typedef struct
 extern const char *const gc_settings_keys[];
 extern const int gc_settings_key_count;
 
+/* Make a value storable in place: one '?' per non-ASCII character (a UTF-8 sequence counts once) or control byte. */
+void GC_SettingsSanitize( char *value );
 unsigned int GC_SettingsCrc32( const unsigned char *data, size_t len );
 /* Fill buf (cap GC_SETTINGS_MAX_BLOB) from n settings; returns the blob length or 0 if it does not fit / a key is not
  * whitelisted / a value is unprintable or too long. */

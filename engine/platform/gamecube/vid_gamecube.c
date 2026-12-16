@@ -12159,6 +12159,18 @@ typedef char gc_early_stage_fits_tile_buf[
 	( GC_EARLY_XFB_STAGE_W * GC_EARLY_XFB_STAGE_H <= GC_GX_TILE_MAX_W * GC_GX_TILE_MAX_H ) ? 1 : -1];
 #define gc_early_xfb_stage ((unsigned short *)gc_tiled_rgb565 )
 
+/* Scratch for a synchronous memory-card operation when the heap cannot give one.
+ * Same staging buffer as above: nothing presents until the operation returns. */
+void *GC_CardScratch( size_t size )
+{
+	unsigned char *p = (unsigned char *)(void *)gc_tiled_rgb565;
+	const size_t skip = ( 32 - ( (size_t)p & 31 )) & 31;
+
+	if( size + skip > GC_EARLY_XFB_STAGE_W * GC_EARLY_XFB_STAGE_H * sizeof( unsigned short ))
+		return NULL;
+	return p + skip;
+}
+
 void GC_SetLoadingProgress( float progress )
 {
 	if( progress < 0.0f )

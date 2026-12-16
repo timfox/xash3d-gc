@@ -48,6 +48,18 @@ int main( void )
 	assert( GC_SettingsPack( buf, sizeof( buf ), in, 3 ) == 0 );
 	in[1].key = "gamma"; strcpy( in[1].value, "a\nb" );
 	assert( GC_SettingsPack( buf, sizeof( buf ), in, 2 ) == 0 );
+	/* what the card code does first: an accented name is stored, not refused */
+	strcpy( in[0].value, "Jos\xc3\xa9" );
+	assert( GC_SettingsPack( buf, sizeof( buf ), in, 1 ) == 0 );
+	GC_SettingsSanitize( in[0].value );
+	assert( !strcmp( in[0].value, "Jos?" ));
+	assert( GC_SettingsPack( buf, sizeof( buf ), in, 1 ) > 12 );
+	strcpy( in[0].value, "a\nb\xe2\x98\x83" "c\xff\x80" );
+	GC_SettingsSanitize( in[0].value );
+	assert( !strcmp( in[0].value, "a?b?c?" ));
+	strcpy( in[0].value, "Pvt. Fox" );
+	GC_SettingsSanitize( in[0].value );
+	assert( !strcmp( in[0].value, "Pvt. Fox" ));
 	/* too big for the buffer */
 	in[1].key = "gamma"; strcpy( in[1].value, "1" );
 	assert( GC_SettingsPack( buf, 20, in, 2 ) == 0 );

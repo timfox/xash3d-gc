@@ -24,6 +24,28 @@ static int Printable( const unsigned char *s, size_t len )
 	return 1;
 }
 
+void GC_SettingsSanitize( char *value )
+{
+	const unsigned char *s = (const unsigned char *)value;
+	char *d = value;
+
+	while( *s )
+	{
+		const unsigned char c = *s++;
+
+		if( c >= 32 && c <= 126 )
+		{
+			*d++ = (char)c;
+			continue;
+		}
+		*d++ = '?';
+		if( c >= 0xC0 )
+			while( ( *s & 0xC0 ) == 0x80 )
+				s++;
+	}
+	*d = 0;
+}
+
 static void Put16( unsigned char *p, unsigned v ) { p[0] = v & 255; p[1] = ( v >> 8 ) & 255; }
 static void Put32( unsigned char *p, unsigned v ) { Put16( p, v & 0xFFFF ); Put16( p + 2, v >> 16 ); }
 static unsigned Get16( const unsigned char *p ) { return (unsigned)p[0] | ( (unsigned)p[1] << 8 ); }
