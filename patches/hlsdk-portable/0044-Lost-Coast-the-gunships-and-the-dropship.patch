@@ -1,0 +1,629 @@
+From bd8f24995ca3ee0a82085b5957d64b1cf3964188 Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Wed, 16 Dec 2026 13:28:49 -0800
+Subject: [PATCH] Lost Coast: the gunships and the dropship
+
+lc_tracks loads the map's path_track graph; monster_lc_gunship flies it as
+the map's I/O says (FlyToSpecificTrackViaPath, ChooseNearest/Farthest
+PathPoint, StartPatrol), turns on the player and fires 15-round bursts
+(3 a round), goes down after 5 blasts and crashes on the map's
+info_target_gunshipcrash. monster_lc_dropship is the same flier without
+the gun, gone at the end of its path. monster_lc_maker makes other classes
+(lc_class) and stands in for a point_template (ForceSpawn,
+OnEntitySpawned). Soldier and gunship rounds give their damage by where
+the round's line passes the player's box (LC_BulletAt): the server's line
+traces missed him on this route. Boot switch lcgunshiptest.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 521 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 515 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 4c9a9a42..182953f9 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -2320,6 +2320,8 @@ void CLCSoldier::Seq( const char *label, BOOL restart )
+ // hull 0 is empty), so a sight line is that box swept from where he stands
+ // to the player: cliffs, walls and the monastery block it, as they block
+ // the player. (A point trace sees through everything.)
++static BOOL LC_BulletAt( entvars_t *att, const Vector &from, CBaseEntity *pl, float cone, float dmg );
++
+ static BOOL LC_SightClear( const Vector &feet, CBaseEntity *pl, edict_t *skip )
+ {
+ 	TraceResult tr;
+@@ -2539,7 +2541,9 @@ void CLCSoldier::Fight( CBaseEntity *pl, float interval )
+ 				GC_MuzzleFlash( eye, RANDOM_LONG( 0, 2 ) + 30 ); // 64 texels at 0.3: 19 units
+ #endif
+ 			EMIT_SOUND_DYN( ENT( pev ), CHAN_WEAPON, LC_SMG_SHOT, 0.7f, 20.0f / 90.0f, 0, RANDOM_LONG( 95, 105 ));
+-			FireBullets( 1, eye, dir, VECTOR_CONE_5DEGREES, 2048, BULLET_MONSTER_MP5, 2, 3, pev );
++			// (where it can see him: the round's damage by geometry, LC_BulletAt)
++			if( sees )
++				LC_BulletAt( pev, eye, pl, 0.0436f, 3 );
+ 		}
+ 		return;
+ 	}
+@@ -3362,7 +3366,9 @@ private:
+ 	void Make( void );
+ 	int Live( void );
+ 	int Group( const char *name, BOOL add );
+-	string_t	m_iszTemplate, m_iszSquad;
++	string_t	m_iszTemplate, m_iszSquad, m_iszClass, m_iszFirst;
++	BOOL		m_bPointTemplate;	// a point_template: ForceSpawn, OnEntitySpawned
++	float		m_vCrash[3];
+ 	lc_dest_t	m_dest[LC_MAKER_DEST];
+ 	char		m_group[LC_MAKER_GROUPS][24];
+ 	int		m_nDest, m_nGroup, m_iGroup, m_nMax, m_nLive, m_nMade;
+@@ -3387,6 +3393,14 @@ void CLCMaker::KeyValue( KeyValueData *pkvd )
+ {
+ 	if( FStrEq( pkvd->szKeyName, "lc_template" ))
+ 		m_iszTemplate = ALLOC_STRING( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_class" ))
++		m_iszClass = ALLOC_STRING( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_first" ))
++		m_iszFirst = ALLOC_STRING( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_crash" ))
++		sscanf( pkvd->szValue, "%f %f %f", &m_vCrash[0], &m_vCrash[1], &m_vCrash[2] );
++	else if( FStrEq( pkvd->szKeyName, "lc_pointtemplate" ))
++		m_bPointTemplate = atoi( pkvd->szValue ) != 0;
+ 	else if( FStrEq( pkvd->szKeyName, "lc_squad" ))
+ 		m_iszSquad = ALLOC_STRING( pkvd->szValue );
+ 	else if( FStrEq( pkvd->szKeyName, "lc_max" ))
+@@ -3445,7 +3459,10 @@ void CLCMaker::Spawn( void )
+ 	if( m_nLive <= 0 )
+ 		m_nLive = 1;
+ 	// a probe of the ambush with nobody at the controls
+-	if( LC_BootSwitch( "lcmakertest" ))
++	if( LC_BootSwitch( "lcmakertest" ) && FStringNull( m_iszClass ))
++		m_bOn = TRUE;
++	// the gunship probe: gunship_a's maker at once
++	if( LC_BootSwitch( "lcgunshiptest" ) && !FStringNull( m_iszClass ))
+ 		m_bOn = TRUE;
+ 	SetThink( &CLCMaker::MakerThink );
+ 	pev->nextthink = gpGlobals->time + 0.5f;
+@@ -3513,10 +3530,31 @@ void CLCMaker::Make( void )
+ 			d = pick[RANDOM_LONG( 0, np - 1 )];
+ 		(void)tries;
+ 	}
+-	e = CREATE_NAMED_ENTITY( MAKE_STRING( "monster_lc_soldier" ));
++	const char *cls = FStringNull( m_iszClass ) ? "monster_lc_soldier" : STRING( m_iszClass );
++	e = CREATE_NAMED_ENTITY( MAKE_STRING( cls ));
+ 	if( FNullEnt( e ))
+ 		return;
+ 	e->v.model = pev->model;
++	if( !FStringNull( m_iszClass ))
++	{
++		// (not a soldier: the gunship's first track and crash target)
++		KeyValueData kvd;
++		char crash[64];
++
++		kvd.szClassName = (char *)cls;
++		kvd.fHandled = FALSE;
++		if( !FStringNull( m_iszFirst ))
++		{
++			kvd.szKeyName = (char *)"lc_first";
++			kvd.szValue = (char *)STRING( m_iszFirst );
++			DispatchKeyValue( e, &kvd );
++		}
++		snprintf( crash, sizeof( crash ), "%g %g %g", m_vCrash[0], m_vCrash[1], m_vCrash[2] );
++		kvd.szKeyName = (char *)"lc_crash";
++		kvd.fHandled = FALSE;	// (DispatchKeyValue skips a handled one)
++		kvd.szValue = crash;
++		DispatchKeyValue( e, &kvd );
++	}
+ 	if( d >= 0 )
+ 	{
+ 		e->v.origin = Vector( m_dest[d].org[0], m_dest[d].org[1], m_dest[d].org[2] );
+@@ -3532,7 +3570,7 @@ void CLCMaker::Make( void )
+ 	{
+ 		KeyValueData kvd;
+ 
+-		kvd.szClassName = (char *)"monster_lc_soldier";
++		kvd.szClassName = (char *)cls;
+ 		kvd.szKeyName = (char *)"lc_squad";
+ 		kvd.szValue = (char *)( FStringNull( m_iszSquad ) ? STRING( pev->targetname ) : STRING( m_iszSquad ));
+ 		kvd.fHandled = FALSE;
+@@ -3554,7 +3592,7 @@ void CLCMaker::Make( void )
+ 	// the destination's OnSpawnNPC, then the maker's
+ 	if( d >= 0 && m_dest[d].ord >= 0 )
+ 		LC_IOFire( m_group[(int)m_dest[d].group], "onspawnnpc", m_dest[d].ord );
+-	LC_IOFire( STRING( pev->targetname ), "onspawnnpc" );
++	LC_IOFire( STRING( pev->targetname ), m_bPointTemplate ? "onentityspawned" : "onspawnnpc" );
+ }
+ 
+ void CLCMaker::MakerThink( void )
+@@ -3586,6 +3624,8 @@ BOOL CLCMaker::Input( const char *in, const char *par )
+ 		if( m_nMade < m_nMax && Live() < m_nLive )
+ 			Make();
+ 	}
++	else if( !strcmp( in, "forcespawn" ) && m_bPointTemplate )
++		Make();	// a point_template makes a copy each time
+ 	else if( !strcmp( in, "setmaxchildren" ))
+ 		m_nMax = atoi( par );
+ 	else if( !strcmp( in, "addmaxchildren" ))
+@@ -4103,6 +4143,473 @@ BOOL CLCFx::Input( const char *in, const char *par )
+ 	return FALSE;
+ }
+ 
++//=========================================================
++// The map's path_track graph (lc_tracks, keys lc_t0.. "name x y z next;"),
++// what the gunships fly on (CAI_TrackPather): either way along the links.
++//=========================================================
++#define LC_TRACKS	64
++
++typedef struct
++{
++	char	name[28];
++	float	org[3];
++	short	next, prev;
++} lc_track_t;
++
++static lc_track_t	g_lcTrack[LC_TRACKS];
++static char		g_lcTrackNext[LC_TRACKS][28];
++static int		g_nLcTrack;
++
++static int LC_TrackFind( const char *name )
++{
++	for( int i = 0; i < g_nLcTrack; i++ )
++		if( !stricmp( g_lcTrack[i].name, name ))
++			return i;
++	return -1;
++}
++
++class CLCTracks : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void KeyValue( KeyValueData *pkvd );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++};
++LINK_ENTITY_TO_CLASS( lc_tracks, CLCTracks )
++
++void CLCTracks::KeyValue( KeyValueData *pkvd )
++{
++	if( strncmp( pkvd->szKeyName, "lc_t", 4 ))
++	{
++		CBaseEntity::KeyValue( pkvd );
++		return;
++	}
++	const char *c = pkvd->szValue;
++	while( *c && g_nLcTrack < LC_TRACKS )
++	{
++		lc_track_t *t = &g_lcTrack[g_nLcTrack];
++		char nx[28];
++		int n = 0;
++
++		nx[0] = 0;
++		if( sscanf( c, "%27s %f %f %f %27[^;]%n", t->name, &t->org[0], &t->org[1], &t->org[2], nx, &n ) < 4 )
++			break;
++		strcpy( g_lcTrackNext[g_nLcTrack], nx );
++		g_nLcTrack++;
++		c = strchr( c, ';' );
++		if( !c )
++			break;
++		c++;
++	}
++	pkvd->fHandled = TRUE;
++}
++
++void CLCTracks::Spawn( void )
++{
++	pev->solid = SOLID_NOT;
++	pev->effects |= EF_NODRAW;
++	for( int i = 0; i < g_nLcTrack; i++ )
++		g_lcTrack[i].next = g_lcTrack[i].prev = -1;
++	for( int i = 0; i < g_nLcTrack; i++ )
++	{
++		int n = g_lcTrackNext[i][0] && strcmp( g_lcTrackNext[i], "-" ) ? LC_TrackFind( g_lcTrackNext[i] ) : -1;
++
++		g_lcTrack[i].next = n;
++		if( n >= 0 && g_lcTrack[n].prev < 0 )
++			g_lcTrack[n].prev = i;
++	}
++	ALERT( at_console, "Lost Coast: %d path tracks\n", g_nLcTrack );
++}
++
++// The next track on the way from a to b along the links, -1 when b is not
++// on a's path (a breadth-first walk both ways)
++static int LC_TrackStep( int a, int b )
++{
++	short from[LC_TRACKS], q[LC_TRACKS];
++	int h = 0, t = 0;
++
++	if( a < 0 || b < 0 || a == b )
++		return -1;
++	for( int i = 0; i < g_nLcTrack; i++ )
++		from[i] = -2;
++	from[a] = -1;
++	q[t++] = a;
++	while( h < t )
++	{
++		int c = q[h++], nb[2] = { g_lcTrack[c].next, g_lcTrack[c].prev };
++
++		for( int k = 0; k < 2; k++ )
++		{
++			int n = nb[k];
++
++			if( n < 0 || from[n] != -2 )
++				continue;
++			from[n] = c;
++			if( n == b )
++			{
++				while( from[n] != a )
++					n = from[n];
++				return n;
++			}
++			q[t++] = n;
++		}
++	}
++	return -1;
++}
++
++// a track on a's path nearest (or farthest from) a point
++static int LC_TrackPick( int a, const Vector &to, BOOL farthest )
++{
++	int best = -1;
++	float bd = 0;
++
++	for( int i = 0; i < g_nLcTrack; i++ )
++	{
++		if( i != a && LC_TrackStep( a, i ) < 0 )
++			continue;
++		float d = ( Vector( g_lcTrack[i].org[0], g_lcTrack[i].org[1], g_lcTrack[i].org[2] ) - to ).Length();
++		if( best < 0 || ( farthest ? d > bd : d < bd ))
++		{
++			best = i;
++			bd = d;
++		}
++	}
++	return best;
++}
++
++//=========================================================
++// monster_lc_gunship: npc_combinegunship. It flies the path_track graph as
++// the map's I/O says (FlyToSpecificTrackViaPath, ChooseNearest/
++// FarthestPathPoint from the player, StartPatrol), turns its belly gun on
++// the player in bursts (sk_gunship_burst_size 15, sk_npc_dmg_gunship_to_plr
++// 3) and goes down after sk_gunship_health_increments (5) blasts: an RPG
++// hit. Falling, it heads for an info_target_gunshipcrash and blows up there.
++//=========================================================
++#define LC_GS_SPEED	400.0f
++#define LC_GS_ACCEL	300.0f
++#define LC_GS_BURST	15
++#define LC_GS_HITS	5
++
++// One round at the player from `from`, spread `cone` (radians, half
++// angle): on this route the server's line traces miss the player's box
++// (one hit in about fifty soldier bursts), so where the round's line passes
++// within his box is worked out here and the damage given as FireBullets
++// would. The caller has checked the line of sight (hull 1).
++static BOOL LC_BulletAt( entvars_t *att, const Vector &from, CBaseEntity *pl, float cone, float dmg )
++{
++	Vector c = pl->pev->origin + Vector( 0, 0, 8 );	// box centre (-36..36 hull, eyes at +28)
++	Vector aim = ( c - from ).Normalize();
++	Vector r = CrossProduct( aim, Vector( 0, 0, 1 ));
++	if( r.Length() < 0.01f )
++		r = Vector( 1, 0, 0 );
++	r = r.Normalize();
++	Vector u = CrossProduct( r, aim );
++	float x, y;
++	do
++	{
++		x = RANDOM_FLOAT( -1, 1 );
++		y = RANDOM_FLOAT( -1, 1 );
++	} while( x * x + y * y > 1 );
++	Vector dir = ( aim + r * ( x * cone ) + u * ( y * cone )).Normalize();
++	float t = DotProduct( c - from, dir );
++	Vector off = from + dir * t - c;
++	// within his box (16 across, 36 up and down from its centre)?
++	if( t <= 0 || fabs( off.x ) > 16 || fabs( off.y ) > 16 || fabs( off.z ) > 36 )
++		return FALSE;
++	pl->TakeDamage( att, att, dmg, DMG_BULLET );
++	return TRUE;
++}
++
++class CLCGunship : public CBaseAnimating
++{
++public:
++	void Spawn( void );
++	void Precache( void ) { if( !FStringNull( pev->model )) PRECACHE_MODEL( STRING( pev->model )); }
++	void KeyValue( KeyValueData *pkvd );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	void EXPORT FlyThink( void );
++	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
++	BOOL Input( const char *in, const char *par );
++	void Hit( void );	// one health increment gone (lcgunshiptest)
++private:
++	void Shoot( CBaseEntity *pl );
++	void Crash( void );
++	int	m_iAt, m_iGoal, m_iCameFrom, m_nHits, m_nBurst;
++	BOOL	m_bPatrol, m_bDying, m_bDropship;
++	float	m_flNextShot, m_flSpeed, m_flTestHit, m_flLog, m_flDown;
++	Vector	m_vCrash;
++	string_t m_iszFirst;
++};
++LINK_ENTITY_TO_CLASS( monster_lc_gunship, CLCGunship )
++// npc_combinedropship: the same flier without the gun; it holds where it is
++// made until the map sends it off and is gone at the end of its path
++LINK_ENTITY_TO_CLASS( monster_lc_dropship, CLCGunship )
++
++static CLCGunship *g_lcGunshipTest;
++
++void CLCGunship::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_crash" ))
++	{
++		sscanf( pkvd->szValue, "%f %f %f", &m_vCrash.x, &m_vCrash.y, &m_vCrash.z );
++		pkvd->fHandled = TRUE;
++	}
++	else if( FStrEq( pkvd->szKeyName, "lc_first" ))
++	{
++		m_iszFirst = ALLOC_STRING( pkvd->szValue );
++		pkvd->fHandled = TRUE;
++	}
++	else
++		CBaseAnimating::KeyValue( pkvd );
++}
++
++void CLCGunship::Spawn( void )
++{
++	Precache();
++	SET_MODEL( ENT( pev ), STRING( pev->model ));
++	m_bDropship = FClassnameIs( pev, "monster_lc_dropship" );
++	UTIL_SetSize( pev, Vector( -96, -96, -48 ), Vector( 96, 96, 48 ));
++	pev->solid = SOLID_BBOX;
++	pev->movetype = MOVETYPE_NOCLIP;	// it flies its tracks; the stub's hulls are not its walls
++	pev->takedamage = m_bDropship ? DAMAGE_NO : DAMAGE_YES;
++	pev->health = 1000;
++	pev->sequence = LookupSequence( "idle" );
++	pev->frame = 0;
++	pev->framerate = 1.0f;
++	ResetSequenceInfo();
++	m_iGoal = m_iCameFrom = -1;
++	m_iAt = -1;
++	// its "target": the path track it starts for
++	if( !FStringNull( m_iszFirst ))
++		m_iGoal = LC_TrackFind( STRING( m_iszFirst ));
++	m_flNextShot = gpGlobals->time + 3.0f;
++	m_nBurst = LC_GS_BURST;
++	// the probe: five blasts from +20 s, as five RPG hits
++	m_flTestHit = LC_BootSwitch( "lcgunshiptest" ) && !m_bDropship ? gpGlobals->time + 20.0f : 0.0f;
++	SetThink( &CLCGunship::FlyThink );
++	pev->nextthink = gpGlobals->time + 0.1f;
++	g_lcGunshipTest = this;
++	if( m_bDropship && LC_BootSwitch( "lcgunshiptest" ))
++		m_iGoal = LC_TrackFind( "ptrack_dropship_2b2" );	// as trigger_outaftergun sends it
++	if( m_flTestHit > 0 )
++	{
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++		if( pl )
++			UTIL_SetOrigin( pl->pev, Vector( 1650, 3700, 2740 ));
++		m_iGoal = LC_TrackFind( "ptrack_overhead6" );
++	}
++	ALERT( at_console, "Lost Coast: %s %s comes in at %.0f %.0f %.0f\n", m_bDropship ? "dropship" : "gunship", STRING( pev->targetname ),
++		pev->origin.x, pev->origin.y, pev->origin.z );
++}
++
++int CLCGunship::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
++{
++	// bullets spark off its armour; a blast (an RPG) takes an increment
++	if( !( bitsDamageType & DMG_BLAST ) || flDamage < 50 || m_bDying )
++		return 0;
++	Hit();
++	return 1;
++}
++
++void CLCGunship::Hit( void )
++{
++	m_nHits++;
++	ALERT( at_console, "Lost Coast: gunship %s is hit (%d of %d)\n", STRING( pev->targetname ), m_nHits, LC_GS_HITS );
++	if( m_nHits >= LC_GS_HITS && !m_bDying )
++	{
++		m_bDying = TRUE;
++		m_flDown = gpGlobals->time;
++		pev->takedamage = DAMAGE_NO;
++		ALERT( at_console, "Lost Coast: gunship %s goes down (crash target %.0f %.0f %.0f)\n", STRING( pev->targetname ), m_vCrash.x, m_vCrash.y, m_vCrash.z );
++	}
++	else
++	{
++		// Source: it breaks off to the far end of its path after a hit
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++		if( pl && m_iAt >= 0 )
++			m_iGoal = LC_TrackPick( m_iAt, pl->pev->origin, TRUE );
++	}
++}
++
++BOOL CLCGunship::Input( const char *in, const char *par )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++	int from = m_iAt >= 0 ? m_iAt : m_iGoal;
++
++	if( !strcmp( in, "flytospecifictrackviapath" ) || !strcmp( in, "flytopathtrack" ))
++	{
++		int g = LC_TrackFind( par );
++		if( g >= 0 )
++		{
++			m_iGoal = g;
++			m_bPatrol = FALSE;
++		}
++	}
++	else if( !strcmp( in, "choosenearestpathpoint" ) || !strcmp( in, "choosefarthestpathpoint" ))
++	{
++		if( pl && from >= 0 )
++		{
++			m_iGoal = LC_TrackPick( from, pl->pev->origin, in[6] == 'f' );
++			m_bPatrol = FALSE;
++		}
++	}
++	else if( !strcmp( in, "startpatrol" ))
++		m_bPatrol = TRUE;
++	else if( !strcmp( in, "stoppatrol" ))
++		m_bPatrol = FALSE;
++	else if( !strcmp( in, "kill" ))
++	{
++		if( g_lcGunshipTest == this )
++			g_lcGunshipTest = NULL;
++		UTIL_Remove( this );
++	}
++	else if( !strcmp( in, "selfdestruct" ))
++		m_bDying = TRUE;
++	else
++		return FALSE;
++	if( m_iGoal >= 0 )
++		ALERT( at_console, "Lost Coast: gunship %s heads for %s\n", STRING( pev->targetname ), g_lcTrack[m_iGoal].name );
++	return TRUE;
++}
++
++void CLCGunship::Shoot( CBaseEntity *pl )
++{
++	Vector gun = pev->origin + Vector( 0, 0, -40 );
++	Vector to = pl->pev->origin + pl->pev->view_ofs - gun;
++
++	if( to.Length() > 2400.0f )
++		return;
++	if( gpGlobals->time < m_flNextShot )
++		return;
++	// sight through the stub's hull 1 (its point hull is empty)
++	TraceResult tr;
++	UTIL_TraceHull( gun, pl->pev->origin, ignore_monsters, human_hull, ENT( pev ), &tr );
++	if( tr.flFraction < 1.0f && !tr.fStartSolid )
++	{
++		m_flNextShot = gpGlobals->time + 0.5f;
++		return;
++	}
++	if( m_nBurst == LC_GS_BURST )
++		ALERT( at_console, "Lost Coast: gunship %s opens fire (player health %.0f)\n", STRING( pev->targetname ), pl->pev->health );
++	LC_BulletAt( pev, gun, pl, 0.035f, 3 );	// sk_npc_dmg_gunship_to_plr
++	pev->effects |= EF_MUZZLEFLASH;
++	if( --m_nBurst <= 0 )
++	{
++		m_nBurst = LC_GS_BURST;
++		m_flNextShot = gpGlobals->time + RANDOM_FLOAT( 2.5f, 4.0f );
++	}
++	else
++		m_flNextShot = gpGlobals->time + 0.1f;
++}
++
++void CLCGunship::Crash( void )
++{
++	ALERT( at_console, "Lost Coast: gunship %s crashes at %.0f %.0f %.0f\n", STRING( pev->targetname ),
++		pev->origin.x, pev->origin.y, pev->origin.z );
++	::RadiusDamage( pev->origin, pev, pev, 200, 400, CLASS_NONE, DMG_BLAST );
++	UTIL_ScreenShake( pev->origin, 16, 3, 2, 2000 );
++	UTIL_Sparks( pev->origin );
++	LC_IOFire( STRING( pev->targetname ), "ondeath" );
++	if( g_lcGunshipTest == this )
++		g_lcGunshipTest = NULL;
++	UTIL_Remove( this );
++}
++
++void CLCGunship::FlyThink( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++	float dt = 0.1f;
++	Vector want;
++
++	pev->nextthink = gpGlobals->time + dt;
++	StudioFrameAdvance();
++	if( m_flTestHit > 0 && gpGlobals->time >= m_flTestHit && !m_bDying )
++	{
++		Hit();
++		m_flTestHit = gpGlobals->time + 3.0f;
++	}
++	if( m_bDying )
++	{
++		// down in a slant to the crash target (or straight down)
++		Vector to = m_vCrash != g_vecZero && ( m_vCrash - pev->origin ).Length() < 4000 ? m_vCrash - pev->origin : Vector( 0, 0, -1 );
++		pev->velocity = pev->velocity * 0.7f + to.Normalize() * 150.0f;
++		pev->avelocity = Vector( 0, 120, 25 );
++		// (hull traces: the stub's point hull is empty)
++		TraceResult tr;
++		UTIL_TraceHull( pev->origin, pev->origin + pev->velocity * dt + Vector( 0, 0, -48 ), ignore_monsters, human_hull, ENT( pev ), &tr );
++		BOOL nearT = m_vCrash != g_vecZero && ( m_vCrash - pev->origin ).Length() < 400;
++		if(( tr.flFraction < 1.0f && !tr.fStartSolid && ( nearT || gpGlobals->time > m_flDown + 6.0f ))
++			|| ( m_vCrash != g_vecZero && ( m_vCrash - pev->origin ).Length() < 128 )
++			|| pev->origin.z < -512 || gpGlobals->time > m_flDown + 15.0f )
++			Crash();
++		return;
++	}
++	// along the graph: to the next track on the way to the goal
++	int hop = -1;
++	// (not on the graph yet: on at the goal's line where it is nearest)
++	if( m_iAt < 0 && m_iGoal >= 0 )
++		hop = LC_TrackPick( m_iGoal, pev->origin, FALSE );
++	else if( m_iGoal >= 0 )
++		hop = m_iAt == m_iGoal ? -1 : LC_TrackStep( m_iAt, m_iGoal );
++	if( hop < 0 && m_iGoal >= 0 && m_iAt != m_iGoal )
++		hop = m_iGoal;	// not linked: straight there
++	if( hop < 0 && m_bPatrol && m_iAt >= 0 )
++	{
++		// patrol: on along the line, back at its ends
++		int n = g_lcTrack[m_iAt].next, p = g_lcTrack[m_iAt].prev;
++		hop = ( n >= 0 && n != m_iCameFrom ) ? n : ( p >= 0 && p != m_iCameFrom ) ? p : ( n >= 0 ? n : p );
++		m_iGoal = hop;
++	}
++	if( hop >= 0 )
++	{
++		want = Vector( g_lcTrack[hop].org[0], g_lcTrack[hop].org[1], g_lcTrack[hop].org[2] );
++		Vector d = want - pev->origin;
++		float dist = d.Length();
++		// slow down for a goal it stops at
++		float top = ( hop == m_iGoal && !m_bPatrol ) ? Q_min( LC_GS_SPEED, dist * 1.5f + 40.0f ) : LC_GS_SPEED;
++		m_flSpeed = m_flSpeed < top ? Q_min( top, m_flSpeed + LC_GS_ACCEL * dt ) : top;
++		pev->velocity = d.Normalize() * m_flSpeed;
++		if( dist < 80.0f )
++		{
++			m_iCameFrom = m_iAt;
++			m_iAt = hop;
++			LC_IOFire( g_lcTrack[hop].name, "onpass" );
++			// a dropship at the end of its path is gone (its OnPass: !activator Kill)
++			if( m_bDropship && hop == m_iGoal && g_lcTrack[hop].next < 0 )
++			{
++				ALERT( at_console, "Lost Coast: dropship %s leaves at %s\n", STRING( pev->targetname ), g_lcTrack[hop].name );
++				UTIL_Remove( this );
++				return;
++			}
++		}
++	}
++	else
++	{
++		// hovering at its track: a slow bob
++		m_flSpeed = 0;
++		pev->velocity = Vector( pev->velocity.x * 0.8f, pev->velocity.y * 0.8f, sin( gpGlobals->time * 0.8f ) * 12.0f );
++	}
++	// turn to the player while it can see him, else to where it goes
++	float yaw = pev->angles.y;
++	if( pl && pl->IsAlive() && ( pl->pev->origin - pev->origin ).Length() < 3000 )
++		yaw = UTIL_VecToYaw( pl->pev->origin - pev->origin );
++	else if( pev->velocity.Length2D() > 40 )
++		yaw = UTIL_VecToYaw( pev->velocity );
++	float dy = UTIL_AngleDiff( yaw, pev->angles.y );
++	pev->angles.y = UTIL_AngleMod( pev->angles.y + Q_max( -90.0f * dt, Q_min( 90.0f * dt, dy )));
++	pev->angles.x = Q_min( 15.0f, m_flSpeed / LC_GS_SPEED * 15.0f );	// nose down at speed
++	if( pl && pl->IsAlive() && !m_bDropship )
++		Shoot( pl );
++	if( gpGlobals->time >= m_flLog )
++	{
++		m_flLog = gpGlobals->time + 5.0f;
++		ALERT( at_console, "Lost Coast: gunship %s at %.0f %.0f %.0f, track %s, goal %s, %.0f from the player\n",
++			STRING( pev->targetname ), pev->origin.x, pev->origin.y, pev->origin.z,
++			m_iAt >= 0 ? g_lcTrack[m_iAt].name : "-", m_iGoal >= 0 ? g_lcTrack[m_iGoal].name : "-",
++			pl ? ( pl->pev->origin - pev->origin ).Length() : -1.0f );
++	}
++}
++
+ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ {
+ 	const char *cls = STRING( ent->pev->classname );
+@@ -4120,6 +4627,8 @@ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ 		return ((CLCGunBolt *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "lc_fx" ))
+ 		return ((CLCFx *)ent )->Input( in, par );
++	if( !strcmp( cls, "monster_lc_gunship" ) || !strcmp( cls, "monster_lc_dropship" ))
++		return ((CLCGunship *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "monster_lc_soldier" ))
+ 	{
+ 		if( !strcmp( in, "beginrappel" ))
+-- 
+2.53.0
+
