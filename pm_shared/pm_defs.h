@@ -37,6 +37,7 @@
 #define PM_GLASS_IGNORE	0x00000004	// Ignore entities with non-normal rendermode
 #define PM_WORLD_ONLY	0x00000008	// Only trace against the world
 #define PM_CUSTOM_IGNORE	0x00000010	// Ignore entities with SOLID_CUSTOM mode
+#define PM_WORLD_MESH	0x00000100	// xash3d-gc: a point trace sweeps the world's .mcol mesh too (MOHAA terrain)
 
 // Values for flags parameter of PM_TraceLine
 #define PM_TRACELINE_PHYSENTSONLY	0

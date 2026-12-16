@@ -7967,6 +7967,9 @@ static void R_GXPropLitPiece( int frac )
 static u32 gc_prop_far_fallbacks;	/* small props drawn from the far chain because the cache was full */
 
 static float gc_prop_cur_scale = 1.0f;	/* v9: the instance being drawn */
+/* r_snow: the instance being drawn takes snow (its world box, set by
+ * R_GXPropEmitReal; NULL for walkers, flights and the horizon pass). */
+static const gc_prop_inst_t *gc_prop_snow_inst;
 
 static int R_GXPropEmitModel( unsigned model, const float *org, float pitch, float yaw, float roll, qboolean far_lod )
 {
@@ -7982,6 +7985,7 @@ static int R_GXPropEmitModel( unsigned model, const float *org, float pitch, flo
 	const float sr = roll != 0.0f ? sinf( roll ) : 0.0f, cr = roll != 0.0f ? cosf( roll ) : 1.0f;
 
 	const qboolean far_tex = far_lod;
+	qboolean snow = false;
 
 	if( model >= gc_prop_nmodels )
 		return 0;
@@ -8134,6 +8138,37 @@ static int R_GXPropEmitModel( unsigned model, const float *org, float pitch, flo
 			else
 				GX_SetNumTevStages( 1 );
 			gc_prop_tev_x2 = x2;
+		}
+		/* Snow on a baked map prop (dod_kalt's Sherman is an env_model in
+		 * the prop pack and never reaches the studio entity path). The
+		 * snow stages follow the prop's one or two; the next instance
+		 * rebuilds its TEV from scratch. */
+		snow = false;
+		if( gc_prop_snow_inst && R_GXSnowActive())
+		{
+			const gc_prop_inst_t *si = gc_prop_snow_inst;
+			const float smins[3] = { si->mins[0], si->mins[1], si->mins[2] };
+			const float smaxs[3] = { si->maxs[0], si->maxs[1], si->maxs[2] };
+			const byte lrgb[3] = { (byte)( gc_prop_lit >> 24 ), (byte)( gc_prop_lit >> 16 ), (byte)( gc_prop_lit >> 8 ) };
+
+			if( R_GXSnowBoxBegin( smins, smaxs, lrgb ))
+			{
+				Mtx sm;
+				int r;
+
+				for( r = 0; r < 3; r++ )
+				{
+					sm[r][0] = mm[r][0] * gc_prop_cur_scale;
+					sm[r][1] = mm[r][1] * gc_prop_cur_scale;
+					sm[r][2] = mm[r][2] * gc_prop_cur_scale;
+					sm[r][3] = mm[r][3];
+				}
+				R_GXSnowLoadMtx( sm );
+				R_GXSnowSetNormalCover( gc_prop_vsize == 11 ? mm : NULL );
+				R_GXSnowBindTextures();
+				snow = R_GXSnowAppend( x2 == 2 ? 2 : 1, 1, SNOW_LIGHT_KONST, GX_CS_SCALE_1, true, false ) > ( x2 == 2 ? 2 : 1 );
+				gc_prop_tev_x2 = -1;
+			}
 		}
 	}
 	if( far_lod && !gc_prop_far_mem && !gc_prop_far_tried && gc_prop_far_size
@@ -8306,6 +8341,12 @@ static int R_GXPropEmitModel( unsigned model, const float *org, float pitch, flo
 	}
 	R_GXCmprSetFar( false );
 	GX_LoadPosMtxImm( mv, GX_PNMTX0 );
+	if( snow )
+	{
+		GX_SetNumTexGens( 1 );
+		gc_prop_tev_x2 = -1;
+		gc_prop_lit_mode = -1;
+	}
 	return drawn;
 }
 
@@ -8519,6 +8560,7 @@ static int R_GXPropEmitReal( const gc_prop_inst_t *in )
 		}
 		gc_prop_tex_nobig = bm->close_model && bm->close_dist8 >= 100 && model == ( in->model & 0xffu );
 		gc_prop_cur_scale = gc_prop_v9 ? gc_prop_scale_of[in->model >> 8] : 1.0f;
+		gc_prop_snow_inst = r_gx_mirror ? NULL : in;
 		drawn = R_GXPropEmitModel( model, org, (float)in->ang[0] * k,
 			(float)in->ang[1] * k + hinge_turn, (float)in->ang[2] * k,
 			/* The water mirror is 256x192 under ripples: the far chain
@@ -8528,6 +8570,7 @@ static int R_GXPropEmitReal( const gc_prop_inst_t *in )
 			r_gx_mirror || cover2 < gc_prop_far_cover * gc_prop_far_cover
 			|| ( gc_prop_ncells && ( gc_prop_cellof[in - gc_prop_inst] & GC_PROP_CELL_SELF )));
 		gc_prop_cur_scale = 1.0f;
+		gc_prop_snow_inst = NULL;
 		gc_prop_cur_light = NULL;
 		gc_prop_tex_far = false;
 		gc_prop_tex_nobig = false;
@@ -12487,6 +12530,13 @@ void R_GXStudioForceBegin( qboolean viewmodel )
 	r_gx_snow_studio = !viewmodel && R_GXSnowEntityBegin( RI.currententity, false );
 	if( GC_UseGxWorldDraw() )
 		R_GXPrepareStudioState( viewmodel );
+}
+
+/* The entity being drawn takes snow (R_GXSnowEntityBegin said yes at Begin):
+ * r_studio.c keeps it off the actor fast path, which has no snow stages. */
+qboolean R_GXStudioSnowOn( void )
+{
+	return r_gx_studio_active && r_gx_snow_studio;
 }
 
 void R_GXStudioEnd( void )

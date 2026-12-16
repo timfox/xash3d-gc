@@ -1487,6 +1487,104 @@ void CL_GCClearRemoteStaticProps( void )
 		gc_num_static_props = 0;
 }
 
+/*
+=============
+Snowpack (r_snow 2)
+
+maps/<map>_snow.mdl, a whole map's walkable blanket of snow made offline
+(film-gc tools/film/snowpack.py), drawn at the world origin while r_snow is
+2 or more. Loaded the first frame it is asked for on a map; a map without
+one says so once. It has no collision: boots sink into it.
+=============
+*/
+void CL_GCLinkSnowpack( void )
+{
+	static cl_entity_t ent;
+	static model_t *mod;
+	static const model_t *for_world;
+	static char for_map[64];
+	static qboolean tried;
+	static int frames;
+	char base[64], path[MAX_QPATH];
+
+	if( Cvar_VariableValue( "r_snow" ) < 2.0f || !cl.worldmodel || !cl.worldmodel->name[0] )
+		return;
+	COM_FileBase( cl.worldmodel->name, base, sizeof( base ));
+	if( for_world != cl.worldmodel || Q_stricmp( base, for_map ))
+	{
+		for_world = cl.worldmodel;
+		Q_strncpy( for_map, base, sizeof( for_map ));
+		mod = NULL;
+		tried = false;
+		frames = 0;
+	}
+	/* Let the renderer build its snow line first (the first snowy frame):
+	 * both want the world-array spill, and the line is the bigger loss. */
+	if( !tried && ++frames < 8 )
+		return;
+	if( !tried )
+	{
+		extern size_t GC_MemHeapFreeBytes( void );
+		const size_t heap0 = GC_MemHeapFreeBytes();
+
+		tried = true;
+		Q_snprintf( path, sizeof( path ), "maps/%s_snow.mdl", base );
+		if( !FS_FileExists( path, false ))
+		{
+			Con_Reportf( "Xash3D GameCube: snowpack: no %s, r_snow 2 draws the snow cover only\n", path );
+			return;
+		}
+		mod = Mod_ForName( path, false, false );
+		if( !mod || mod->type != mod_studio || mod->needload != NL_PRESENT || !mod->cache.data )
+		{
+			extern size_t Mod_GCWorldArraySpillFreeLasting( void );
+
+			Con_Reportf( S_WARN "Xash3D GameCube: snowpack: %s did not load (heap free %u KiB, spill free %u KiB)\n",
+				path, (unsigned)( heap0 >> 10 ), (unsigned)( Mod_GCWorldArraySpillFreeLasting() >> 10 ));
+			mod = NULL;
+			return;
+		}
+		{
+			/* Map-load skin pass is over by now ("studio skin upload skipped"):
+			 * bind its one skin here, or it draws untextured. */
+			extern qboolean Mod_GCAttachStudioSkins( model_t *m );
+			const qboolean skinned = Mod_GCAttachStudioSkins( mod );
+
+			Con_Reportf( "Xash3D GameCube: snowpack %s loaded, skin %s, heap free %u -> %u KiB, box %.0f %.0f %.0f .. %.0f %.0f %.0f\n",
+				path, skinned ? "bound" : "NOT bound", (unsigned)( heap0 >> 10 ), (unsigned)( GC_MemHeapFreeBytes() >> 10 ),
+				mod->mins[0], mod->mins[1], mod->mins[2], mod->maxs[0], mod->maxs[1], mod->maxs[2] );
+		}
+	}
+	if( !mod || mod->needload != NL_PRESENT || !mod->cache.data )
+		return;
+	memset( &ent, 0, sizeof( ent ));
+	ent.model = mod;
+	ent.curstate.scale = 1.0f;
+	ent.curstate.framerate = 1.0f;
+	ent.curstate.rendermode = kRenderNormal;
+	ent.curstate.entityType = ENTITY_NORMAL;
+	/* r_snow_debug 2: the snowpack in flat red, to see it over the snow cover. */
+	if( Cvar_VariableValue( "r_snow_debug" ) >= 2.0f )
+	{
+		ent.curstate.rendermode = kRenderTransColor;
+		ent.curstate.rendercolor.r = 255;
+		ent.curstate.rendercolor.g = 0;
+		ent.curstate.rendercolor.b = 0;
+		ent.curstate.renderamt = 255;
+	}
+	ent.prevstate = ent.curstate;
+	{
+		static qboolean logged;
+		const qboolean added = ref.dllFuncs.R_AddEntity( &ent, ET_NORMAL );
+
+		if( !logged )
+		{
+			logged = true;
+			Con_Reportf( "Xash3D GameCube: snowpack entity %s the draw list\n", added ? "on" : "REFUSED by" );
+		}
+	}
+}
+
 void CL_GCLinkRemoteStaticProps( void )
 {
 	static cl_entity_t ents[GC_REMOTE_STATIC_DRAW];
@@ -3774,6 +3872,9 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 
 	/* R_ClearScene above dropped the temp entities CL_EmitEntities linked. */
 	CL_GCRelinkTempEnts();
+	/* ... and the r_snow 2 snowpack: it was "on the draw list" and never
+	 * drew in any dod_kalt capture (v11-v13). */
+	CL_GCLinkSnowpack();
 
 	if( log_n < 4 || ( studios > 0 && log_n < 8 ))
 	{
@@ -3857,6 +3958,7 @@ void CL_EmitEntities( void )
 #if XASH_GAMECUBE
 	CL_GCDumpStudioEntities( &cl.frames[cl.parsecountmod] );
 	CL_GCLinkRemoteStaticProps();
+	CL_GCLinkSnowpack();
 #endif
 
 	// link custom user temp entities

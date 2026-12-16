@@ -96,6 +96,16 @@ class McolTests(unittest.TestCase):
         self.assertLess(into[0], 1.0)
         self.assertGreater(into[1][2], 0.9)
 
+    def test_foot_probe_finds_terrain_slope(self):
+        # PM_WORLD_MESH turns a point trace into this one-unit box (film actors' feet):
+        # on the 1-in-8 slope the probe lands on the ground under the foot itself
+        foot = "-0.5 -0.5 -0.5 0.5 0.5 0.5"
+        flat, slope = self.trace(FIX / "terrain.mcol", f"-768 -768 18 -768 -768 -30 {foot}",
+                                 f"-256 -768 60 -256 -768 0 {foot}")
+        self.assertAlmostEqual(18 - 48 * flat[0] - 0.5, 0.0, delta=0.1)
+        self.assertGreater(slope[1][2], 0.9)
+        self.assertAlmostEqual(60 - 60 * slope[0] - 0.5, 256 / 8.0, delta=0.2)
+
     def test_patch_triangles(self):
         # sample map's solid hump patch: 256 long in x from 300, z 0 -> 64 -> 0; top at x = 428
         top, nonsolid = self.trace(FIX / "terrain.mcol", f"428 364 400 428 364 -200 {PLAYER}",

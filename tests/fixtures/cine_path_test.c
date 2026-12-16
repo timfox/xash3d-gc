@@ -115,6 +115,29 @@ int main( void )
 		/* the camera still samples with lens fields present */
 		CHECK( Cine_Sample( &path, 1.0f, o, a, &fov ) && NEAR( fov, 40.0f, 1e-4f ));
 	}
+	/* haze: rolls in between hazy keys, carries over, hold holds, off clears */
+	{
+		float hz[5];
+
+		CHECK( Cine_ParsePath( &path,
+			"cam 1\n"
+			"key 0 0 0 0 0 0 0 40\n"
+			"key 2 0 0 0 0 0 0 40 haze=2000,12000\n"
+			"key 4 0 0 0 0 0 0 40 haze=200,1200,100,110,120\n"
+			"key 6 0 0 0 0 0 0 40 hold\n"
+			"key 8 0 0 0 0 0 0 40 haze=off\n", err, sizeof( err )));
+		CHECK( !Cine_SampleHaze( &path, 1.0f, hz ));	/* no haze before the first hazy key */
+		CHECK( Cine_SampleHaze( &path, 2.0f, hz ) && NEAR( hz[0], 2000.0f, 1e-2f ) && NEAR( hz[2], 150.0f, 1e-3f ));
+		CHECK( Cine_SampleHaze( &path, 3.0f, hz ) && NEAR( hz[0], 1100.0f, 0.5f ) && NEAR( hz[1], 6600.0f, 0.5f ));
+		CHECK( NEAR( hz[4], 140.0f, 1e-2f ));
+		CHECK( path.keys[3].haze_on && NEAR( path.keys[3].haze[1], 1200.0f, 1e-3f ));	/* carried over */
+		CHECK( Cine_SampleHaze( &path, 7.0f, hz ) && NEAR( hz[0], 200.0f, 1e-3f ));	/* hold */
+		CHECK( !Cine_SampleHaze( &path, 9.0f, hz ));
+	}
+	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 haze=500\n", err, sizeof( err )));
+	CHECK( strstr( err, "haze" ) != NULL );
+	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 haze=900,100\n", err, sizeof( err )));
+	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 haze=1,2,3,4,300\n", err, sizeof( err )));
 	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 focus=near\n", err, sizeof( err )));
 	CHECK( strstr( err, "focus" ) != NULL );
 	CHECK( !Cine_ParsePath( &path, "cam 1\nkey 0 0 0 0 0 0 0 90 blur=900\n", err, sizeof( err )));

@@ -1292,6 +1292,7 @@ void CL_GetSecuredClientAPI( CL_EXPORT_FUNCS F );
 // cl_video.c
 //
 void SCR_InitCinematic( void );
+void SCR_InstallParticlePalette( void );
 int SCR_GetCinematicTexture( void );
 void SCR_FreeCinematic( void );
 qboolean SCR_PlayCinematic( const char *name );
@@ -1359,6 +1360,7 @@ int CL_GCRelinkTempEnts( void );
 qboolean CL_GCStaticPropFromSignon( const entity_state_t *state );
 void CL_GCClearRemoteStaticProps( void );
 void CL_GCLinkRemoteStaticProps( void );
+void CL_GCLinkSnowpack( void );
 #endif
 
 #endif//CLIENT_H

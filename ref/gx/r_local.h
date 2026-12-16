@@ -456,6 +456,7 @@ void R_GXEmitPendingLeanBeam( void );
 int R_GXStudioLastTriCount( void );
 void R_GXStudioBegin( qboolean viewmodel );
 void R_GXStudioForceBegin( qboolean viewmodel );
+qboolean R_GXStudioSnowOn( void );
 void R_GXStudioEnd( void );
 int R_GXStudioEmitLeanMarker( const float origin[3] );
 void R_GXStudioBindTexnum( unsigned texnum );

@@ -760,7 +760,20 @@ pmtrace_t PM_PlayerTraceExt( playermove_t *pmove, vec3_t start, vec3_t end, int 
 		}
 
 		if( i == 0 && pe->model )
-			PM_ClipToWorldMesh( pe->model, start, host.player_mins[pmove->usehull], host.player_maxs[pmove->usehull], end, &trace_bbox );
+		{
+			/* point traces skip the mesh (the drawn detail has hull 0), but converted
+			 * MOHAA maps' LOD terrain is only there: PM_WORLD_MESH asks for it, as a
+			 * one-unit box (film actors' feet, ref/gx/r_studio.c) */
+			static const vec3_t pt_mins = { -0.5f, -0.5f, -0.5f }, pt_maxs = { 0.5f, 0.5f, 0.5f };
+			const float *mn = host.player_mins[pmove->usehull], *mx = host.player_maxs[pmove->usehull];
+
+			if(( flags & PM_WORLD_MESH ) && VectorIsNull( mn ) && VectorIsNull( mx ))
+			{
+				mn = pt_mins;
+				mx = pt_maxs;
+			}
+			PM_ClipToWorldMesh( pe->model, start, mn, mx, end, &trace_bbox );
+		}
 
 		if( trace_bbox.allsolid )
 			trace_bbox.startsolid = true;
