@@ -28,3 +28,13 @@ class SettingsBlobTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_card_work_area_outlives_the_mount():
+	"""libogc keeps a card that needs formatting attached to the work area."""
+	src = (Path(__file__).resolve().parents[1] / "engine/platform/gamecube/card_gamecube.c").read_text()
+	mount = src[src.index("static gc_card_status_t GC_CardMountEx"):src.index("static gc_card_status_t GC_CardMount( void )")]
+	broken = mount.index("ret == CARD_ERROR_BROKEN || ret == CARD_ERROR_ENCODING )\n\t{")
+	assert broken < mount.index("GC_CardUnmount();", broken) < mount.index("return GC_CARD_NEEDS_FORMAT", broken)
+	fmt = src[src.index("static void GC_CardFormat_f"):src.index("void GC_CardInit( void )")]
+	assert fmt.index("GC_CardMountEx( true )") < fmt.index("CARD_Format(") < fmt.index("GC_CardUnmount();\n\tst =")

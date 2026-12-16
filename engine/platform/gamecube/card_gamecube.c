@@ -140,7 +140,15 @@ static void GC_CardResult( gc_card_status_t st, const char *ok_text )
 	Con_Reportf( "Xash3D GameCube: memory card: %s\n", text );
 }
 
-static gc_card_status_t GC_CardMount( void )
+static void GC_CardUnmount( void )
+{
+	CARD_Unmount( CARD_SLOTA );
+	GC_CardFreeWork();
+}
+
+/* libogc keeps a card that needs formatting attached to the work area. With for_format that mount is kept for
+ * CARD_Format and the caller unmounts; otherwise the slot is released before the work area is. */
+static gc_card_status_t GC_CardMountEx( qboolean for_format )
 {
 	s32 mem = 0, sect = 0, ret;
 
@@ -154,16 +162,19 @@ static gc_card_status_t GC_CardMount( void )
 	ret = CARD_Mount( CARD_SLOTA, gc_card_work, NULL );
 	if( ret == CARD_ERROR_READY || ret == CARD_ERROR_UNLOCKED )
 		return GC_CARD_OK;
-	GC_CardFreeWork();
 	if( ret == CARD_ERROR_BROKEN || ret == CARD_ERROR_ENCODING )
+	{
+		if( !for_format )
+			GC_CardUnmount();
 		return GC_CARD_NEEDS_FORMAT;
+	}
+	GC_CardFreeWork();
 	return ret == CARD_ERROR_NOCARD ? GC_CARD_NO_CARD : GC_CARD_ERROR;
 }
 
-static void GC_CardUnmount( void )
+static gc_card_status_t GC_CardMount( void )
 {
-	CARD_Unmount( CARD_SLOTA );
-	GC_CardFreeWork();
+	return GC_CardMountEx( false );
 }
 
 static void GC_CardFillArt( unsigned char *sector )
@@ -337,7 +348,7 @@ static void GC_CardFormat_f( void )
 		return;
 	}
 	gc_card_format_allowed = false;
-	st = GC_CardMount();
+	st = GC_CardMountEx( true );
 	if( st == GC_CARD_OK )
 	{
 		GC_CardUnmount(); // it mounts fine now (reinserted?): nothing to format, never touch a healthy card
@@ -350,6 +361,7 @@ static void GC_CardFormat_f( void )
 		return;
 	}
 	ret = CARD_Format( CARD_SLOTA );
+	GC_CardUnmount();
 	st = ret == CARD_ERROR_READY ? GC_CardSave() : GC_CARD_ERROR;
 	GC_CardResult( st, "formatted and saved" );
 }
