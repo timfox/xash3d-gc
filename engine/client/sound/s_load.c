@@ -94,6 +94,14 @@ static uint32_t s_gc_sfx_cooldown[MAX_SFX];
 #define GC_SFX_REFUSE_COOLDOWN	100	/* 10 s */
 static unsigned s_gc_snd_restores;
 
+static qboolean S_GCIsGamedirSound( const char *name )
+{
+	size_t len = Q_strlen( GI->gamefolder );
+
+	return len && Q_stricmp( GI->gamefolder, "valve" )
+		&& !Q_strnicmp( name, GI->gamefolder, len ) && name[len] == '/';
+}
+
 static void S_GCSfxCooldown( const sfx_t *sfx, uint32_t tenths )
 {
 	if( S_GCMatchSounds() && sfx )
@@ -246,6 +254,12 @@ static size_t S_GCMakeRoomForBudgetedLoad( const sfx_t *keep, size_t want, size_
 			if( !Q_strnicmp( sfx->name, "player/pl_step", 14 )
 				|| !Q_stricmp( sfx->name, "weapons/pl_gun3.wav" )
 				|| !Q_strnicmp( sfx->name, "weapons/ric", 11 ))
+				continue;
+			/* A game's own sound/<gamedir>/ folder is pinned too: those are
+			 * its working set, bounded by the budget and the per-file cap.
+			 * Evicted, every reload is a disc read (~140 ms in Dolphin) — a
+			 * jetski switching engine-loop bands thrashed its own loops. */
+			if( S_GCIsGamedirSound( sfx->name ))
 				continue;
 			if( max_victim && sfx->cache->size > max_victim )
 				continue;
