@@ -1288,7 +1288,10 @@ static qboolean GL_UploadTextureBody( image_t *tex, rgbdata_t *pic )
 
 		{
 			qboolean doAlpha = ( j == 0 && tex->alpha_pixels );
-			qboolean doOneBitAlpha = ( j == 0 && !sw_noalphabrushes.value && FBitSet( pic->flags, IMAGE_ONEBIT_ALPHA ));
+			/* The particle dot (ref_common.c: an 8x8 with alpha 0 round a 4x4 dot) is one-bit too: as
+			 * plain colour it went to GX as RGB565 and every particle drew as a full square. */
+			qboolean doOneBitAlpha = ( j == 0 && (( !sw_noalphabrushes.value && FBitSet( pic->flags, IMAGE_ONEBIT_ALPHA ))
+				|| !Q_strcmp( tex->name, REF_PARTICLE_TEXTURE )));
 			/* Viewmodel skins never soft-render; Soft major|minor → SoftToRGB565
 			 * freckles wood/cloth (ava-play99-31). Store linear RGB565 so
 			 * R_GXNativeTexture can swizzle without a second decode. */

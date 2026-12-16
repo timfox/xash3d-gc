@@ -127,6 +127,7 @@ static int CL_GCLoadFilmSprites( int from, qboolean all )
 	{
 		const char *name = sv.model_precache[i];
 		fs_offset_t fsize;
+		size_t need;
 		model_t *mod;
 
 		if( cl.models[i] || !Q_stristr( name, ".spr" ))
@@ -137,9 +138,17 @@ static int CL_GCLoadFilmSprites( int from, qboolean all )
 		if( k == (int)ARRAYSIZE( film_sprites ))
 			continue;
 		/* The frames go to the effect block; the heap pays for the file
-		 * read and the headers, so the file size plus a margin. */
+		 * read and the headers, so the file size plus a margin. A file over
+		 * 128 KiB (DoD's zerogxplode.spr, 198 KiB) is never read whole: the
+		 * sprite loader streams it into a copy shrunk by 2 or more (about a
+		 * quarter of the file), at the free end of the effect block or else
+		 * on the heap, so gate on that copy, not on the whole file. */
 		fsize = FS_FileSize( name, false );
-		if( fsize <= 0 || GC_MemHeapFreeBytes() < (size_t)fsize + 16 * 1024 || R_GCFxPixelsFree() < 4 * 1024 )
+		if( fsize > (fs_offset_t)( 128 * 1024 ))
+			need = (size_t)fsize / 4 + 4 * 1024 <= R_GCFxPixelsFree() ? 24 * 1024 : (size_t)fsize / 4 + 16 * 1024;
+		else
+			need = (size_t)fsize + 16 * 1024;
+		if( fsize <= 0 || GC_MemHeapFreeBytes() < need || R_GCFxPixelsFree() < 4 * 1024 )
 		{
 			Con_Reportf( "Xash3D GameCube: capture effect sprite %d %s (%ld bytes) not loaded (heap %s, effect block free %s)\n",
 				i, name, (long)fsize, Q_memprint( GC_MemHeapFreeBytes( )), Q_memprint( R_GCFxPixelsFree( )));

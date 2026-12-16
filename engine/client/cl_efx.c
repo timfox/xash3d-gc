@@ -2092,6 +2092,36 @@ void GAME_EXPORT R_Implosion( const vec3_t end, float radius, int count, float l
 }
 
 
+#if XASH_GAMECUBE
+/*
+==============
+CL_GCCheckParticlePalette
+
+Every particle colour is clgame.palette[p->color] (the renderer's tr.palette). The minimal SCR_Init
+of the -gcmap / -gclistenserver / -gcconnect routes returned before installing it, so on those routes
+it stayed zero (dod_avalanche A/B, 2026-12-15): blended, blood drew as black squares; added,
+explosion and fire particles drew nothing. SCR_Init now installs it there too; this check stays as
+a guard: a palette whose blood, fire and white entries are all black is not the game's, so it is
+put back with a warning.
+==============
+*/
+static void CL_GCCheckParticlePalette( void )
+{
+	static int reinstalls;
+	const color24 *pal = clgame.palette;
+
+	if( pal[70].r | pal[70].g | pal[70].b | pal[111].r | pal[111].g | pal[111].b
+		| pal[254].r | pal[254].g | pal[254].b )
+		return;
+	SCR_InstallParticlePalette();
+	if( reinstalls++ < 4 )
+		Con_Reportf( S_WARN "Xash3D GameCube: particle palette was black, reinstalled (blood %d,%d,%d)\n",
+			clgame.palette[70].r, clgame.palette[70].g, clgame.palette[70].b );
+}
+#else
+#define CL_GCCheckParticlePalette() ((void)0)
+#endif
+
 /*
 ==============
 R_FreeDeadParticles
@@ -2104,7 +2134,9 @@ void R_FreeDeadParticles( particle_t **ppparticles )
 	particle_t	*p, *kill;
 #if XASH_GAMECUBE
 	int		guard = 0;
-	const int	guard_max = 256;
+	/* a cycle guard, never a budget: past it the whole list is dropped (and lost to the pool), so it
+	 * has to cover the largest pool (GC_PARTICLES_CAPTURE, 512), not the DoD match one */
+	const int	guard_max = cl_numparticles + 1;
 #endif
 
 	// kill all the ones hanging direcly off the base pointer
@@ -2346,6 +2378,7 @@ void CL_DrawEFX( float time, qboolean fTrans )
 		}
 #endif
 		GC_WatchdogMark( "EFX draw particles" );
+		CL_GCCheckParticlePalette();
 		GC_EFX_TRACE( cl_active_particles ? "draw particles" : "no particles" );
 		if( cl_draw_particles.value )
 			ref.dllFuncs.CL_DrawParticles( time, cl_active_particles, PART_SIZE );

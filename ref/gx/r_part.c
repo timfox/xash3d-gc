@@ -63,6 +63,22 @@ static color24 gTracerColors[] =
 	{ 255, 120, 70 },  // Darker red streaks (garg)
 };
 
+/* Fire and glow particles (explosion and fire ramps, blobs, flickers): drawn added, the rest blended. */
+static int R_GCParticleGlows( const particle_t *p )
+{
+	switch( p->type )
+	{
+	case pt_fire:
+	case pt_explode:
+	case pt_explode2:
+	case pt_blob:
+	case pt_blob2:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /*
 ================
 CL_DrawParticles
@@ -77,12 +93,12 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 	if( !cl_active_particles )
 		return; // nothing to draw?
 
-	/* Blended, as GoldSrc and the GL renderer draw them (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA), not added:
-	 * added, the HL palette's dark blood reds (70-79) and the grey and brown of dust and debris lit the
-	 * frame by a few levels at most, so a death's spray barely read against sand or a lit wall. Blended,
-	 * each dot is its own colour and fades out through alpha. */
-	GL_SetRenderMode( kRenderTransTexture );
-
+	/* Two passes. Pass 0 blends (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA), as GoldSrc and the GL renderer
+	 * draw particles: added, the HL palette's dark blood reds (70-79) and the grey and brown of dust and
+	 * debris lit the frame by a few levels at most, so a death's spray barely read against sand or a lit
+	 * wall. Pass 1 adds the fire and glow types (R_GCParticleGlows): an explosion's ramps end in near-black
+	 * browns, which blended sat on a burst as opaque dark squares (particles A/B on dod_avalanche,
+	 * 2026-12-15); added they fade into the fire. Pass 1 also moves every particle, once. */
 	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
 	// pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 	// pglDepthMask( GL_FALSE );
@@ -104,9 +120,11 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 	// Quality 1 (medium):           75% size, full brightness
 	// Quality 2 (high):             100% size, full brightness
 	// All particles are drawn but scaled down to avoid visual popping.
+	for( int pass = 0; pass < 2; pass++ )
 	{
 		int guard = 0;
 
+	GL_SetRenderMode( pass ? kRenderTransAdd : kRenderTransTexture );
 	/* One GX/TriAPI primitive for the entire particle pass. Opening a quad
 	 * primitive per particle needlessly flushes state/FIFO work and made
 	 * particle-heavy effects disproportionately expensive on Flipper. */
@@ -129,7 +147,7 @@ void GAME_EXPORT CL_DrawParticles( double frametime, particle_t *cl_active_parti
 			p->next = NULL;
 			break;
 		}
-		if(( p->type != pt_blob ) || ( p->unused == 255 ))
+		if( R_GCParticleGlows( p ) == pass && (( p->type != pt_blob ) || ( p->unused == 255 )))
 		{
 			float size = partsize; // get initial size of particle
 
@@ -224,7 +242,8 @@ gc_part_think:
 				(void *)p, p->type, (void *)p->next );
 		}
 #endif
-		gEngfuncs.CL_ThinkParticle( frametime, p );
+		if( pass == 1 )
+			gEngfuncs.CL_ThinkParticle( frametime, p );
 	}
 	TriEnd();
 #if XASH_GAMECUBE
