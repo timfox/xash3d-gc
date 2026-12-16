@@ -2511,6 +2511,15 @@ static void R_StudioSetupSkin( studiohdr_t *ptexturehdr, int index )
 		return;
 
 #if XASH_GAMECUBE
+	/* The r_snow 2 snowpack: its skin never reaches the GPU in a capture
+	 * (14 KiB of heap there; it drew black with rainbow edges, dod_kalt v14),
+	 * and it is snow-white fullbright anyway. */
+	if( RI.currentmodel && Q_stristr( RI.currentmodel->name, "_snow.mdl" ))
+	{
+		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+		R_GXStudioBindTexnum( (unsigned)tr.whiteTexture );
+		return;
+	}
 	/* Lean w_crowbar stub: numtextures=0 / skinindex=0 — never index hdr. */
 	if( ptexturehdr->numtextures <= 0 || ptexturehdr->textureindex <= 0
 		|| index < 0 || index >= ptexturehdr->numtextures )
@@ -3065,6 +3074,10 @@ static qboolean R_StudioDrawPointsGX( const mstudiomesh_t *pmesh, const mstudiot
 
 	if( disabled < 0 )
 		disabled = gEngfuncs.Sys_CheckParm( "-gcbodycpu" ) ? 1 : 0;
+	/* A vehicle or prop under snow (two-bone tanks came this way bare, Tim on dod_kalt):
+	 * the CPU path carries the snow stages. */
+	if( R_GXStudioSnowOn())
+		return false;
 	if( disabled || !GC_UseGxWorldDraw() || e == tr.viewent || g_studio.numlocallights
 		|| e->curstate.rendermode != kRenderNormal || e->curstate.renderfx == kRenderFxGlowShell
 		|| g_nForceFaceFlags || FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ))
@@ -3285,6 +3298,56 @@ static void R_StudioDrawPoints( void )
 			}
 		}
 	}
+#if XASH_GAMECUBE
+	/* The r_snow 2 snowpack: one normal per vertex (normal i = vertex i), lit
+	 * vertex by vertex from the map's light grid, so it keeps the street's
+	 * shade (one light at its origin drew it flat, and fullbright painted
+	 * the shade over white, dod_kalt v15). */
+	if( RI.currentmodel && Q_stristr( RI.currentmodel->name, "_snow.mdl" )
+		&& m_pSubModel->numnorms == m_pSubModel->numverts && m_pSubModel->numverts <= MAXSTUDIOVERTS )
+	{
+		extern qboolean R_GXLightGridSample( const float *org, byte *rgb );
+		const vec3_t *pv = (const vec3_t *)((const byte *)m_pStudioHeader + m_pSubModel->vertindex );
+		float sc[3] = { 232.0f, 238.0f, 248.0f };
+		const char *col = gEngfuncs.pfnGetCvarString ? gEngfuncs.pfnGetCvarString( "r_snow_color" ) : NULL;
+		int v;
+
+		if( col && col[0] )
+			sscanf( col, "%f %f %f", &sc[0], &sc[1], &sc[2] );
+		for( v = 0; v < m_pSubModel->numverts; v++ )
+		{
+			vec3_t at;
+			byte rgb[3];
+			int c;
+
+			VectorSet( at, pv[v][0], pv[v][1], pv[v][2] + 8.0f );
+			if( !R_GXLightGridSample( at, rgb ))
+				rgb[0] = rgb[1] = rgb[2] = 128;
+			// the world's snow cover is r_snow_color times the lightmap at 2x
+			// overbright (shaded street 231,233,200 on dod_kalt); the snowpack
+			// lit by the bare grid sample came out darker and cooler beside it,
+			// a lavender strip at the wall feet (v17d 186,190,189).
+			for( c = 0; c < 3; c++ )
+			{
+				float l = Q_max( rgb[c], 60 ) * 2.0f / 255.0f;
+
+				g_studio.lightvalues[v][c] = Q_min( l, 1.0f ) * ( sc[c] / 255.0f );
+			}
+		}
+		{
+			static int snow_lv_logs;
+
+			if( snow_lv_logs < 4 && m_pSubModel->numverts > 2 )
+			{
+				const float *a = g_studio.lightvalues[0], *b = g_studio.lightvalues[m_pSubModel->numverts / 2];
+
+				snow_lv_logs++;
+				gEngfuncs.Con_Reportf( "Xash3D GameCube: snowpack light %d verts lv0=(%.2f,%.2f,%.2f) lvm=(%.2f,%.2f,%.2f)\n",
+					m_pSubModel->numverts, a[0], a[1], a[2], b[0], b[1], b[2] );
+			}
+		}
+	}
+#endif
 
 	R_STUDIO_PROF( "studio: normal lighting" );
 

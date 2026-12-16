@@ -1360,6 +1360,7 @@ int CL_GCRelinkTempEnts( void );
 qboolean CL_GCStaticPropFromSignon( const entity_state_t *state );
 void CL_GCClearRemoteStaticProps( void );
 void CL_GCLinkRemoteStaticProps( void );
+void CL_GCLinkSnowpack( void );
 #endif
 
 #endif//CLIENT_H

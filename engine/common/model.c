@@ -171,6 +171,8 @@ static qboolean Mod_GCStudioPrefersSpill( const char *model_path )
 {
 	return Mod_GCIsPropModelPath( model_path )
 		|| Q_stristr( model_path, "models/player" ) != NULL
+		/* r_snow 2's snowpack: a capture's heap had 27 KiB, the model is ~40-85 KB. */
+		|| Q_stristr( model_path, "_snow.mdl" ) != NULL
 		|| Mod_GCMohaaKeepsStudio( model_path );
 }
 
@@ -942,6 +944,9 @@ static qboolean Mod_GCStudioNameAllowed( const char *name, qboolean *is_viewmode
 		return true;
 	/* Our own film vehicles: no allowlist entry each (the ep02 proof reel's panzer4 "load failed"). */
 	if( Q_stristr( name, "models/film/" ))
+		return true;
+	/* r_snow 2's snowpack, maps/<map>_snow.mdl (it never loaded: not on this list). */
+	if( Q_stristr( name, "_snow.mdl" ))
 		return true;
 
 	COM_FileBase( name, bare, sizeof( bare ));
