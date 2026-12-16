@@ -24,15 +24,16 @@ GNU General Public License for more details.
 #define GC_RESERVED_RAW_SAMPLES MAX_RAW_SAMPLES
 static byte s_gc_intro_raw_store[sizeof( rawchan_t ) + sizeof( portable_samplepair_t ) * GC_INTRO_RAW_SAMPLES];
 static qboolean s_gc_intro_raw_busy;
-/* Engine-owned streams use reserved rings so map-load fragmentation cannot
- * shrink or prevent their channel buffers. */
-static byte s_gc_bg_raw_store[sizeof( rawchan_t ) + sizeof( portable_samplepair_t ) * GC_RESERVED_RAW_SAMPLES] __attribute__(( aligned( 32 )));
-static byte s_gc_movie_raw_store[sizeof( rawchan_t ) + sizeof( portable_samplepair_t ) * GC_RESERVED_RAW_SAMPLES] __attribute__(( aligned( 32 )));
+/* One reserved ring for the music track or a movie soundtrack, so map-load
+ * fragmentation cannot shrink or prevent it. A movie stops the music first, so
+ * they share it; if both are ever open, the second allocates from the pool.
+ * Two rings cost another 64 KiB of MEM1 that New Game needs as heap. */
+static byte s_gc_stream_raw_store[sizeof( rawchan_t ) + sizeof( portable_samplepair_t ) * GC_RESERVED_RAW_SAMPLES] __attribute__(( aligned( 32 )));
 
 static qboolean S_GCIsKeptRaw( const rawchan_t *ch )
 {
 	return ch && ( ch == (rawchan_t *)s_gc_intro_raw_store
-		|| ch == (rawchan_t *)s_gc_bg_raw_store || ch == (rawchan_t *)s_gc_movie_raw_store );
+		|| ch == (rawchan_t *)s_gc_stream_raw_store );
 }
 
 static void S_GCReleaseKeptRaw( rawchan_t *ch )
@@ -42,10 +43,8 @@ static void S_GCReleaseKeptRaw( rawchan_t *ch )
 		s_gc_intro_raw_busy = false;
 		memset( s_gc_intro_raw_store, 0, sizeof( s_gc_intro_raw_store ));
 	}
-	else if( ch == (rawchan_t *)s_gc_bg_raw_store )
-		memset( s_gc_bg_raw_store, 0, sizeof( s_gc_bg_raw_store ));
-	else if( ch == (rawchan_t *)s_gc_movie_raw_store )
-		memset( s_gc_movie_raw_store, 0, sizeof( s_gc_movie_raw_store ));
+	else if( ch == (rawchan_t *)s_gc_stream_raw_store )
+		memset( s_gc_stream_raw_store, 0, sizeof( s_gc_stream_raw_store ));
 }
 #endif
 #include "pm_local.h"
@@ -1321,10 +1320,17 @@ rawchan_t *S_FindRawChannel( int entnum, qboolean create )
 	{
 		size_t raw_samples = MAX_RAW_SAMPLES;
 #if XASH_GAMECUBE
-		if( entnum == S_RAW_SOUND_BACKGROUNDTRACK || entnum == S_RAW_SOUND_SOUNDTRACK )
+		qboolean reserved_free = true;
+
+		for( int i = 0; i < MAX_RAW_CHANNELS; i++ )
 		{
-			rawchan_t *reserved = (rawchan_t *)( entnum == S_RAW_SOUND_BACKGROUNDTRACK
-				? s_gc_bg_raw_store : s_gc_movie_raw_store );
+			if( snd.raw_channels[i] == (rawchan_t *)s_gc_stream_raw_store )
+				reserved_free = false;
+		}
+
+		if( reserved_free && ( entnum == S_RAW_SOUND_BACKGROUNDTRACK || entnum == S_RAW_SOUND_SOUNDTRACK ))
+		{
+			rawchan_t *reserved = (rawchan_t *)s_gc_stream_raw_store;
 			memset( reserved, 0, sizeof( *reserved )
 				+ sizeof( portable_samplepair_t ) * GC_RESERVED_RAW_SAMPLES );
 			snd.raw_channels[best] = reserved;

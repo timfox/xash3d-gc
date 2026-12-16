@@ -1492,6 +1492,10 @@ static void Host_InitCommon( int argc, char **argv, const char *progname, qboole
 	Sys_InitLog();
 #if XASH_GAMECUBE
 	GC_MemSample( "pre-Con_Init" );
+	{
+		extern void GC_GameHeapReserveTake( void );
+		GC_GameHeapReserveTake();
+	}
 #endif
 	Con_Init(); // early console running to catch all the messages
 #if XASH_GAMECUBE
@@ -2300,6 +2304,13 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
 	// main window message loop
 	while( host.status != HOST_CRASHED )
 	{
+#if XASH_GAMECUBE
+		if( SV_Active( ))
+		{
+			extern void GC_GameHeapReserveRelease( void );
+			GC_GameHeapReserveRelease();
+		}
+#endif
 		double newtime = Platform_DoubleTime();
 		COM_Frame( newtime - oldtime );
 		oldtime = newtime;

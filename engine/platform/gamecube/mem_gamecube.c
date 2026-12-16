@@ -411,6 +411,32 @@ void GC_TexRegionReport( const char *stage );
 void GC_MallocTraceFlush( void );
 #endif
 
+/*
+ * Heap held back for gameplay. Boot and the first map load take every free heap
+ * byte they can see (what does not fit goes to the boot pad), so memory saved
+ * elsewhere would be gone before the first frame. This block is taken before
+ * those allocations and given back once a map is running, for the HUD, effect
+ * sprites and file handles that load then. Its size is what sharing the music
+ * and movie sample ring saved.
+ */
+#define GC_GAME_HEAP_RESERVE_BYTES ( 64u * 1024u )
+static void *gc_game_heap_reserve;
+
+void GC_GameHeapReserveTake( void )
+{
+	gc_game_heap_reserve = malloc( GC_GAME_HEAP_RESERVE_BYTES );
+}
+
+void GC_GameHeapReserveRelease( void )
+{
+	if( !gc_game_heap_reserve )
+		return;
+	free( gc_game_heap_reserve );
+	gc_game_heap_reserve = NULL;
+	GC_MemPressureNoteChange();
+	Con_Reportf( "Xash3D GameCube: gameplay heap reserve released, heap free %s\n", Q_memprint( GC_MemArenaFreeBytes( )));
+}
+
 void GC_MemSample( const char *stage )
 {
 #ifdef XASH_GC_MALLOC_TRACE
