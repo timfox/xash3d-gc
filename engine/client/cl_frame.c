@@ -3604,7 +3604,9 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 		 * that looked ten times too large. */
 		if( 0 )
 #else
-		if( studios == 0 && !lean_player_seen )
+		/* Not on Day of Defeat either: alone on a map (no bots, or a new map
+		 * from the Maya bridge) the stub drew as a white hook beside the gun. */
+		if( studios == 0 && !lean_player_seen && Q_stricmp( GI->gamefolder, "dod" ))
 #endif
 		{
 			/* Prefer tiny lean w_crowbar stub — v_crowbar hung Flipper
