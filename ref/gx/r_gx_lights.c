@@ -128,18 +128,35 @@ void R_GXLightsInit( void )
 	gEngfuncs.Cmd_AddCommand( "gc_lights_list", R_GXLightsList_f, "list the Christmas light strings" );
 }
 
-static void R_GXLightsQuad( const vec3_t org, float half )
+/* A round soft bulb: a six-triangle fan on the white texture, full colour
+ * at the centre fading to nothing at the rim. The particle texture on a
+ * square quad drew each bulb as a ~30 px trapezoid at 170 units, so a
+ * string read as bunting (Christmas Nuts s13). TriColor4f folds the alpha
+ * into the colour, which is what an additive draw wants. */
+static void R_GXLightsDot( const vec3_t org, float half, float r, float g, float b, float a )
 {
-	vec3_t r, u;
+	static const float ring[7][2] = {
+		{ 1.0f, 0.0f }, { 0.5f, 0.866f }, { -0.5f, 0.866f }, { -1.0f, 0.0f },
+		{ -0.5f, -0.866f }, { 0.5f, -0.866f }, { 1.0f, 0.0f } };
+	int i;
 
-	VectorScale( RI.vright, half, r );
-	VectorScale( RI.vup, half, u );
-	TriTexCoord2f( 0.0f, 0.0f ); TriVertex3f( org[0] - r[0] + u[0], org[1] - r[1] + u[1], org[2] - r[2] + u[2] );
-	TriTexCoord2f( 1.0f, 0.0f ); TriVertex3f( org[0] + r[0] + u[0], org[1] + r[1] + u[1], org[2] + r[2] + u[2] );
-	TriTexCoord2f( 1.0f, 1.0f ); TriVertex3f( org[0] + r[0] - u[0], org[1] + r[1] - u[1], org[2] + r[2] - u[2] );
-	TriTexCoord2f( 0.0f, 0.0f ); TriVertex3f( org[0] - r[0] + u[0], org[1] - r[1] + u[1], org[2] - r[2] + u[2] );
-	TriTexCoord2f( 1.0f, 1.0f ); TriVertex3f( org[0] + r[0] - u[0], org[1] + r[1] - u[1], org[2] + r[2] - u[2] );
-	TriTexCoord2f( 0.0f, 1.0f ); TriVertex3f( org[0] - r[0] - u[0], org[1] - r[1] - u[1], org[2] - r[2] - u[2] );
+	for( i = 0; i < 6; i++ )
+	{
+		vec3_t q0, q1;
+
+		VectorMA( org, ring[i][0] * half, RI.vright, q0 );
+		VectorMA( q0, ring[i][1] * half, RI.vup, q0 );
+		VectorMA( org, ring[i + 1][0] * half, RI.vright, q1 );
+		VectorMA( q1, ring[i + 1][1] * half, RI.vup, q1 );
+		TriColor4f( r, g, b, a );
+		TriTexCoord2f( 0.5f, 0.5f );
+		TriVertex3f( org[0], org[1], org[2] );
+		TriColor4f( r, g, b, 0.0f );
+		TriTexCoord2f( 0.5f, 0.5f );
+		TriVertex3f( q0[0], q0[1], q0[2] );
+		TriTexCoord2f( 0.5f, 0.5f );
+		TriVertex3f( q1[0], q1[1], q1[2] );
+	}
 }
 
 void R_GXLightsDraw( void )
@@ -151,10 +168,10 @@ void R_GXLightsDraw( void )
 	int si, i, pass, drawn = 0;
 	static qboolean logged;
 
-	if( gc_lights_n <= 0 || r_lights.value <= 0.0f || !tr.particleTexture )
+	if( gc_lights_n <= 0 || r_lights.value <= 0.0f || !tr.whiteTexture )
 		return;
 	GL_SetRenderMode( kRenderTransAdd );
-	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
+	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 	TriBegin( TRI_TRIANGLES );
 	/* Halos first, cores over them. */
 	for( pass = 0; pass < 2; pass++ )
@@ -193,14 +210,12 @@ void R_GXLightsDraw( void )
 				{
 					if( halo <= 0.0f )
 						continue;
-					TriColor4f( c[0], c[1], c[2], halo * k );
-					R_GXLightsQuad( p, s->size * glow );
+					R_GXLightsDot( p, s->size * glow, c[0], c[1], c[2], halo * k );
 				}
 				else
 				{
 					/* Core: the colour pushed toward white, as a lit bulb reads. */
-					TriColor4f( 0.5f + 0.5f * c[0], 0.5f + 0.5f * c[1], 0.5f + 0.5f * c[2], k );
-					R_GXLightsQuad( p, s->size );
+					R_GXLightsDot( p, s->size, 0.5f + 0.5f * c[0], 0.5f + 0.5f * c[1], 0.5f + 0.5f * c[2], k );
 					drawn++;
 				}
 			}
