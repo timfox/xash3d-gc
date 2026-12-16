@@ -142,9 +142,11 @@ static int CL_GCLoadFilmSprites( int from, qboolean all )
 		 * 128 KiB (DoD's zerogxplode.spr, 198 KiB) is never read whole: the
 		 * sprite loader streams it into a copy shrunk by 2 or more (about a
 		 * quarter of the file), at the free end of the effect block or else
-		 * on the heap, so gate on that copy, not on the whole file. */
+		 * on the heap, so gate on that copy, not on the whole file. The
+		 * loader takes the same path for a smaller file the heap cannot
+		 * hold whole (the film's 96 px fireball, 82 KiB). */
 		fsize = FS_FileSize( name, false );
-		if( fsize > (fs_offset_t)( 128 * 1024 ))
+		if( fsize > (fs_offset_t)( 128 * 1024 ) || (size_t)fsize + 32 * 1024 > GC_MemHeapFreeBytes( ))
 			need = (size_t)fsize / 4 + 4 * 1024 <= R_GCFxPixelsFree() ? 24 * 1024 : (size_t)fsize / 4 + 16 * 1024;
 		else
 			need = (size_t)fsize + 16 * 1024;
