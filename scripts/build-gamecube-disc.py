@@ -3472,6 +3472,43 @@ def inject_gc_hud_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> int:
 	return staged
 
 
+# The GameCube disc directory search misses sound files below sound/ for a
+# game's own folder (seen with sound/jetski/*.wav on the smoke and retail
+# routes: on the image, never found). The sound loader already falls back to
+# shallow media/sfx_<base>.wav (snd_main.c), so mirror a game's own sounds
+# there. Only sound/<gamedir>/ is mirrored: it is the game's own namespace,
+# so basenames there are the game's to keep unique.
+GAMEDIR_SFX_MAX_BYTES = 20 * 1024	# GC_SFX_MAX_FILE_BYTES in s_load.c
+
+
+def stage_gamedir_sfx_media(source: Path, output: Path, gamedir: str) -> int:
+	"""Copy sound/<gamedir>/**/*.wav to media/sfx_<base>.wav. Returns the count."""
+	root = source / "sound" / gamedir
+	if not root.is_dir():
+		return 0
+	media = output / "media"
+	staged = 0
+	for wav in sorted(root.rglob("*.wav"), key=lambda p: p.as_posix().lower()):
+		if not wav.is_file():
+			continue
+		size = wav.stat().st_size
+		if size > GAMEDIR_SFX_MAX_BYTES:
+			print(f"Warning: {wav.relative_to(source)} is {size} bytes; over the "
+				f"{GAMEDIR_SFX_MAX_BYTES}-byte GameCube SFX cap, not mirrored.", file=sys.stderr)
+			continue
+		destination = media / f"sfx_{wav.stem.lower()}.wav"
+		if destination.exists():
+			print(f"Warning: media/{destination.name} already staged; "
+				f"{wav.relative_to(source)} not mirrored.", file=sys.stderr)
+			continue
+		media.mkdir(parents=True, exist_ok=True)
+		shutil.copy2(wav, destination)
+		staged += 1
+	if staged:
+		print(f"GameCube ISO: mirrored {staged} sound/{gamedir} sound(s) to media/sfx_*.wav")
+	return staged
+
+
 def stage_retail_data(source: Path, output: Path) -> tuple[Path, int]:
 	"""
 	Copy retail Half-Life assets into a GameCube-friendly staging tree.
@@ -4344,6 +4381,7 @@ def stage_smoke_data(
 		)
 	for relative in SMOKE_SOUND_DIRS:
 		copy_tree_if_present(source, output, relative)
+	stage_gamedir_sfx_media(source, output, output.name)
 	# G278/G91 lean New Game: shallow media/ VO + button10 SFX. Retail overlays
 	# already mirror these, but smoke ISOs previously only had deep sound/tride
 	# paths that FS_OpenStream("media/…") cannot see — lean probes stayed silent.
@@ -5256,6 +5294,7 @@ def main() -> None:
 		with tempfile.TemporaryDirectory(prefix="xash3d-gc-retail-data-") as temp:
 			staged_root = Path(temp) / primary_gamedir
 			staged_data, skipped = stage_retail_data(args.data, staged_root)
+			stage_gamedir_sfx_media(args.data, staged_data, primary_gamedir)
 			if skipped:
 				print(
 					f"Retail staging: omitted {skipped} unsupported file(s) "
