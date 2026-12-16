@@ -1,0 +1,422 @@
+From e2e54ad0ff91d20cadb0adafd6b24930cbf9f738 Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Wed, 16 Dec 2026 15:46:13 -0800
+Subject: [PATCH] Lost Coast: the ending
+
+The map's I/O now runs the end: its Kill takes the fisherman from the gate
+and npcmaker_fisherman_post sets him down there again (a maker of class
+monster_lc_fisherman); trigger_outro starts lcs_fisherman_outro1, an
+lc_scene that plays on him and fires OnCompletion: env_fade fades out
+(lc_fx fade), outro2 plays, point_clientcommand sends disconnect (lc_fx
+command). The outro scenes load with the map so their voice streams from
+the disc. !activator is carried along the I/O queue (a gunship's OnPass).
+Scene table 26, event pool 136. Boot switch lcoutrotest.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 222 ++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 214 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 182953f9..eaa38445 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -16,6 +16,7 @@ Only Lost Coast's stub BSP spawns these classnames.
+ #include "cbase.h"
+ #include "animation.h"
+ #include "weapons.h"	// bullet types and spreads (monster_lc_soldier)
++#include "shake.h"	// FFADE_* (env_fade)
+ 
+ // npc_crow.h
+ #define CROW_TAKEOFF_SPEED	170.0f
+@@ -282,6 +283,8 @@ void CLCSeagull::GullThink( void )
+ 	}
+ }
+ 
++static void LC_IOFire( const char *name, const char *output, int nth = 0, CBaseEntity *act = NULL );
++
+ //=========================================================
+ // monster_lc_fisherman: npc_fisherman. The map's own logic,
+ // baked by lostcoast-gc tools/bake_lostcoast_actors.py:
+@@ -300,8 +303,8 @@ void CLCSeagull::GullThink( void )
+ #define LC_MAX_EVENTS	40	// in one scene
+ // (the map has 21 scenes of 109 events: static data is heap on the GameCube,
+ // and the engine spawns no actor at all once less than 8 KB of it is left)
+-#define LC_EVENT_POOL	128	// in all of them (with his two cliff shouts, 115)
+-#define LC_MAX_SCENES	24	// intro, keys and every scene of the talker's concepts
++#define LC_EVENT_POOL	136	// in all of them (with his two cliff shouts, 115; the outros, 128)
++#define LC_MAX_SCENES	26	// intro, keys, every scene of the talker's concepts, the two outros
+ #define LC_MAX_NODES	448	// the map has 438 (the route search keeps 11 bytes a node)
+ #define LC_MAX_LINKS	4096
+ #define LC_MAX_ROUTE	64
+@@ -485,7 +488,10 @@ static lc_scene_t *LC_LoadScene( const char *file )
+ 		if( !strcmp( g_lcScenes[i].file, file ))
+ 			return &g_lcScenes[i];
+ 	if( g_lcNumScenes >= LC_MAX_SCENES )
++	{
++		ALERT( at_console, "Lost Coast: no room for scene %s (%d)\n", file, LC_MAX_SCENES );
+ 		return NULL;
++	}
+ 	data = LC_ReadText( file, text, &len );
+ 	if( !data )
+ 	{
+@@ -771,6 +777,13 @@ private:
+ 	void UpdateLook( float interval );
+ 	void FaceYaw( float yaw, float interval );
+ 	void Concept( const char *concept );
++public:
++	BOOL Input( const char *in, const char *par );
++	void Post( const Vector &at, float yaw );
++	void IOScene( const char *file, string_t name );
++private:
++	BOOL		m_bGone;	// the map's Kill: away until a maker of his template brings him back
++	string_t	m_iszIOScene;	// the logic_choreographed_scene playing (its OnCompletion)
+ 
+ 	int		m_state;
+ 	// The scene the map starts when the player reaches the gate (his keys,
+@@ -1143,6 +1156,64 @@ void CLCFisherman::PlaySequence( lc_event_t *ev, float sceneStart )
+ 	ALERT( at_console, "Lost Coast: fisherman sequence %s (%.1f s)\n", name, ev->t1 - ev->t0 );
+ }
+ 
++BOOL CLCFisherman::Input( const char *in, const char *par )
++{
++	if( !strcmp( in, "kill" ))
++	{
++		// npc_fisherman's Kill: he is gone from the gate; the map's later
++		// npc_template_maker of him (npcmaker_fisherman_post) sets him down
++		// again where it stands
++		m_bGone = TRUE;
++		m_pScene = NULL;
++		m_iszIOScene = 0;
++		m_state = FS_DONE;
++		pev->effects |= EF_NODRAW;
++		pev->solid = SOLID_NOT;
++		UTIL_SetOrigin( pev, pev->origin );
++		ALERT( at_console, "Lost Coast: the fisherman is gone from %.0f %.0f %.0f\n", pev->origin.x, pev->origin.y, pev->origin.z );
++		return TRUE;
++	}
++	if( !strcmp( in, "speakresponseconcept" ) && !m_bGone && !m_pScene )
++	{
++		Concept( par );
++		return TRUE;
++	}
++	return FALSE;
++}
++
++void CLCFisherman::Post( const Vector &at, float yaw )
++{
++	m_bGone = FALSE;
++	m_pScene = NULL;
++	m_pszPost = NULL;
++	m_state = FS_DONE;
++	m_bLook = TRUE;
++	pev->effects &= ~EF_NODRAW;
++	pev->solid = SOLID_SLIDEBOX;
++	pev->angles = Vector( 0, yaw, 0 );
++	UTIL_SetOrigin( pev, at );
++	DROP_TO_FLOOR( ENT( pev ));
++	SetSeq( "idle" );
++	pev->nextthink = gpGlobals->time + 0.1f;
++	ALERT( at_console, "Lost Coast: the fisherman waits at %.0f %.0f %.0f\n", pev->origin.x, pev->origin.y, pev->origin.z );
++}
++
++// A logic_choreographed_scene of his the map's I/O starts (the outro):
++// its OnCompletion fires when it is over
++void CLCFisherman::IOScene( const char *file, string_t name )
++{
++	lc_scene_t *sc = m_bGone ? NULL : LC_LoadScene( file );
++
++	if( !sc )
++	{
++		ALERT( at_console, "Lost Coast: the fisherman cannot play %s%s\n", file, m_bGone ? " (he is gone)" : "" );
++		return;
++	}
++	m_pszPost = NULL;
++	StartScene( sc );
++	m_iszIOScene = name;
++}
++
+ void CLCFisherman::StartScene( lc_scene_t *sc )
+ {
+ 	if( !sc )
+@@ -1470,6 +1541,13 @@ void CLCFisherman::RunScene( float interval )
+ 	{
+ 		m_pScene = NULL;
+ 		m_bLook = TRUE;
++		if( !FStringNull( m_iszIOScene ))
++		{
++			string_t n = m_iszIOScene;
++
++			m_iszIOScene = 0;
++			LC_IOFire( STRING( n ), "oncompletion" );
++		}
+ 		if( m_state == FS_SCENE && m_bHaveLead )
+ 		{
+ 			m_state = FS_LEAD;
+@@ -1597,6 +1675,11 @@ void CLCFisherman::FishThink( void )
+ 	CBaseEntity *pl = Player();
+ 
+ 	m_flLast = gpGlobals->time;
++	if( m_bGone )
++	{
++		pev->nextthink = gpGlobals->time + 0.5f;
++		return;
++	}
+ 	if( interval > 0.5f )
+ 		interval = 0.5f;
+ 	StudioFrameAdvance();
+@@ -1946,7 +2029,7 @@ extern "C" void GC_MuzzleFlash( const float *pos, int type ) __attribute__(( wea
+ #endif
+ 
+ // (lc_io, below: a game entity's output, fired through the map's I/O)
+-static void LC_IOFire( const char *name, const char *output, int nth = 0 );
++static void LC_IOFire( const char *name, const char *output, int nth, CBaseEntity *act );
+ 
+ #define LC_SOL_ROUTE	8	// waypoints of one move
+ #define LC_SOL_CLIP	30	// sk_npc_smg1 clip (weapon_smg1 holds 45; the NPC reloads sooner)
+@@ -2823,8 +2906,14 @@ typedef struct
+ {
+ 	float		time;
+ 	unsigned short	out, src;	// src: the entity whose output it is (CancelPending)
++	unsigned short	act;		// the activator's entity index (0: none)
+ } lcio_ev_t;
+ 
++// The activator of what fires now: the entity whose output it is (a
++// gunship's OnPass on a track), carried along the event queue through the
++// relays as Source carries it, for "!activator".
++static int g_lcActivator;
++
+ class CLCIO : public CBaseEntity
+ {
+ public:
+@@ -2856,14 +2945,21 @@ static CLCIO *g_lcIO;
+ 
+ // A game entity's output (a soldier's OnDeath, a squad's OnEntitySpawned):
+ // the director fires that entity's outputs as the map gives them.
+-static void LC_IOFire( const char *name, const char *output, int nth )
++static void LC_IOFire( const char *name, const char *output, int nth, CBaseEntity *act )
+ {
+ 	if( !g_lcIO || !name || !*name || nth < 0 )
+ 		return;
+ 	int n = g_lcIO->Find( name, nth );
+ 
+ 	if( n >= 0 )
++	{
++		int was = g_lcActivator;
++
++		if( act )
++			g_lcActivator = act->entindex();
+ 		g_lcIO->Fire( n, output );
++		g_lcActivator = was;
++	}
+ }
+ 
+ void CLCIO::KeyValue( KeyValueData *pkvd )
+@@ -3017,6 +3113,7 @@ void CLCIO::Fire( int n, const char *output )
+ 		m_queue[m_nQueue].time = gpGlobals->time + o.delay;
+ 		m_queue[m_nQueue].out = i;
+ 		m_queue[m_nQueue].src = n;
++		m_queue[m_nQueue].act = g_lcActivator;
+ 		m_nQueue++;
+ 	}
+ 	static int s_logs;
+@@ -3061,6 +3158,14 @@ void CLCIO::Deliver( int out )
+ 	for( i = 0; i < t[0]; i++ )
+ 		if( t[1 + i] < m_nNode )
+ 			Input( t[1 + i], input, param );
++	if( !strcmp( name, "!activator" ))
++	{
++		edict_t *e = g_lcActivator > 0 ? INDEXENT( g_lcActivator ) : NULL;
++		CBaseEntity *ent = e && !e->free ? CBaseEntity::Instance( e ) : NULL;
++
++		if( ent && LC_GameInput( ent, input, param ))
++			return;
++	}
+ 	// game entities of that name (names are lower case in the bake)
+ 	for( i = 1; i < gpGlobals->maxEntities; i++ )
+ 	{
+@@ -3304,16 +3409,40 @@ void CLCIO::IOThink( void )
+ 				Input( i, "enable", "" );
+ 		}
+ 	}
++	// the ending probe (boot switch lcoutrotest): the player taken through
++	// the map's own triggers of the end in turn: the one that takes the
++	// fisherman from the gate, trigger_rear (his maker by the gate), the
++	// one that enables trigger_outro, and trigger_outro by the gate
++	if( LC_BootSwitch( "lcoutrotest" ))
++	{
++		static const float at[4][4] = { { 1900, 4696, 2600, 20 }, { 2040, 3030, 2720, 24 },
++			{ 1110, 2952, 2520, 28 }, { 905, 2960, 40, 32 } };
++		static int step;
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++		if( pl && step < 4 && gpGlobals->time >= at[step][3] )
++		{
++			pl->pev->velocity = g_vecZero;
++			UTIL_SetOrigin( pl->pev, Vector( at[step][0], at[step][1], at[step][2] ));
++			pl->pev->angles = pl->pev->v_angle = Vector( 0, 180, 0 );
++			pl->pev->fixangle = 1;
++			ALERT( at_console, "Lost Coast: outro probe puts the player at %.0f %.0f %.0f\n", at[step][0], at[step][1], at[step][2] );
++			step++;
++		}
++	}
+ 	// the event queue: what is due now, in the order it was fired
+ 	for( i = 0; i < m_nQueue; )
+ 	{
+ 		if( m_queue[i].time <= gpGlobals->time )
+ 		{
+ 			int out = m_queue[i].out;
++			int act = m_queue[i].act;
+ 
+ 			memmove( &m_queue[i], &m_queue[i + 1], ( m_nQueue - i - 1 ) * sizeof( lcio_ev_t ));
+ 			m_nQueue--;
++			g_lcActivator = act;
+ 			Deliver( out );
++			g_lcActivator = 0;
+ 			continue;
+ 		}
+ 		i++;
+@@ -3462,7 +3591,8 @@ void CLCMaker::Spawn( void )
+ 	if( LC_BootSwitch( "lcmakertest" ) && FStringNull( m_iszClass ))
+ 		m_bOn = TRUE;
+ 	// the gunship probe: gunship_a's maker at once
+-	if( LC_BootSwitch( "lcgunshiptest" ) && !FStringNull( m_iszClass ))
++	if( LC_BootSwitch( "lcgunshiptest" ) && !FStringNull( m_iszClass )
++		&& strcmp( STRING( m_iszClass ), "monster_lc_fisherman" ))
+ 		m_bOn = TRUE;
+ 	SetThink( &CLCMaker::MakerThink );
+ 	pev->nextthink = gpGlobals->time + 0.5f;
+@@ -3488,6 +3618,18 @@ void CLCMaker::Make( void )
+ 	int slot, d = -1, i, tries;
+ 	edict_t *e;
+ 
++	if( !FStringNull( m_iszClass ) && !strcmp( STRING( m_iszClass ), "monster_lc_fisherman" ))
++	{
++		// npcmaker_fisherman_post: the one fisherman, set down here
++		CBaseEntity *f = UTIL_FindEntityByClassname( NULL, "monster_lc_fisherman" );
++
++		if( f )
++			((CLCFisherman *)f )->Post( pev->origin, pev->angles.y );
++		m_nMade++;
++		LC_IOFire( STRING( pev->targetname ), "onspawnnpc" );
++		return;
++	}
++
+ 	for( slot = 0; slot < LC_MAKER_KIDS; slot++ )
+ 	{
+ 		CBaseEntity *k = m_kids[slot];
+@@ -4050,7 +4192,7 @@ public:
+ 	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+ 	BOOL Input( const char *in, const char *par );
+ private:
+-	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND };
++	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND };
+ 	int	m_iKind;
+ 	BOOL	m_bGlobal;
+ 	float	m_flAmp, m_flFreq, m_flDur, m_flRadius;
+@@ -4062,7 +4204,8 @@ void CLCFx::KeyValue( KeyValueData *pkvd )
+ {
+ 	if( FStrEq( pkvd->szKeyName, "lc_kind" ))
+ 		m_iKind = !strcmp( pkvd->szValue, "shake" ) ? LCFX_SHAKE : !strcmp( pkvd->szValue, "spark" ) ? LCFX_SPARK
+-			: !strcmp( pkvd->szValue, "sound" ) ? LCFX_SOUND : LCFX_EXPLODE;
++			: !strcmp( pkvd->szValue, "sound" ) ? LCFX_SOUND : !strcmp( pkvd->szValue, "fade" ) ? LCFX_FADE
++			: !strcmp( pkvd->szValue, "command" ) ? LCFX_COMMAND : LCFX_EXPLODE;
+ 	else if( FStrEq( pkvd->szKeyName, "lc_wav" ))
+ 	{
+ 		strncpy( m_szWav, pkvd->szValue, sizeof( m_szWav ) - 1 );
+@@ -4133,6 +4276,29 @@ BOOL CLCFx::Input( const char *in, const char *par )
+ 		ALERT( at_console, "Lost Coast: %s shakes (%g for %g s)\n", STRING( pev->targetname ), m_flAmp, m_flDur );
+ 		return TRUE;
+ 	}
++	if( m_iKind == LCFX_FADE && !strcmp( in, "fade" ))
++	{
++		// env_fade: lc_wav the colour, lc_amp its alpha, lc_dur the fade,
++		// lc_freq the hold, lc_radius Source's flags (1 fade in, 2
++		// modulate, 8 stay out)
++		int fl = (int)m_flRadius, r = 0, g = 0, b = 0;
++		sscanf( m_szWav, "%d %d %d", &r, &g, &b );
++		UTIL_ScreenFadeAll( Vector( r, g, b ), m_flDur, m_flFreq, (int)m_flAmp,
++			( fl & 1 ? FFADE_IN : FFADE_OUT ) | ( fl & 2 ? FFADE_MODULATE : 0 ) | ( fl & 8 ? FFADE_STAYOUT : 0 ));
++		ALERT( at_console, "Lost Coast: %s fades %s over %g s\n", STRING( pev->targetname ), fl & 1 ? "in" : "out", m_flDur );
++		return TRUE;
++	}
++	if( m_iKind == LCFX_COMMAND && !strcmp( in, "command" ))
++	{
++		// point_clientcommand: of what the map sends, the end of the game
++		// (disconnect: back to the menu) is all the port takes
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++		ALERT( at_console, "Lost Coast: %s sends \"%s\"\n", STRING( pev->targetname ), par );
++		if( pl && !strcmp( par, "disconnect" ) && !LC_BootSwitch( "lcoutrotest" ))
++			CLIENT_COMMAND( pl->edict(), "disconnect\n" );
++		return TRUE;
++	}
+ 	if( m_iKind == LCFX_EXPLODE && !strcmp( in, "explode" ))
+ 	{
+ 		if( !m_bGlobal && m_flAmp > 0 )
+@@ -4143,6 +4309,42 @@ BOOL CLCFx::Input( const char *in, const char *par )
+ 	return FALSE;
+ }
+ 
++//=========================================================
++// lc_scene: a logic_choreographed_scene of the fisherman's that the map's
++// I/O starts (lc_file: the baked scene).
++//=========================================================
++class CLCScene : public CBaseEntity
++{
++public:
++	// (loaded with the map: its voice lines are precached then, to stream
++	// from the disc; a late precache loads a whole wave into the heap)
++	void Spawn( void ) { LC_LoadScene( STRING( m_iszFile )); pev->solid = SOLID_NOT; pev->movetype = MOVETYPE_NONE; pev->effects |= EF_NODRAW; }
++	void KeyValue( KeyValueData *pkvd )
++	{
++		if( FStrEq( pkvd->szKeyName, "lc_file" ))
++		{
++			m_iszFile = ALLOC_STRING( pkvd->szValue );
++			pkvd->fHandled = TRUE;
++		}
++		else
++			CBaseEntity::KeyValue( pkvd );
++	}
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par )
++	{
++		if( strcmp( in, "start" ))
++			return FALSE;
++		CBaseEntity *f = UTIL_FindEntityByClassname( NULL, "monster_lc_fisherman" );
++
++		if( f )
++			((CLCFisherman *)f )->IOScene( STRING( m_iszFile ), pev->targetname );
++		return TRUE;
++	}
++private:
++	string_t	m_iszFile;
++};
++LINK_ENTITY_TO_CLASS( lc_scene, CLCScene )
++
+ //=========================================================
+ // The map's path_track graph (lc_tracks, keys lc_t0.. "name x y z next;"),
+ // what the gunships fly on (CAI_TrackPather): either way along the links.
+@@ -4573,7 +4775,7 @@ void CLCGunship::FlyThink( void )
+ 		{
+ 			m_iCameFrom = m_iAt;
+ 			m_iAt = hop;
+-			LC_IOFire( g_lcTrack[hop].name, "onpass" );
++			LC_IOFire( g_lcTrack[hop].name, "onpass", 0, this );
+ 			// a dropship at the end of its path is gone (its OnPass: !activator Kill)
+ 			if( m_bDropship && hop == m_iGoal && g_lcTrack[hop].next < 0 )
+ 			{
+@@ -4627,6 +4829,10 @@ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ 		return ((CLCGunBolt *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "lc_fx" ))
+ 		return ((CLCFx *)ent )->Input( in, par );
++	if( !strcmp( cls, "lc_scene" ))
++		return ((CLCScene *)ent )->Input( in, par );
++	if( !strcmp( cls, "monster_lc_fisherman" ))
++		return ((CLCFisherman *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "monster_lc_gunship" ) || !strcmp( cls, "monster_lc_dropship" ))
+ 		return ((CLCGunship *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "monster_lc_soldier" ))
+-- 
+2.53.0
+
