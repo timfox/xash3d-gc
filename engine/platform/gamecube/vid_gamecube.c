@@ -18447,6 +18447,25 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					 * every CapFaces present and stalled after land (hl1move-4). */
 					vpath = "models/v_garand.mdl";
 			}
+			/* The team rifle is only the answer until the server hands the
+			 * player a weapon. British maps deploy the Enfield, and forcing
+			 * the Garand back here every present evicted it from the single
+			 * viewmodel slot; the lean bind then reloaded it, ~1 s a cycle. */
+			if( dod && vpath && gc_capfaces_team_picked )
+			{
+				const int held_vmi = cl.local.viewmodel ? cl.local.viewmodel
+					: cl.frames[cl.parsecountmod].clientdata.viewmodel;
+
+				if( held_vmi > 0 && held_vmi < MAX_MODELS )
+				{
+					model_t *held = CL_ModelHandle( held_vmi );
+					const char *name = ( held && held->name[0] )
+						? held->name : sv.model_precache[held_vmi];
+
+					if( !Q_strnicmp( name, "models/v_", 9 ))
+						vpath = name;
+				}
+			}
 			if( vpath )
 			{
 				if( !vm || vm->type != mod_studio || !vm->cache.data
