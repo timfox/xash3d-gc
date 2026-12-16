@@ -354,6 +354,22 @@ probe_collect_exit_status "$child"
 		self.assertEqual(load.count(
 			"Mod_GCKeepHlPlayerBody( model_path ) || Mod_GCMapModelSpillAfterWorldDL()"), 3)
 
+	def test_world_dl_loads_before_a_spill_studio_file_is_opened(self) -> None:
+		"""The WorldDL opens its own file, so no studio file_t may be held across its first load."""
+		model = (ROOT / "engine/common/model.c").read_text(encoding="utf-8")
+		load = model.split("static byte *Mod_GCLoadStudioFile", 1)[1]
+		head = load.split("if( src )", 1)[1].split('f = FS_Open( src, "rb", false );', 1)[0]
+		self.assertIn("Mod_GCViewModelNeedsSpill( model_path, (size_t)FS_FileSize( src, false ))", head)
+		self.assertIn("(void)Mod_GCMapModelSpillAfterWorldDL();", head)
+
+	def test_world_dl_cache_leaves_spill_for_the_pistol_viewmodel(self) -> None:
+		"""Without team bodies the chunk cache must not take the pistol viewmodel's spill room."""
+		dl = (ROOT / "ref/gx/r_gx_worlddl.c").read_text(encoding="utf-8")
+		sizing = dl.split("static void R_GXWorldDLLoad( const char *mapbase )", 1)[1].split(
+			'"world DL chunk cache" )', 1)[0]
+		self.assertIn("if( !core[0] && !core[1] )", sizing)
+		self.assertIn('FileSize( "gc_studio/v_9mmhandgun.mdl", false )', sizing)
+
 	def test_gcmap_smoke_panel_presents_on_the_scanout_buffer(self) -> None:
 		"""A lean -gcmap boot paints the tram, or the map name, onto XFB[0] without a heap alloc."""
 		vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text(encoding="utf-8")

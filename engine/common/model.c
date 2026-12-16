@@ -1174,6 +1174,14 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 
 	if( src )
 	{
+		/* The spill check below loads the map's WorldDL on first use. Do that
+		 * before this file is open: a tight heap has one spare file_t, and
+		 * holding it here made media/wd_<map>.gcd fail to open. */
+		if( !Mod_GCKeepHlPlayerBody( model_path )
+			&& ( Mod_GCStudioPrefersSpill( model_path )
+				|| Mod_GCViewModelNeedsSpill( model_path, (size_t)FS_FileSize( src, false ))))
+			(void)Mod_GCMapModelSpillAfterWorldDL();
+
 		f = FS_Open( src, "rb", false );
 		if( f )
 		{

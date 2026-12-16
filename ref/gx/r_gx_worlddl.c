@@ -1287,6 +1287,7 @@ static void R_GXWorldDLLoad( const char *mapbase )
 {
 	char path[96];
 	file_t *f;
+	fs_offset_t pistol_size;
 	u32 tables, try_sz, i, done;
 	byte *tbl;
 	byte *bounce;
@@ -1297,6 +1298,8 @@ static void R_GXWorldDLLoad( const char *mapbase )
 		return;
 	Q_strncpy( gc_wd_mapbase, mapbase, sizeof( gc_wd_mapbase ));
 	Q_snprintf( path, sizeof( path ), "media/wd_%s.gcd", mapbase );
+	/* Sized before the pack is open: FileSize needs a file_t of its own. */
+	pistol_size = gEngfuncs.fsapi->FileSize( "gc_studio/v_9mmhandgun.mdl", false );
 	gEngfuncs.Con_Reportf( "Xash3D GameCube: world DL open %s\n", path );
 	f = gEngfuncs.fsapi->Open( path, "rb", false );
 	if( !f )
@@ -1673,6 +1676,21 @@ static void R_GXWorldDLLoad( const char *mapbase )
 
 				if( sz > 0 )
 					core[i] = ALIGN( (size_t)sz, 32 ) + 4096u;
+			}
+			/* Half-Life has no team bodies, but the pistol viewmodel (about
+			 * 131 KiB) loads into the spill right after this. */
+			if( !core[0] && !core[1] )
+			{
+				const fs_offset_t sz = pistol_size;
+				size_t reserve = sz > 0 ? ALIGN( (size_t)sz, 32 ) + 4096u : 0;
+				size_t room = sfree > reserve ? ( sfree - reserve ) & ~(size_t)32767u : 0;
+
+				if( reserve && room >= cache_lo && room < cache_cap )
+				{
+					cache_cap = (unsigned)room;
+					gEngfuncs.Con_Reportf( "Xash3D GameCube: world DL chunk cache cap %u KiB, keeping %u KiB spill for the pistol viewmodel\n",
+						cache_cap / 1024u, (unsigned)( reserve / 1024u ));
+				}
 			}
 			for( keep = 2; keep >= 1; keep-- )
 			{
