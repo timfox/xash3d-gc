@@ -4649,6 +4649,28 @@ static qboolean r_gx_sky_quiet;
 static const model_t *r_gx_sky_world;
 static qboolean r_gx_sky_world_has_sky;
 static char r_gx_sky_world_name[64];
+/* A mirrored map (scripts/mirror_bsp_goldsrc.py writes worldspawn "_mirror" "x" / "y" / "xy"): bit 0 x, bit 1 y.
+ * The box is drawn mirrored on those axes, so its sun stays over the mirrored level's light and shadows. */
+static int r_gx_sky_mirror;
+
+static int R_GXParseWorldspawnMirror( const char *ents )
+{
+	const char *end, *p;
+	int bits = 0;
+
+	if( !ents || !( end = Q_strchr( ents, '}' )))
+		return 0;
+	p = Q_stristr( ents, "\"_mirror\"" );
+	if( !p || p > end )
+		return 0;
+	p = Q_strchr( p + 9, '"' );
+	for( p = p ? p + 1 : NULL; p && *p && *p != '"' && p < end; p++ )
+	{
+		if( *p == 'x' || *p == 'X' ) bits |= 1;
+		if( *p == 'y' || *p == 'Y' ) bits |= 2;
+	}
+	return bits;
+}
 
 /* Worldspawn "skyname" — CapFaces sky-first runs mid-BSP, before CWorld::KeyValue. */
 static qboolean R_GXParseWorldspawnSkyname( const char *ents, char *out, size_t outsz )
@@ -4795,8 +4817,10 @@ static qboolean R_GXSkyVisible( void )
 				break;
 			}
 		}
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: sky faces=%d on %s\n",
-			r_gx_sky_world_has_sky ? 1 : 0, world->name );
+		r_gx_sky_mirror = R_GXParseWorldspawnMirror( world->entities );
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: sky faces=%d on %s%s%s\n",
+			r_gx_sky_world_has_sky ? 1 : 0, world->name, r_gx_sky_mirror ? ", mirrored " : "",
+			r_gx_sky_mirror == 3 ? "xy" : r_gx_sky_mirror == 2 ? "y" : r_gx_sky_mirror ? "x" : "" );
 	}
 	if( !r_gx_sky_world_has_sky )
 		return false;
@@ -4866,7 +4890,11 @@ static void R_GXDrawSkyBox( void )
 			{
 				const int k = st_to_vec[axis][j];
 
-				v[j] = RI.rvp.vieworigin[j] + (( k < 0 ) ? -b[-k - 1] : b[k - 1] );
+				float o = ( k < 0 ) ? -b[-k - 1] : b[k - 1];
+
+				if( j < 2 && ( r_gx_sky_mirror & ( 1 << j )))
+					o = -o;	/* a mirrored map's sky (worldspawn "_mirror") */
+				v[j] = RI.rvp.vieworigin[j] + o;
 			}
 			GX_Position3f32( v[0], v[1], v[2] );
 			GX_TexCoord2f32(( corner[c][0] + 1.0f ) * 0.5f, 1.0f - ( corner[c][1] + 1.0f ) * 0.5f );

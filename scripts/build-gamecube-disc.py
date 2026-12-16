@@ -2528,6 +2528,7 @@ def build_world_texture_packs(
 				dest = output / rel
 				dest.parent.mkdir(parents=True, exist_ok=True)
 				shutil.copy2(prebaked, dest)
+				overlays += wt_apply_texture_variants(bsp, dest, wads)
 				overlays.append((rel, dest))
 				total += dest.stat().st_size
 				print(f"  world textures: preserve prebaked {rel} ({dest.stat().st_size} bytes)")
@@ -2588,6 +2589,7 @@ def build_world_texture_packs(
 		first = len(head) + len(table)
 		pad = bytes(-first & 31)
 		(output / rel).write_bytes(head + table + pad + bytes(blob))
+		overlays += wt_apply_texture_variants(bsp, output / rel, wads)
 		overlays.append((rel, output / rel))
 		total += len(blob)
 		print(f"  world textures: {rel} entries={len(entries)} blob={len(blob)} bytes")
@@ -2595,6 +2597,44 @@ def build_world_texture_packs(
 	if missed_total:
 		print(f"  world textures: {missed_total} unresolved miptex across maps")
 	return overlays
+
+
+def wt_apply_texture_variants(bsp: Path, pack: Path, wads: dict) -> list[tuple[str, Path]]:
+	"""maps/<map>.tvr beside the BSP: add its made textures to the map's pack and put the .tvr on the disc,
+	where r_texvariant reads its swaps (scripts/texture_variants_goldsrc.py, ref/gx/r_gx_worlddl.c)."""
+	tvr = bsp.with_suffix(".tvr")
+	if not tvr.is_file():
+		return []
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	import texture_variants_goldsrc as tv  # type: ignore
+
+	text = tvr.read_text(encoding="latin-1")
+	mips = dict(wads)	# the map's WADs, first wins (wt_read_wads)
+	for name, entry in tv.bsp_miptex(bsp.read_bytes()).items():
+		if wt_read_miptex(*entry) is not None:
+			mips[name] = entry	# pixels kept in the BSP win
+	named = {}
+	try:
+		wanted = {m.wad for m in tv.parse_tvr(text)[1] if m.wad}
+	except ValueError as error:
+		print(f"  texture variants: {tvr.name}: {error} (pack left as the map's own)")
+		return []
+	for root in wt_wad_search_roots(bsp.parent.parent):
+		for stem in sorted(wanted):
+			for cand in (root / f"{stem}.wad", root / f"dod_{stem}.wad"):
+				if cand.is_file() and stem not in named:
+					named[stem] = tv.wad_miptex(cand)
+	try:
+		pack.write_bytes(tv.extend_pack(pack.read_bytes(), text, mips, named,
+			encode=wt_encode, read_miptex=wt_read_miptex,
+			texgamma=bsp.stem.lower().startswith("dod_"), log=print))
+	except ValueError as error:
+		print(f"  texture variants: {tvr.name}: {error} (pack left as the map's own)")
+		return []
+	out = pack.parent.parent / "maps" / tvr.name
+	out.parent.mkdir(parents=True, exist_ok=True)
+	shutil.copy2(tvr, out)
+	return [(f"maps/{tvr.name}", out)]
 
 
 def map_sky_names(source: Path) -> set[str]:
