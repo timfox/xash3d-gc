@@ -11737,7 +11737,8 @@ static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int he
 			panel_y = height * GC_VIDEO_SAFE_AREA_PERCENT / 100;
 	}
 	text_scale = height >= 240 ? 2 : 1;
-	line_scale = height >= 240 ? 2 : 1;
+	/* Network notices carry adapter names and addresses: half size so they fit. */
+	line_scale = ( height >= 240 && !gc_panel_text_only ) ? 2 : 1;
 	pad = height >= 240 ? 10 : 6;
 	header_h = pad + 7 * text_scale + ( pad / 2 );
 	if( header_h > panel_h / 3 )
@@ -11785,7 +11786,7 @@ static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int he
 	}
 #endif
 	GC_DrawStatusPanelLines( dst, width, height, stride, text_x, msg_y, det_y,
-		message, details, text, text_scale, line_scale, max_chars );
+		message, details, text, gc_panel_text_only ? line_scale : text_scale, line_scale, max_chars );
 
 #if XASH_GAMECUBE
 	/* A text notice has no progress to show; the bar would cover its lines. */
