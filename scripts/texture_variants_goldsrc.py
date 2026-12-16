@@ -11,6 +11,7 @@ replaced: with r_texvariant "" it draws as built.
     make roof01~r from roof01 hue 25 sat 1.1 bright 0.9     // a redder roof, recoloured from the map's own
     make wall5~w from wall5 bright 1.15 sat 0.6               // limewashed walls
     make brick~k from kalt:brick2                              // a texture of another WAD (dod_kalt.wad)
+    make roof~f from image:tex/roof_flux.png size 128         // a picture (painted or image-generated)
     swap roof01 roof01~r box -1200 -400 -64 -200 900 600      // only on this street (chunk centres in the box)
     swap wall5 wall5~w                                        // everywhere
     variant ruined
@@ -82,8 +83,11 @@ def parse_tvr(text: str) -> tuple[dict[str, list[str]], list[Make]]:
 			name = w[1].lower()
 			if len(name) > NAME_MAX:
 				raise ValueError(f"line {lineno}: {name} is longer than {NAME_MAX} characters")
-			wad, _, source = w[3].lower().rpartition(":")
-			opts = {"hue": 0.0, "sat": 1.0, "bright": 1.0}
+			if w[3].lower().startswith("image:"):
+				wad, source = "image", w[3][6:]	# a picture (a generated texture): path relative to the .tvr
+			else:
+				wad, _, source = w[3].lower().rpartition(":")
+			opts = {"hue": 0.0, "sat": 1.0, "bright": 1.0, "size": 0.0}
 			rest = w[4:]
 			if len(rest) % 2:
 				raise ValueError(f"line {lineno}: options come in pairs (hue 20 sat 0.8 bright 1.1)")
@@ -91,7 +95,11 @@ def parse_tvr(text: str) -> tuple[dict[str, list[str]], list[Make]]:
 				if k not in opts:
 					raise ValueError(f"line {lineno}: unknown option {k}")
 				opts[k] = float(v)
-			makes.append(Make(name, source, wad or None, opts["hue"], opts["sat"], opts["bright"], lineno))
+			mk = Make(name, source, wad or None, opts["hue"], opts["sat"], opts["bright"], lineno)
+			mk.size = int(opts["size"])
+			if mk.size and (mk.size < 16 or mk.size > 512 or mk.size & (mk.size - 1)):
+				raise ValueError(f"line {lineno}: size is a power of two from 16 to 512")
+			makes.append(mk)
 			continue
 		raise ValueError(f"line {lineno}: not understood: {line}")
 	return variants, makes
@@ -155,8 +163,23 @@ def bsp_miptex(bsp: bytes) -> dict:
 	return found
 
 
+def image_miptex(path: Path, size: int = 0):
+	"""A picture (PNG, JPEG: a painted or generated texture) as an indexed texture like a WAD's:
+	(name, w, h, pixels, palette). Square power-of-two sides, at most 256 unless size says otherwise."""
+	from PIL import Image
+
+	img = Image.open(path).convert("RGB")
+	if not size:
+		side = min(img.width, img.height, 256)
+		size = 1 << (side.bit_length() - 1)
+	img = img.resize((size, size), Image.Resampling.LANCZOS)
+	q = img.quantize(colors=255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+	pal = bytes(q.getpalette()[:768]).ljust(768, b"\0")
+	return path.stem.lower(), size, size, q.tobytes(), pal
+
+
 def extend_pack(pack: bytes, tvr_text: str, mips: dict, wads_by_name: dict | None = None,
-		encode=None, read_miptex=None, texgamma: bool = True, log=print) -> bytes:
+		encode=None, read_miptex=None, texgamma: bool = True, log=print, base: Path | None = None) -> bytes:
 	"""Add every make line's texture to a GCWT pack. mips maps texture name -> (data, offset) of a miptex
 	(the BSP's and its WADs'); wads_by_name maps a WAD stem ("dod_kalt" or "kalt") to such a dict.
 	A made texture whose name is already in the pack is replaced (the .tvr was edited)."""
@@ -188,6 +211,21 @@ def extend_pack(pack: bytes, tvr_text: str, mips: dict, wads_by_name: dict | Non
 		entries, blob = rebuilt, bytes(new_blob)
 	blob = bytearray(blob)
 	for m in makes:
+		if m.wad == "image":
+			picture = (base or Path(".")) / m.source
+			if not picture.is_file():
+				raise ValueError(f"line {m.line}: no picture {picture}")
+			_, w, h, pixels, palette = image_miptex(picture, m.size)
+			palette = recolor_palette(palette, m.hue, m.sat, m.bright, False)
+			# a picture is already in display colours: no GoldSrc texture gamma on it
+			tw, th, levels, body = encode(w, h, pixels, palette, False, False)
+			if len(entries) >= GC_WT_MAX_TEXTURES:
+				raise ValueError(f"the pack already holds {GC_WT_MAX_TEXTURES} textures (mod_bmodel.c GC_WT_MAX_TEXTURES)")
+			entries.append((m.name.encode("latin-1"), tw, th, levels, 0, 0, len(blob)))
+			blob += body
+			blob += bytes(-len(blob) & 31)
+			log(f"  texture variant: {m.name} from picture {picture.name} {tw}x{th} ({len(body)} bytes of ARAM)")
+			continue
 		pool = mips
 		if m.wad:
 			pool = (wads_by_name or {}).get(m.wad) or (wads_by_name or {}).get("dod_" + m.wad)
@@ -254,7 +292,7 @@ def main(argv=None) -> int:
 			wads[wad.stem.lower()] = tex
 			for k, v in tex.items():
 				mips.setdefault(k, v)
-	out = extend_pack(args.pack.read_bytes(), text, mips, wads)
+	out = extend_pack(args.pack.read_bytes(), text, mips, wads, base=args.tvr.parent)
 	(args.out or args.pack).write_bytes(out)
 	print(f"wrote {args.out or args.pack} ({len(out)} bytes)")
 	return 0

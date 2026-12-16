@@ -2615,7 +2615,7 @@ def wt_apply_texture_variants(bsp: Path, pack: Path, wads: dict) -> list[tuple[s
 			mips[name] = entry	# pixels kept in the BSP win
 	named = {}
 	try:
-		wanted = {m.wad for m in tv.parse_tvr(text)[1] if m.wad}
+		wanted = {m.wad for m in tv.parse_tvr(text)[1] if m.wad and m.wad != "image"}
 	except ValueError as error:
 		print(f"  texture variants: {tvr.name}: {error} (pack left as the map's own)")
 		return []
@@ -2627,7 +2627,7 @@ def wt_apply_texture_variants(bsp: Path, pack: Path, wads: dict) -> list[tuple[s
 	try:
 		pack.write_bytes(tv.extend_pack(pack.read_bytes(), text, mips, named,
 			encode=wt_encode, read_miptex=wt_read_miptex,
-			texgamma=bsp.stem.lower().startswith("dod_"), log=print))
+			texgamma=bsp.stem.lower().startswith("dod_"), log=print, base=tvr.parent))
 	except ValueError as error:
 		print(f"  texture variants: {tvr.name}: {error} (pack left as the map's own)")
 		return []

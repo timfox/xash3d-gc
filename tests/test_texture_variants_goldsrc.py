@@ -89,6 +89,24 @@ class TextureVariantsTest(unittest.TestCase):
 		self.assertEqual(entries[2][1:3], (32, 16))
 		self.assertGreater(entries[2][3], 1)   # a mip chain
 
+	def test_picture(self):
+		try:
+			from PIL import Image
+		except ImportError:
+			self.skipTest("Pillow")
+		import tempfile
+		with tempfile.TemporaryDirectory() as tmp:
+			Image.new("RGB", (300, 200), (30, 160, 60)).save(Path(tmp) / "roof_flux.png")
+			text = "variant v\nmake roof~f from image:roof_flux.png size 64\nswap roof roof~f\n"
+			self.assertEqual(tv.parse_tvr(text)[1][0].wad, "image")
+			out = tv.extend_pack(self.pack, text, self.mips, self.wads, encode=fake_encode, read_miptex=self.read,
+				log=lambda *_: None, base=Path(tmp))
+			entries, blob = tv.read_pack(out)
+			self.assertEqual(entries[1][1:3], (64, 64))
+			self.assertEqual(blob[entries[1][6]:entries[1][6] + 3], bytes((30, 160, 60)))
+			with self.assertRaises(ValueError):
+				tv.parse_tvr("variant v\nmake a from image:x.png size 100\n")
+
 	@staticmethod
 	def read(data, offset):
 		return tv._disc_module().wt_read_miptex(data, offset)
