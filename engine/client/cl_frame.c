@@ -2119,6 +2119,18 @@ static void GC_LeanMoveLatch( cl_entity_t *ent )
 	VectorCopy( l->prevangles, ent->latched.prevangles );
 }
 
+#if XASH_GAMECUBE
+/* Gordon carries nothing on the Half-Life intro tram ride (c0a0 to c0a0e), so
+ * no weapon is shown there, whether it is the lean frame's placeholder
+ * crowbar or one that -gcnewgame grants for the combat probes. */
+qboolean CL_GCIntroRideUnarmed( void )
+{
+	/* The lean client can run a map without ever parsing its name. */
+	const char *map = clgame.mapname[0] ? clgame.mapname : sv.name;
+	return !Q_stricmp( GI->gamefolder, "valve" ) && !Q_strnicmp( map, "c0a0", 4 );
+}
+#endif
+
 /*
 =============
 CL_GCLeanPlayerEffects

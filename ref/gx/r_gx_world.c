@@ -12606,6 +12606,21 @@ void R_GXInvalidateForeignState( void )
 	R_GXWorldDLInvalidateTev();
 }
 
+/* The intro ride's viewmodel goes through the whole draw, which also sets up
+ * its skins and buffers, but none of its pixels reach the screen. */
+static qboolean r_gx_studio_clipped;
+
+static void R_GXStudioClipIntro( qboolean viewmodel )
+{
+	extern qboolean CL_GCIntroRideUnarmed( void );
+
+	if( viewmodel && CL_GCIntroRideUnarmed( ))
+	{
+		GX_SetScissor( 0, 0, 0, 0 );
+		r_gx_studio_clipped = true;
+	}
+}
+
 void R_GXStudioBegin( qboolean viewmodel )
 {
 	if( !GC_UseGxWorldDraw() )
@@ -12623,6 +12638,7 @@ void R_GXStudioBegin( qboolean viewmodel )
 	r_gx_studio_shade_mask = 0;
 	r_gx_snow_studio = !viewmodel && R_GXSnowEntityBegin( RI.currententity, false );
 	R_GXPrepareStudioState( viewmodel );
+	R_GXStudioClipIntro( viewmodel );
 }
 
 /*
@@ -12645,6 +12661,7 @@ void R_GXStudioForceBegin( qboolean viewmodel )
 	r_gx_snow_studio = !viewmodel && R_GXSnowEntityBegin( RI.currententity, false );
 	if( GC_UseGxWorldDraw() )
 		R_GXPrepareStudioState( viewmodel );
+	R_GXStudioClipIntro( viewmodel );
 }
 
 /* The entity being drawn takes snow (R_GXSnowEntityBegin said yes at Begin):
@@ -12669,6 +12686,12 @@ void R_GXStudioEnd( void )
 		GX_SetViewport( 0.0f, 0.0f, (f32)rmode->fbWidth, (f32)rmode->efbHeight,
 			0.0f, 1.0f );
 	GX_SetZMode( GX_TRUE, GX_LEQUAL, GX_TRUE );
+	if( r_gx_studio_clipped )
+	{
+		r_gx_studio_clipped = false;
+		if( rmode )
+			GX_SetScissor( 0, 0, rmode->fbWidth, rmode->efbHeight );
+	}
 
 	if( r_gx_studio_tris > 0 )
 	{
