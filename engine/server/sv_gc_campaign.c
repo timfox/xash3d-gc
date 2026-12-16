@@ -253,9 +253,16 @@ static struct
 	vec3_t origin, angles;
 } gc_lm_restore;
 
+static int gc_livemap_armed = -1;
+
+qboolean SV_GCLiveMapArmed( void )
+{
+	return gc_livemap_armed > 0;
+}
+
 void SV_GCLiveMapFrame( void )
 {
-	static int last_serial = -1, armed = -1;
+	static int last_serial = -1;
 	static unsigned tick;
 	static convar_t *gc_livemap;
 	char name[64];
@@ -266,25 +273,26 @@ void SV_GCLiveMapFrame( void )
 
 	if( !gc_livemap )
 		gc_livemap = Cvar_Get( "gc_livemap", "0", FCVAR_SERVER, "poll livemap.txt on the disc and reload dod_live (mapbridge dev tool)" );
-	if( armed < 0 )
+	if( gc_livemap_armed < 0 )
 	{
 		/* Latched once: dev discs carry livemap.txt starting with "L"; stock discs do not
 		 * have the file, so the poll never runs there (cvar gc_livemap 1 also arms it). */
 		buf = FS_LoadFile( "livemap.txt", &len, false );
-		armed = ( buf && len > 0 && buf[0] == 'L' ) ? 1 : 0;
+		gc_livemap_armed = ( buf && len > 0 && buf[0] == 'L' ) ? 1 : 0;
 		if( buf )
 			Mem_Free( buf );
-		Con_Reportf( "Xash3D GameCube: livemap armed=%d (file %s)\n", armed, len > 0 ? "found" : "absent" );
+		Con_Reportf( "Xash3D GameCube: livemap armed=%d (file %s)\n", gc_livemap_armed, len > 0 ? "found" : "absent" );
 	}
 	/* Carry the player across a live reload: after the new map spawns him, put him back where (and looking where) he was,
 	 * unless that spot is inside solid in the new map.  Runs every frame, the poll below only every 20th. */
 	/* The new map is the one whose clock restarted: sv.time is below the time the old map had when we asked for the reload. */
 	if( gc_lm_restore.pending && svs.clients && svs.clients[0].state == cs_spawned && svs.clients[0].edict
+		&& svs.clients[0].edict->v.iuser1 == 0 && svs.clients[0].edict->v.health > 0.0f	/* in the game again, not the spectator he reconnects as */
 		&& sv.state == ss_active && sv.time < gc_lm_restore.capture_time - 0.25 )
 	{
 		edict_t *pl = svs.clients[0].edict;
 
-		if( ++gc_lm_restore.wait >= 3 )	/* a few frames after spawn: the game's own spawn placement has run */
+		if( ++gc_lm_restore.wait >= 30 )	/* a while after he is in the game: the game's own spawn placement has run */
 		{
 			gc_lm_restore.pending = false;
 			if( SV_PointContents( gc_lm_restore.origin ) != CONTENTS_SOLID )
@@ -302,7 +310,7 @@ void SV_GCLiveMapFrame( void )
 				Con_Reportf( "Xash3D GameCube: livemap: old position is solid in the new map, keeping the spawn\n" );
 		}
 	}
-	if(( !armed && !gc_livemap->value ) || ( ++tick % 20 ) != 0 ) /* ~1/3 s of server frames; host.realtime does not advance reliably here */
+	if(( !gc_livemap_armed && !gc_livemap->value ) || ( ++tick % 20 ) != 0 ) /* ~1/3 s of server frames; host.realtime does not advance reliably here */
 		return;
 	buf = FS_LoadFile( "livemap.txt", &len, false );
 	if( !buf )

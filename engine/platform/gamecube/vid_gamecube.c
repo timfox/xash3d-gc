@@ -18653,6 +18653,34 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					u16 pressed = (u16)( held & (u16)~gc_team_prev_buttons );
 
 					gc_team_prev_buttons = held;
+					/* A live-map reload puts the player back on the server as a
+					 * spectator: pick the same side and class again. */
+					{
+						extern qboolean SV_GCLiveMapArmed( void );
+						static int gc_team_servercount;
+						static int gc_team_rejoin_class = -1, gc_team_rejoin_wait;
+
+						if( cl.servercount != gc_team_servercount )
+						{
+							if( gc_team_servercount && gc_capfaces_team_picked
+								&& gc_capfaces_team_sel != 2 && SV_GCLiveMapArmed( ))
+								gc_team_rejoin_wait = 90;
+							gc_team_servercount = cl.servercount;
+						}
+						/* Not at once: the game joins the client as a spectator twice
+						 * while the map settles, which would undo the pick. */
+						if( gc_team_rejoin_wait > 0 && --gc_team_rejoin_wait == 0 )
+						{
+							gc_team_rejoin_class = gc_capfaces_class_sel;
+							gc_capfaces_team_picked = false;
+							gc_capfaces_class_picked = false;
+						}
+						if( gc_team_rejoin_class >= 0 && gc_capfaces_team_picked && !gc_capfaces_class_picked )
+						{
+							gc_capfaces_class_sel = gc_team_rejoin_class;
+							gc_team_rejoin_class = -1;
+						}
+					}
 					if( !gc_capfaces_team_picked )
 						gc_team_ui_frames++;
 					/* Headless probes have no pad — auto-confirm Allies after
