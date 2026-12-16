@@ -3025,6 +3025,15 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 			/* The renderer cross-fades a film actor's every change of sequence and gait
 			 * (r_studio.c R_GXFilmBlend); it knows one by this tag. */
 			ent->curstate.iuser4 = ed->v.iuser4 == GC_FILM_ACTOR_TAG ? GC_FILM_ACTOR_TAG : 0;
+			/* His own uniform shade (dod-gc DodFilm_ActorLook): rendercolor / 128 on his light,
+			 * r_studio.c R_StudioApplyLookTint. Only a normal-rendered actor takes it. */
+			if( ed->v.iuser4 == GC_FILM_ACTOR_TAG && (int)ed->v.rendermode == kRenderNormal )
+			{
+				ent->curstate.rendermode = kRenderNormal;
+				ent->curstate.rendercolor.r = (byte)bound( 0, (int)ed->v.rendercolor[0], 255 );
+				ent->curstate.rendercolor.g = (byte)bound( 0, (int)ed->v.rendercolor[1], 255 );
+				ent->curstate.rendercolor.b = (byte)bound( 0, (int)ed->v.rendercolor[2], 255 );
+			}
 			if( ed->v.iuser4 == GC_FILM_ACTOR_TAG && ed->v.weaponmodel )
 			{
 				static int film_wlogs;
