@@ -940,6 +940,12 @@ void Host_Frame( double time )
 					gc_direct_map_server_tick = true;
 					Con_Reportf( "Xash3D GameCube: direct-map bounded server tick complete\n" );
 				}
+				else
+				{
+					void SV_GCIntroRideFrame( void );
+
+					SV_GCIntroRideFrame();
+				}
 			}
 			else if( !( Sys_CheckParm( "-gcmenuplaystart" ) && !Sys_CheckParm( "-gcfullphysics" ))
 				|| GC_MenuRunsServer() )

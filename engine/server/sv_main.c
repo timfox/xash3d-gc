@@ -710,6 +710,35 @@ static void SV_UpdateStatusLine( void )
 #endif // XASH_PLATFORM_HAVE_STATUS
 }
 
+#if XASH_GAMECUBE
+/*
+==================
+SV_GCIntroRideFrame
+
+Lean New Game runs one bounded server frame after the world is ready and no
+more, so the intro tram has to be stepped on its own. No thinks, no packets.
+==================
+*/
+void SV_GCIntroRideFrame( void )
+{
+	void SV_GCStepIntroTrain( void );
+	qboolean GC_IsNewGameG36Done( void );
+	const double frametime = sv.frametime;
+
+	if( !svs.initialized || sv.state != ss_active || sv.paused )
+		return;
+	if( !Sys_CheckParm( "-gcnewgame" ) || !GC_IsNewGameG36Done( ))
+		return;
+	if( Q_stricmp( GI->gamefolder, "valve" ) || Q_stricmp( sv.name, "c0a0" ))
+		return;
+
+	// a long hitch (disc read) must not throw the car down the track
+	sv.frametime = host.frametime > 0.1 ? 0.1 : host.frametime;
+	SV_GCStepIntroTrain();
+	sv.frametime = frametime;
+}
+#endif
+
 /*
 ==================
 Host_ServerFrame
