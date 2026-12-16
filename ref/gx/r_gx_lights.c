@@ -133,13 +133,25 @@ void R_GXLightsInit( void )
  * square quad drew each bulb as a ~30 px trapezoid at 170 units, so a
  * string read as bunting (Christmas Nuts s13). TriColor4f folds the alpha
  * into the colour, which is what an additive draw wants. */
-static void R_GXLightsDot( const vec3_t org, float half, float r, float g, float b, float a )
+static void R_GXLightsDot( const float *org, float half, float r, float g, float b, float a )
 {
 	static const float ring[7][2] = {
 		{ 1.0f, 0.0f }, { 0.5f, 0.866f }, { -0.5f, 0.866f }, { -1.0f, 0.0f },
 		{ -0.5f, -0.866f }, { 0.5f, -0.866f }, { 1.0f, 0.0f } };
+	vec3_t c, to;
+	float d;
 	int i;
 
+	/* Pull the disc toward the eye by its radius: a string hangs against a
+	 * wall, and a flat disc facing the camera cut into that wall, so every
+	 * bulb lost a slice along the same straight diagonal (798b8fed2, Nuts). */
+	VectorSubtract( RI.rvp.vieworigin, org, to );
+	d = VectorLength( to );
+	if( d > half * 2.0f )
+		VectorMA( org, half / d, to, c );
+	else
+		VectorCopy( org, c );
+	org = c;
 	for( i = 0; i < 6; i++ )
 	{
 		vec3_t q0, q1;
