@@ -6971,7 +6971,12 @@ static void Mod_LoadTextures( model_t *mod, dbspmodel_t *bmod )
 	{
 		const size_t tex_ptrs = (size_t)lump->nummiptex * sizeof( texture_t * );
 		const size_t tip = GC_MemHeapFreeBytes();
-		if( tip < tex_ptrs + 4u * 1024u && !gc_capfaces_lean_surfaces )
+		/* The lean flag is only raised by the surface loader, which runs after
+		 * this. A world with a display list needs the bind table all the same:
+		 * without it the texture pack is never opened and every wall draws the
+		 * checker (c0a0 New Game, tip 64 bytes). */
+		const qboolean world_dl = bmod->isworld && Mod_GCWorldDLPackPresent( mod );
+		if( tip < tex_ptrs + 4u * 1024u && !gc_capfaces_lean_surfaces && !world_dl )
 		{
 			Con_Reportf( "Xash3D GameCube: texture ptr table stub tip-safe n=%d need=%s tip=%s\n",
 				lump->nummiptex, Q_memprint( tex_ptrs ), Q_memprint( tip ));
@@ -6979,7 +6984,7 @@ static void Mod_LoadTextures( model_t *mod, dbspmodel_t *bmod )
 			mod->numtextures = 0;
 			return;
 		}
-		if( tip < tex_ptrs + 4u * 1024u && gc_capfaces_lean_surfaces )
+		if( tip < tex_ptrs + 4u * 1024u && ( gc_capfaces_lean_surfaces || world_dl ))
 			Con_Reportf( "Xash3D GameCube: CapFaces texture ptr table tip-tight n=%d need=%s tip=%s (continuing for WT)\n",
 				lump->nummiptex, Q_memprint( tex_ptrs ), Q_memprint( tip ));
 	}
