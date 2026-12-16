@@ -15365,6 +15365,10 @@ void GC_DrawFatalBreadcrumb( const char *message, const char *details )
 
 	/* Always CPU-blit into XFB RAM so the panel stays readable even when
 	 * Flipper CopyDisp / DisableCopyToVRAM leave the soft latch empty. */
+	/* The budget probe and New Game presents convert with neutral chroma,
+	 * which would show this panel gray. Nothing presents after it. */
+	gc_budget_probe_active = false;
+	gc_newgame_world_ready = false;
 	dst = (unsigned int *)MEM_K1_TO_K0( xfb[0] );
 	if( row_pairs > 0 )
 	{

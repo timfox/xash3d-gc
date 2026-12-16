@@ -387,6 +387,10 @@ probe_collect_exit_status "$child"
 		self.assertIn("GC_TRAM_FACE_WORLD", paint)
 		self.assertIn("GC_PaintTramSky", paint)
 		self.assertNotIn("org[1] - 220.0f", paint)
+		# Nor the crash screen: both fast-path flags drop before its blit.
+		fatal = vid.split("void GC_DrawFatalBreadcrumb", 1)[1].split("GC_BlitSoftwareBufferScaled( panel", 1)[0]
+		self.assertIn("gc_budget_probe_active = false;", fatal)
+		self.assertIn("gc_newgame_world_ready = false;", fatal)
 		# The tram stage must not go through the probe's neutral-chroma blit.
 		color = vid.split("static qboolean GC_BlitTramStageColor", 1)[1].split("static void GC_PresentBuffer", 1)[0]
 		self.assertIn("GC_RGBPairToYUYVFull( p, p )", color)
