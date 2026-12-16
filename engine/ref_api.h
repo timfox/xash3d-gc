@@ -85,6 +85,10 @@ GNU General Public License for more details.
 
 // GL_UpdateCinematicTexture dirty_count with dirty_tiles == NULL: buffer is pre-tiled
 #define REF_CINEMATIC_PRETILED 0xFFFFFFFFu
+// OR'd into GL_UpdateCinematicTexture dirty_count (with dirty_tiles != NULL): buffer is already
+// a GX_TF_RGB565 texture (4x4 blocks, big-endian texels, GCVID v3); copy it, don't swizzle.
+// Each dirty 8x8 tile is then two 64-byte rows of blocks (TL+TR, BL+BR). ref/gx only.
+#define REF_CINEMATIC_GXTILED 0x80000000u
 
 #define TF_SKY		(TF_SKYSIDE|TF_NOMIPMAP|TF_ALLOW_NEAREST)
 #define TF_FONT		(TF_NOMIPMAP|TF_CLAMP|TF_ALLOW_NEAREST)

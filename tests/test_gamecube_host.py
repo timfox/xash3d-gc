@@ -492,6 +492,45 @@ probe_collect_exit_status "$child"
 		self.assertIn("R_GXUpdateRawCinematicTiles", gx)
 		self.assertIn("GX_InvalidateTexAll", gx)
 
+	def test_gcvid_v3_big_endian_gx_tiled_contract(self) -> None:
+		api = (ROOT / "engine/ref_api.h").read_text(encoding="utf-8")
+		avi = (ROOT / "engine/client/avi/avi_gc.c").read_text(encoding="utf-8")
+		gx = (ROOT / "ref/gx/r_gx_world.c").read_text(encoding="utf-8")
+		self.assertIn("REF_CINEMATIC_GXTILED", api)
+		self.assertIn("AVI_GCVID_MAGIC_3_BE '3'", avi)
+		self.assertIn("AVI_GCPCM_MAGIC_3_BE 'B'", avi)
+		self.assertIn("AVI_GCVID_FLAG_GX_TILED ( 1u << 29 )", avi)
+		self.assertIn("R_GXCopyTiledCinematicTiles", gx)
+		# Byte order comes from the magic, not the host.
+		self.assertNotIn("LittleLong( Avi->raw_frame_offsets", avi)
+
+	def test_gcvid_v3_delta_tile_lands_on_its_gx_blocks(self) -> None:
+		"""The two 64-byte copies avi_gc.c/r_gx_world.c do per delta tile put
+		an 8x8 tile (blocks TL TR BL BR, GxBake's order) where a full GX
+		RGB565 swizzle of the frame puts those texels."""
+		width, height = 320, 240
+		texels = [(x * 7 + y * 13) & 0xFFFF for y in range(height) for x in range(width)]
+
+		def gx_block(bx: int, by: int) -> bytes:
+			out = bytearray()
+			for row in range(4):
+				for col in range(4):
+					out += texels[(by * 4 + row) * width + bx * 4 + col].to_bytes(2, "big")
+			return bytes(out)
+
+		full = b"".join(gx_block(bx, by) for by in range(height // 4) for bx in range(width // 4))
+		frame = bytearray(len(full))
+		block_row = width // 4 * 32
+		for tile_index in range((width // 8) * (height // 8)):
+			tx, ty = tile_index % (width // 8), tile_index // (width // 8)
+			tile = gx_block(tx * 2, ty * 2) + gx_block(tx * 2 + 1, ty * 2) + \
+				gx_block(tx * 2, ty * 2 + 1) + gx_block(tx * 2 + 1, ty * 2 + 1)
+			offset = (ty * 2) * block_row + tx * 2 * 32	# avi_gc.c
+			self.assertEqual(offset, (tile_index // 40) * 2 * block_row + (tile_index % 40) * 64)	# r_gx_world.c
+			frame[offset:offset + 64] = tile[:64]
+			frame[offset + block_row:offset + block_row + 64] = tile[64:]
+		self.assertEqual(bytes(frame), full)
+
 	def test_mem003_world_tex_pool_reduced(self) -> None:
 		gx = (ROOT / "ref/gx/r_gx_world.c").read_text(encoding="utf-8")
 		self.assertIn("#define GC_GX_TEX_WORLD_POOL\t3", gx)

@@ -1262,6 +1262,29 @@ static void R_GXUpdateRawCinematicTiles( const byte *src, u16 *dst,
 	}
 }
 
+/* GCVID v3 (REF_CINEMATIC_GXTILED): src is already the GX_TF_RGB565 texture,
+ * big-endian texels in 4x4 blocks, so a dirty 8x8 tile is two 64-byte block
+ * pairs: top-left+top-right, then bottom-left+bottom-right one block row
+ * (80 blocks) lower. No per-texel work. */
+static void R_GXCopyTiledCinematicTiles( const byte *src, u16 *dst,
+	const uint16_t *tiles, uint tile_count )
+{
+	const uint block_row = ( GC_GX_CINEMATIC_WIDTH / 4u ) * 32u;
+	uint tile;
+
+	for( tile = 0; tile < tile_count; tile++ )
+	{
+		const uint tile_index = tiles[tile];
+		uint offset;
+
+		if( tile_index >= 40u * 30u )
+			continue;
+		offset = ( tile_index / 40u ) * 2u * block_row + ( tile_index % 40u ) * 64u;
+		memcpy( (byte *)dst + offset, src + offset, 64 );
+		memcpy( (byte *)dst + offset + block_row, src + offset + block_row, 64 );
+	}
+}
+
 static void R_GXFlushRawCinematicTiles( u16 *dst,
 	const uint16_t *tiles, uint tile_count )
 {
@@ -1733,11 +1756,16 @@ void GL_UpdateCinematicTexture( int texnum, int width, int height, const byte *b
 {
 	double stage_start, stage_tiles, stage_flush;
 	unsigned update_number;
+	qboolean gx_tiled;
 	if( !dirty_tiles && dirty_count == REF_CINEMATIC_PRETILED )
 	{
 		R_GXCinematicPretiled( texnum, width, height, buffer );
 		return;
 	}
+	gx_tiled = ( dirty_count & REF_CINEMATIC_GXTILED ) != 0;
+	dirty_count &= ~REF_CINEMATIC_GXTILED;
+	if( dirty_count > 40u * 30u )
+		dirty_count = 40u * 30u;
 	if( r_gx_cinematic_external )
 		R_GXCinematicPretiled( texnum, 0, 0, NULL );
 	if( texnum <= 0 || width != GC_GX_CINEMATIC_WIDTH || height != GC_GX_CINEMATIC_HEIGHT || !buffer )
@@ -1778,9 +1806,13 @@ void GL_UpdateCinematicTexture( int texnum, int width, int height, const byte *b
 			GX_CLAMP, GX_CLAMP, GX_FALSE );
 		GX_InitTexObjFilterMode( &r_gx_cinematic_tex.obj, GX_LINEAR, GX_LINEAR );
 	}
-	if( full_upload )
+	if( full_upload && gx_tiled )
+		memcpy( r_gx_cinematic_tex.tiled, buffer, GC_GX_CINEMATIC_BYTES );
+	else if( full_upload )
 		R_GXSwizzleRawCinematic( buffer, r_gx_cinematic_tex.tiled );
-	else if( dirty_count )
+	else if( dirty_count && dirty_tiles && gx_tiled )
+		R_GXCopyTiledCinematicTiles( buffer, r_gx_cinematic_tex.tiled, dirty_tiles, dirty_count );
+	else if( dirty_count && dirty_tiles )
 		R_GXUpdateRawCinematicTiles( buffer, r_gx_cinematic_tex.tiled, dirty_tiles, dirty_count );
 	else
 		return;
@@ -1803,8 +1835,8 @@ void GL_UpdateCinematicTexture( int texnum, int width, int height, const byte *b
 	r_gx_bound_texnum = 0;
 	r_gx_bound_fmt = 0;
 	if( update_number == 1 || !( update_number % 15 ))
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: cinematic gx stages frame=%u tiles=%u full=%d update=%.3fms flush=%.3fms invalidate=%.3fms\n",
-			update_number, dirty_count, full_upload,
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: cinematic gx stages frame=%u tiles=%u full=%d %s update=%.3fms flush=%.3fms invalidate=%.3fms\n",
+			update_number, dirty_count, full_upload, gx_tiled ? "gxtiled" : "swizzle",
 			( stage_tiles - stage_start ) * 1000.0,
 			( stage_flush - stage_tiles ) * 1000.0,
 			( gEngfuncs.pfnTime() - stage_flush ) * 1000.0 );

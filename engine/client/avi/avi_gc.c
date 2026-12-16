@@ -25,19 +25,29 @@ static movie_state_t avi[2];
 
 #define AVI_RL32( p ) ((uint32_t)((p)[0] | ((uint32_t)(p)[1] << 8) | ((uint32_t)(p)[2] << 16) | ((uint32_t)(p)[3] << 24)))
 #define AVI_RL16( p ) ((uint16_t)((p)[0] | ((uint16_t)(p)[1] << 8)))
+#define AVI_RB32( p ) ((uint32_t)(((uint32_t)(p)[0] << 24) | ((uint32_t)(p)[1] << 16) | ((uint32_t)(p)[2] << 8) | (p)[3]))
+#define AVI_RB16( p ) ((uint16_t)(((uint16_t)(p)[0] << 8) | (p)[1]))
+/* GxBake writes GCV3/GCPB big-endian and GCV2/GCPA little-endian: the magic,
+ * not the host, picks the byte order of every header field and table. */
+#define AVI_R32( be, p ) ( ( be ) ? AVI_RB32( p ) : AVI_RL32( p ))
+#define AVI_R16( be, p ) ( ( be ) ? AVI_RB16( p ) : AVI_RL16( p ))
 #define AVI_GCVID_MAGIC_0 'G'
 #define AVI_GCVID_MAGIC_1 'C'
 #define AVI_GCVID_MAGIC_2 'V'
-#define AVI_GCVID_MAGIC_3 '2'
+#define AVI_GCVID_MAGIC_3 '2'		/* little-endian, linear RGB565 */
+#define AVI_GCVID_MAGIC_3_BE '3'	/* big-endian; RGB565 in GX tile order (flag bit 29) */
 #define AVI_GCVID_HEADER_SIZE 28
 #define AVI_GCVID_FLAG_STATIC_HOLD ( 1u << 31 )
 #define AVI_GCVID_FLAG_BGRA32 ( 1u << 30 )
+#define AVI_GCVID_FLAG_GX_TILED ( 1u << 29 )
+#define AVI_GCVID_MAX_DELTA_TILES ( 40u * 30u )	/* decoder's per-frame tile maps */
 #define AVI_GCVID_KEYFRAME 0
 #define AVI_GCVID_DELTAFRAME 1
 #define AVI_GCPCM_MAGIC_0 'G'
 #define AVI_GCPCM_MAGIC_1 'C'
 #define AVI_GCPCM_MAGIC_2 'P'
-#define AVI_GCPCM_MAGIC_3 'A'
+#define AVI_GCPCM_MAGIC_3 'A'		/* little-endian header */
+#define AVI_GCPCM_MAGIC_3_BE 'B'	/* big-endian header; samples are s16 BE in both */
 #define AVI_GCPCM_HEADER_SIZE 16
 
 static qboolean AVI_ParseHeader( movie_state_t *Avi, qboolean quiet );
@@ -189,6 +199,7 @@ static qboolean AVI_OpenGCVID( movie_state_t *Avi, const char *filename, qboolea
 	char path[MAX_SYSPATH];
 	uint width, height, tile_size;
 	size_t offset_table_bytes;
+	qboolean be;
 
 	if( !Avi || !AVI_GCVIDPath( filename, path, sizeof( path )))
 		return false;
@@ -202,7 +213,8 @@ static qboolean AVI_OpenGCVID( movie_state_t *Avi, const char *filename, qboolea
 
 	if( FS_Read( Avi->file, header, sizeof( header )) != sizeof( header ) ||
 		header[0] != AVI_GCVID_MAGIC_0 || header[1] != AVI_GCVID_MAGIC_1 ||
-		header[2] != AVI_GCVID_MAGIC_2 || header[3] != AVI_GCVID_MAGIC_3 )
+		header[2] != AVI_GCVID_MAGIC_2 ||
+		( header[3] != AVI_GCVID_MAGIC_3 && header[3] != AVI_GCVID_MAGIC_3_BE ))
 	{
 		Con_Reportf( "Xash3D GameCube: intro GCVID bad magic %s\n", path );
 		if( !quiet )
@@ -211,20 +223,55 @@ static qboolean AVI_OpenGCVID( movie_state_t *Avi, const char *filename, qboolea
 		return false;
 	}
 
-	width = AVI_RL32( header + 4 );
-	height = AVI_RL32( header + 8 );
-	Avi->fps_num = AVI_RL32( header + 12 );
-	Avi->fps_den = AVI_RL32( header + 16 );
-	Avi->frame_count = AVI_RL32( header + 20 );
-	tile_size = AVI_RL32( header + 24 );
+	be = header[3] == AVI_GCVID_MAGIC_3_BE;
+	Avi->raw_big_endian = be;
+	width = AVI_R32( be, header + 4 );
+	height = AVI_R32( be, header + 8 );
+	Avi->fps_num = AVI_R32( be, header + 12 );
+	Avi->fps_den = AVI_R32( be, header + 16 );
+	Avi->frame_count = AVI_R32( be, header + 20 );
+	tile_size = AVI_R32( be, header + 24 );
 	Avi->raw_static_frame = ( tile_size & AVI_GCVID_FLAG_STATIC_HOLD ) != 0;
 	Avi->raw_rgb565 = ( tile_size & AVI_GCVID_FLAG_BGRA32 ) == 0;
-	tile_size &= ~AVI_GCVID_FLAG_BGRA32;
-	tile_size &= ~AVI_GCVID_FLAG_STATIC_HOLD;
+	Avi->raw_gx_tiled = ( tile_size & AVI_GCVID_FLAG_GX_TILED ) != 0;
+	tile_size &= 0xFFFFu;
 	if( width == 0 || height == 0 || Avi->fps_num == 0 || Avi->fps_den == 0 || Avi->frame_count == 0 )
 	{
 		if( !quiet )
 			Con_Printf( S_ERROR "%s has invalid GameCube intro metadata\n", path );
+		AVI_CloseVideo( Avi );
+		return false;
+	}
+	/* GX tile order is a big-endian RGB565 layout only, in whole 8x8 tiles.
+	 * A GCV3 RGB565 stream without it would be linear big-endian texels,
+	 * which nothing here uploads; GxBake never writes one at 320x240. */
+	if(( Avi->raw_gx_tiled && ( !be || !Avi->raw_rgb565 || ( width & 7 ) || ( height & 7 )))
+		|| ( be && Avi->raw_rgb565 && !Avi->raw_gx_tiled ))
+	{
+		Con_Reportf( "Xash3D GameCube: intro GCVID unsupported layout %s (GCV%c, flags=0x%08x, %ux%u)\n",
+			path, header[3], AVI_R32( be, header + 24 ), width, height );
+		if( !quiet )
+			Con_Printf( S_ERROR "%s: GCV%c RGB565 must be big-endian GX tile order (GCV3 flag bit 29) in 8x8 tiles\n",
+				path, header[3] );
+		AVI_CloseVideo( Avi );
+		return false;
+	}
+#if !XASH_GAMECUBE
+	/* Only ref/gx takes GX-tiled frames (GL_UpdateCinematicTexture with
+	 * REF_CINEMATIC_GXTILED); other renderers would show scrambled blocks. */
+	if( Avi->raw_gx_tiled )
+	{
+		Con_Printf( S_ERROR "%s is a GameCube GX-tiled GCV3 intro; this renderer cannot show it\n", path );
+		AVI_CloseVideo( Avi );
+		return false;
+	}
+#endif
+	if( !Avi->raw_static_frame && tile_size == 8 &&
+		(( width & 7 ) || ( height & 7 ) || ( width / 8u ) * ( height / 8u ) > AVI_GCVID_MAX_DELTA_TILES ))
+	{
+		if( !quiet )
+			Con_Printf( S_ERROR "%s: %ux%u delta intro exceeds %u 8x8 tiles\n", path, width, height,
+				AVI_GCVID_MAX_DELTA_TILES );
 		AVI_CloseVideo( Avi );
 		return false;
 	}
@@ -269,10 +316,11 @@ static qboolean AVI_OpenGCVID( movie_state_t *Avi, const char *filename, qboolea
 		AVI_CloseVideo( Avi );
 		return false;
 	}
-#if XASH_BIG_ENDIAN
 	for( uint i = 0; i < Avi->frame_count; i++ )
-		Avi->raw_frame_offsets[i] = LittleLong( Avi->raw_frame_offsets[i] );
-#endif
+	{
+		const byte *p = (const byte *)&Avi->raw_frame_offsets[i];
+		Avi->raw_frame_offsets[i] = AVI_R32( be, p );
+	}
 
 	Avi->raw_video = true;
 	/* Static-hold companions store one keyframe; never walk a fake delta timeline. */
@@ -321,10 +369,12 @@ static qboolean AVI_OpenGCVID( movie_state_t *Avi, const char *filename, qboolea
 	}
 	Avi->current_frame = (uint)-1;
 	Avi->active = true;
-	Con_Reportf( "Xash3D GameCube: intro GCVID opened %s (%ux%u, %u frames%s, %s)\n",
+	Con_Reportf( "Xash3D GameCube: intro GCVID opened %s (%ux%u, %u frames%s, %s%s, GCV%c %s-endian)\n",
 		path, width, height, Avi->frame_count,
 		Avi->raw_static_frame ? ", static hold" : "",
-		Avi->raw_rgb565 ? "rgb565" : "bgra32" );
+		Avi->raw_rgb565 ? "rgb565" : "bgra32",
+		Avi->raw_gx_tiled ? " gx-tiled" : "",
+		header[3], be ? "big" : "little" );
 	return true;
 }
 
@@ -396,6 +446,7 @@ static void AVI_AttachNativeAudio( movie_state_t *Avi, const char *filename )
 	char path[MAX_SYSPATH];
 	file_t *file;
 	fs_offset_t size;
+	qboolean be;
 
 	if( !Avi || !AVI_GCPCMPath( filename, path, sizeof( path )))
 		return;
@@ -408,13 +459,21 @@ static void AVI_AttachNativeAudio( movie_state_t *Avi, const char *filename )
 	if( size < AVI_GCPCM_HEADER_SIZE || FS_Seek( file, 0, SEEK_SET ) == -1 ||
 		FS_Read( file, header, sizeof( header )) != sizeof( header ) ||
 		header[0] != AVI_GCPCM_MAGIC_0 || header[1] != AVI_GCPCM_MAGIC_1 ||
-		header[2] != AVI_GCPCM_MAGIC_2 || header[3] != AVI_GCPCM_MAGIC_3 ||
-		AVI_RL32( header + 4 ) != SOUND_DMA_SPEED || AVI_RL16( header + 8 ) != 2 ||
-		AVI_RL16( header + 10 ) != 2 || AVI_RL32( header + 12 ) == 0 ||
-		(fs_offset_t)AVI_RL32( header + 12 ) > size - AVI_GCPCM_HEADER_SIZE )
+		header[2] != AVI_GCPCM_MAGIC_2 ||
+		( header[3] != AVI_GCPCM_MAGIC_3 && header[3] != AVI_GCPCM_MAGIC_3_BE ))
 		goto fail;
+	be = header[3] == AVI_GCPCM_MAGIC_3_BE;
+	if( AVI_R32( be, header + 4 ) != SOUND_DMA_SPEED || AVI_R16( be, header + 8 ) != 2 ||
+		AVI_R16( be, header + 10 ) != 2 || AVI_R32( be, header + 12 ) == 0 ||
+		(fs_offset_t)AVI_R32( be, header + 12 ) > size - AVI_GCPCM_HEADER_SIZE )
+	{
+		Con_Reportf( "Xash3D GameCube: native intro audio rejected %s (GCP%c rate=%u ch=%u width=%u bytes=%u)\n",
+			path, header[3], AVI_R32( be, header + 4 ), AVI_R16( be, header + 8 ),
+			AVI_R16( be, header + 10 ), AVI_R32( be, header + 12 ));
+		goto fail;
+	}
 	Avi->native_audio_file = file;
-	Avi->native_audio_data_size = AVI_RL32( header + 12 );
+	Avi->native_audio_data_size = AVI_R32( be, header + 12 );
 	Avi->native_audio_offset = 0;
 	if( !Avi->audio_chunk )
 	{
@@ -427,9 +486,9 @@ static void AVI_AttachNativeAudio( movie_state_t *Avi, const char *filename )
 	Avi->audio_width = 2;
 	Avi->audio_channels = 2;
 #if XASH_GAMECUBE
-	Con_Reportf( "Xash3D GameCube: native intro audio opened %s rate=%u width=%u channels=%u bytes=%u\n",
+	Con_Reportf( "Xash3D GameCube: native intro audio opened %s rate=%u width=%u channels=%u bytes=%u header=GCP%c\n",
 		path, Avi->audio_rate, Avi->audio_width, Avi->audio_channels,
-		Avi->native_audio_data_size );
+		Avi->native_audio_data_size, header[3] );
 #endif
 	return;
 fail_native:
@@ -960,7 +1019,7 @@ static qboolean AVI_DecodeFrame( movie_state_t *Avi, uint frame, qboolean upload
 					if( AVI_GCReadRaw( Avi, cursor, count_bytes, sizeof( count_bytes )) != sizeof( count_bytes ))
 						return false;
 					cursor += sizeof( count_bytes );
-					changed_tiles = AVI_RL16( count_bytes );
+					changed_tiles = AVI_R16( Avi->raw_big_endian, count_bytes );
 					if( changed_tiles > tiles_x * tiles_y )
 					{
 						Con_Reportf( "Xash3D GameCube: intro GCVID invalid tile count frame=%u count=%u max=%u\n",
@@ -976,7 +1035,7 @@ static qboolean AVI_DecodeFrame( movie_state_t *Avi, uint frame, qboolean upload
 						if( AVI_GCReadRaw( Avi, cursor, index_bytes, sizeof( index_bytes )) != sizeof( index_bytes ))
 							return false;
 						cursor += sizeof( index_bytes );
-						tile_index = AVI_RL16( index_bytes );
+						tile_index = AVI_R16( Avi->raw_big_endian, index_bytes );
 						if( tile_index >= tiles_x * tiles_y )
 						{
 							Con_Reportf( "Xash3D GameCube: intro GCVID invalid tile frame=%u index=%u max=%u\n",
@@ -994,7 +1053,17 @@ static qboolean AVI_DecodeFrame( movie_state_t *Avi, uint frame, qboolean upload
 						}
 						tile_x = tile_index % tiles_x;
 						tile_y = tile_index / tiles_x;
-						for( uint row = 0; row < tile_size; row++ )
+						if( Avi->raw_gx_tiled )
+						{
+							/* GCV3: the tile is its four 4x4 GX blocks, TL TR BL BR
+							 * (32 bytes each). TL+TR sit side by side in the
+							 * texture, BL+BR one block row (width/4 blocks) lower. */
+							const size_t block_row = (size_t)Avi->width / 4u * 32u;
+							byte *dst = Avi->frame + ( tile_y * 2u ) * block_row + (size_t)tile_x * 2u * 32u;
+							memcpy( dst, tilebuf, 64 );
+							memcpy( dst + block_row, tilebuf + 64, 64 );
+						}
+						else for( uint row = 0; row < tile_size; row++ )
 						{
 							byte *dst = Avi->frame + ((( tile_y * tile_size + row ) * Avi->width ) + tile_x * tile_size ) * 2;
 							memcpy( dst, tilebuf + row * tile_size * 2, tile_size * 2 );
@@ -2158,10 +2227,17 @@ qboolean AVI_Think( movie_state_t *Avi )
 		upload_pixels = Avi->frame;
 		upload_fmt = Avi->raw_rgb565 ? PF_RGB_565 : PF_BGRA_32;
 
+		if( Avi->raw_gx_tiled && !ref.dllFuncs.GL_UpdateCinematicTexture )
+		{
+			Con_Printf( S_ERROR "GX-tiled GCV3 intro needs the GameCube GX renderer; stopping it\n" );
+			return false;
+		}
 		if( Avi->raw_rgb565 && ref.dllFuncs.GL_UpdateCinematicTexture )
 			ref.dllFuncs.GL_UpdateCinematicTexture( Avi->texture == 0 ? SCR_GetCinematicTexture() : Avi->texture,
 				Avi->upload_width, Avi->upload_height, upload_pixels,
-				Avi->raw_dirty_tiles, Avi->raw_dirty_count, Avi->raw_full_upload );
+				Avi->raw_dirty_tiles,
+				Avi->raw_dirty_count | ( Avi->raw_gx_tiled ? REF_CINEMATIC_GXTILED : 0u ),
+				Avi->raw_full_upload );
 		else if( Avi->texture == 0 )
 		{
 		#if XASH_GAMECUBE
