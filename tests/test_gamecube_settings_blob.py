@@ -55,3 +55,15 @@ def test_options_close_saves_to_the_memory_card():
     assert 'Cmd_AddRestrictedCommand( "host_writeconfig", GC_CardWriteConfig_f' in host
     save = card[card.index("static gc_card_status_t GC_CardSave( void )"):card.index("static gc_card_status_t GC_CardLoad( void )")]
     assert save.index("if( gc_card_unchanged )") < save.index("CARD_Write(")
+
+
+def test_saved_client_cvars_wait_for_the_client_library():
+    """sensitivity is registered by the client library, after the start-up load."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    game = (root / "engine/client/dll_int/cl_game.c").read_text()
+    card = (root / "engine/platform/gamecube/card_gamecube.c").read_text()
+    init = game.index("clgame.dllFuncs.pfnInit();")
+    assert init < game.index("GC_CardApplyPending();", init) < game.index("CL_InitStudioAPI();", init)
+    save = card[card.index("static gc_card_status_t GC_CardSave( void )"):card.index("static gc_card_status_t GC_CardLoad( void )")]
+    assert "gc_card_pending[i]" in save

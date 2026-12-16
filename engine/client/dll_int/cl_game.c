@@ -5589,6 +5589,9 @@ qboolean CL_LoadProgs( const char *name )
 	{ void GC_MemPoolDelta( const char *what, qboolean begin ); GC_MemPoolDelta( "HUD_Init", false ); }
 	Con_Reportf( "Xash3D GameCube: client callback initialized heap=%s\n", Q_memprint( GC_MemHeapFreeBytes( )));
 #endif
+#if XASH_GAMECUBE
+	{ extern void GC_CardApplyPending( void ); GC_CardApplyPending(); }
+#endif
 
 	CL_InitStudioAPI();
 #if XASH_GAMECUBE

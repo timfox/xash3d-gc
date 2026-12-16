@@ -87,6 +87,24 @@ static qboolean gc_card_silent;           // gc_card_load silent: no result text
 static qboolean gc_card_unchanged;        // the last save found the same settings already on the card and wrote nothing
 static qboolean gc_card_format_allowed; // set only by a NEEDS_FORMAT answer, consumed by gc_card_format
 static unsigned char *gc_card_work;      // 40 KiB work area, held while mounted only
+/* saved values whose cvar does not exist yet (the client library registers sensitivity), by key index */
+static char gc_card_pending[8][32];
+
+/* Called after the client library has registered its cvars. */
+void GC_CardApplyPending( void )
+{
+	int i;
+
+	for( i = 0; i < gc_settings_key_count && i < 8; i++ )
+	{
+		convar_t *var;
+
+		if( !gc_card_pending[i][0] || !( var = Cvar_FindVar( gc_settings_keys[i] )))
+			continue;
+		Cvar_DirectSet( var, gc_card_pending[i] );
+		gc_card_pending[i][0] = 0;
+	}
+}
 
 extern void *GC_CardScratch( size_t size );
 static unsigned char *gc_card_scratch;   // set while the video staging buffer stands in for the heap
@@ -227,7 +245,9 @@ static gc_card_status_t GC_CardSave( void )
 	for( i = 0, n = 0; i < gc_settings_key_count && n < 8; i++ )
 	{
 		items[n].key = gc_settings_keys[i];
-		Q_strncpy( items[n].value, Cvar_VariableString( gc_settings_keys[i] ), sizeof( items[n].value ));
+		/* a loaded value still waiting for its cvar is kept, not dropped from the file */
+		Q_strncpy( items[n].value, Cvar_FindVar( gc_settings_keys[i] ) ? Cvar_VariableString( gc_settings_keys[i] )
+			: gc_card_pending[i], sizeof( items[n].value ));
 		/* one unstorable character must not make the packer refuse every setting */
 		GC_SettingsSanitize( items[n].value );
 		if( items[n].value[0] )
@@ -323,7 +343,19 @@ static gc_card_status_t GC_CardLoad( void )
 	if( n < 0 )
 		return GC_CARD_BAD_SAVE;
 	for( i = 0; i < n; i++ )
-		Cvar_DirectSet( Cvar_FindVar( items[i].key ), items[i].value );
+	{
+		convar_t *var = Cvar_FindVar( items[i].key );
+		int k;
+
+		if( var )
+		{
+			Cvar_DirectSet( var, items[i].value );
+			continue;
+		}
+		for( k = 0; k < gc_settings_key_count && k < 8; k++ )
+			if( !Q_strcmp( items[i].key, gc_settings_keys[k] ) && Q_strlen( items[i].value ) < sizeof( gc_card_pending[k] ))
+				Q_strncpy( gc_card_pending[k], items[i].value, sizeof( gc_card_pending[k] ));
+	}
 	return GC_CARD_OK;
 }
 
@@ -428,4 +460,5 @@ void GC_CardInit( void )
 void GC_CardInit( void ) {}
 void GC_CardStartupLoad( void ) {}
 void GC_CardWriteConfig_f( void ) {}
+void GC_CardApplyPending( void ) {}
 #endif
