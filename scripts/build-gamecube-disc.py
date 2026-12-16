@@ -2615,7 +2615,9 @@ def map_sky_names(source: Path) -> set[str]:
 	return names
 
 
-def build_sky_cmpr_overlays(source: Path, output: Path) -> list[tuple[str, Path]]:
+def build_sky_cmpr_overlays(
+	source: Path, output: Path, sky_names: set[str] | None = None,
+) -> list[tuple[str, Path]]:
 	"""Skyboxes as 128×128 GX CMPR sides (8 KiB each) in shallow media/.
 
 	Per-map lean discs stage media/sky_<name>*.cmp first (or gfx/env TGAs).
@@ -2626,7 +2628,7 @@ def build_sky_cmpr_overlays(source: Path, output: Path) -> list[tuple[str, Path]
 	media = output / "media"
 	media.mkdir(parents=True, exist_ok=True)
 	src_media = source / "media"
-	names = sorted(map_sky_names(source))
+	names = sorted(map_sky_names(source) if sky_names is None else sky_names)
 
 	# Prefer prebuilt CMPR (stage-lean-dod / sky cache) — no Pillow round-trip.
 	for name in names:
@@ -4408,6 +4410,14 @@ def stage_smoke_data(
 					break
 	if sky_faces:
 		print(f"  skyboxes: staged {sky_faces} map-selected GX CMPR face(s) ({', '.join(sorted(sky_names))})")
+	# A retail install has no prebuilt faces, only gfx/env images: bake those
+	# the same way the retail disc does, or the map draws the clear colour.
+	unbaked = {
+		name for name in sky_names
+		if not all((output / f"media/sky_{name}{s}.cmp").is_file() for s in GC_SKY_SUFFIXES)
+	}
+	if unbaked:
+		build_sky_cmpr_overlays(source, output, unbaked)
 
 	# Keep smoke probes on the same ARAM-backed world-texture path as retail.
 	# Without these derived packs, embedded BSP textures fall back to MEM1
