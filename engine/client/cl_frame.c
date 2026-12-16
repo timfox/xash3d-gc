@@ -626,7 +626,8 @@ void CL_ProcessPacket( frame_t *frame )
 		 * R_CreateDecalList called at pc=0 on c1a2 and c4a3) and the sound
 		 * hash (S_FindName DSIs). Found with a cached-interpreter Dolphin
 		 * write watch on ref.dllFuncs.R_SetupSky. */
-		if( state->number < 0 || state->number >= clgame.maxEntities )
+		if( state->number < 0 || state->number >= clgame.maxEntities
+			|| state->number >= CL_GCEdictCapacity( ))
 			continue;
 #endif
 

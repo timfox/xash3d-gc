@@ -1354,6 +1354,7 @@ static qboolean CL_GameCubeUseStaticGcmapBootstrapEdicts( int maxclients )
 #endif
 
 #if XASH_GAMECUBE
+static int cl_gc_edict_capacity;	// entries in clgame.entities as allocated
 static cl_entity_t *cl_gc_arena_entities;	// per-map table in the map arena
 static remap_info_t **cl_gc_arena_remaps;
 
@@ -1440,6 +1441,7 @@ void CL_GCLeaveMapArena( void )
 		memcpy( gc_gcmap_bootstrap_entities, cl_gc_arena_entities, sizeof( cl_entity_t ) * keep );
 		clgame.entities = gc_gcmap_bootstrap_entities;
 		clgame.maxEntities = keep;
+		cl_gc_edict_capacity = keep;
 		ref.dllFuncs.R_ProcessEntData( true, clgame.entities, clgame.maxEntities );
 	}
 	cls.packet_entities = gc_gcmap_bootstrap_packet_entities;
@@ -1571,7 +1573,18 @@ init_remaps:
 	}
 
 	ref.dllFuncs.R_ProcessEntData( true, clgame.entities, clgame.maxEntities );
+#if XASH_GAMECUBE
+	cl_gc_edict_capacity = clgame.entities ? clgame.maxEntities : 0;
+#endif
 }
+
+#if XASH_GAMECUBE
+/* Entities the current clgame.entities table really holds. */
+int CL_GCEdictCapacity( void )
+{
+	return clgame.entities ? cl_gc_edict_capacity : 0;
+}
+#endif
 
 void CL_FreeEdicts( void )
 {

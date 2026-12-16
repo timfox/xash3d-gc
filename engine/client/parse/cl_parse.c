@@ -1229,6 +1229,22 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
 	if( !cls.changelevel && !cls.changedemo )
 		CL_InitEdicts( cl.maxclients ); // re-arrange edicts
 #if XASH_GAMECUBE
+	else if( clgame.entities && clgame.maxEntities != CL_GCEdictCapacity( ))
+	{
+		/* svc_changing rebuilt the table with the previous map's count, and
+		 * the GameCube map route sizes maxEntities per map (server entity
+		 * count + headroom). Upstream never re-inits here because max_edicts
+		 * is fixed per game. Without this, a level change into a bigger map
+		 * left maxEntities above the table and CL_ProcessPacket wrote
+		 * cl_entity_t records past its end (c2a4 -> c2a4b called gameui's
+		 * pfnCreditsActive at pc=430e6000, a float). */
+		Con_Reportf( "Xash3D GameCube: client edicts resized for %s: table %d, map wants %d\n",
+			clgame.mapname, CL_GCEdictCapacity(), clgame.maxEntities );
+		CL_FreeEdicts();
+		CL_InitEdicts( cl.maxclients );
+	}
+#endif
+#if XASH_GAMECUBE
 	if( CL_GameCubeLocalMapRoute() || Sys_CheckParm( "-gcconnect" ))
 		Con_Reportf( "Xash3D GameCube: serverdata client edicts ready\n" );
 	if( Sys_CheckParm( "-gcconnect" ) && cl.worldmodel && clgame.entities )
