@@ -16520,7 +16520,7 @@ int GC_GXDrawIntroTrain( void )
 			if( ent->v.modelindex <= 0 || ent->v.modelindex >= MAX_MODELS )
 				continue;
 			precache = sv.model_precache[ent->v.modelindex];
-			if( !precache || Q_strcmp( precache, "*12" ))
+			if( !precache || Q_strcmp( precache, SV_GCIntroTramModel( )))
 				continue;
 			VectorSubtract( ent->v.origin, eye, delta );
 			d2 = DotProduct( delta, delta );

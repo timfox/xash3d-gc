@@ -1407,6 +1407,13 @@ void SV_QueueChangeLevel( const char *level, const char *landname )
 	// hold mapname to other place
 	Q_strncpy( mapname, level, sizeof( mapname ));
 	COM_StripExtension( mapname );
+#if XASH_GAMECUBE
+	{
+		void GC_SetIntroChangelevelTarget( const char *map, const char *landmark, qboolean arm );
+
+		GC_SetIntroChangelevelTarget( mapname, landname, false );
+	}
+#endif
 
 	if( !COM_StringEmptyOrNULL( landname ))
 		smooth = true;

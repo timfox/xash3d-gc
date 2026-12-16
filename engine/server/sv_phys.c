@@ -2017,6 +2017,20 @@ static qboolean SV_GCMapHasIntroTram( void )
 	return !Q_strnicmp( sv.name, "c0a0", 4 );
 }
 
+// the tram is one entity carried across the ride, but its brush index is per map
+const char *SV_GCIntroTramModel( void )
+{
+	return !Q_stricmp( sv.name, "c0a0a" ) ? "*24" : "*12";
+}
+
+// c0a0a's tram spawns further down the line; the ride enters that map at trainstop17
+static const char *SV_GCIntroTramStart( edict_t *ent )
+{
+	if( !Q_stricmp( sv.name, "c0a0a" ))
+		return "trainstop17";
+	return SV_GetString( ent->v.target );
+}
+
 static qboolean SV_GCIsIntroTrackTrain( edict_t *ent )
 {
 	const char *precache;
@@ -2029,7 +2043,7 @@ static qboolean SV_GCIsIntroTrackTrain( edict_t *ent )
 	/* c0a0 also contains the freight truck (*6), a func_tracktrain whose
 	 * target is flatbedstart. Following the first classname match drove that
 	 * vehicle along the intro tram route while the player stayed on *12. */
-	return ( precache && !Q_strcmp( precache, "*12" ));
+	return ( precache && !Q_strcmp( precache, SV_GCIntroTramModel( )));
 }
 
 /*
@@ -2075,12 +2089,12 @@ void SV_GCPlaceNewGameTrackTrains( void )
 			&& ent->v.modelindex > 0 && ent->v.modelindex < MAX_MODELS )
 		{
 			precache = sv.model_precache[ent->v.modelindex];
-			if( precache && !Q_strcmp( precache, "*12" ))
+			if( precache && !Q_strcmp( precache, SV_GCIntroTramModel( )))
 				is_tram = true;
 		}
 		if( !is_tram )
 			continue;
-		targ = SV_GetString( ent->v.target );
+		targ = SV_GCIntroTramStart( ent );
 		if( targ && targ[0] )
 		{
 			for( pe = first_world; pe < svgame.numEntities; pe++ )
@@ -2165,7 +2179,7 @@ void SV_GCPlaceNewGameTrackTrains( void )
 			if( t->v.modelindex <= 0 || t->v.modelindex >= MAX_MODELS )
 				continue;
 			precache = sv.model_precache[t->v.modelindex];
-			if( !precache || Q_strcmp( precache, "*12" ))
+			if( !precache || Q_strcmp( precache, SV_GCIntroTramModel( )))
 				continue;
 			if( fabs( t->v.origin[0] ) > 64.0f
 				|| fabs( t->v.origin[1] ) > 64.0f
@@ -2182,6 +2196,17 @@ void SV_GCPlaceNewGameTrackTrains( void )
 		}
 	}
 	Con_Reportf( "Xash3D GameCube: G277 train=%d (G278 path-follow)\n", found );
+}
+
+// c0a0's trigger_changelevel to c0a0a lies across the track just before trainstop17
+static qboolean gc_intro_exit_reached;
+
+qboolean SV_GCIntroRideTakeExit( void )
+{
+	qboolean reached = gc_intro_exit_reached;
+
+	gc_intro_exit_reached = false;
+	return reached;
 }
 
 /*
@@ -2256,7 +2281,7 @@ void SV_GCStepIntroTrain( void )
 					|| ent->v.modelindex <= 0 || ent->v.modelindex >= MAX_MODELS )
 					continue;
 				precache = sv.model_precache[ent->v.modelindex];
-				if( !precache || Q_strcmp( precache, "*12" ))
+				if( !precache || Q_strcmp( precache, SV_GCIntroTramModel( )))
 					continue;
 				if( !menu_train_probe_logged )
 				{
@@ -2277,7 +2302,7 @@ void SV_GCStepIntroTrain( void )
 					NUM_FOR_EDICT( ent ), SV_ClassName( ent ), (int)ent->v.movetype,
 					SV_GetString( ent->v.target ), ent->v.origin[0], ent->v.origin[1], ent->v.origin[2] );
 			}
-			targ = SV_GetString( ent->v.target );
+			targ = SV_GCIntroTramStart( ent );
 			if( !targ || !targ[0] )
 				targ = ( Sys_CheckParm( "-gcmenuplaystart" ) && !Q_stricmp( sv.name, "c0a0" ))
 					? "trainstop1" : NULL;
@@ -2366,6 +2391,8 @@ void SV_GCStepIntroTrain( void )
 
 		VectorCopy( dest, train->v.origin );
 		node_name = SV_GetString( path->v.targetname );
+		if( node_name && !Q_strcmp( node_name, "trainstop17" ) && !Q_stricmp( sv.name, "c0a0" ))
+			gc_intro_exit_reached = true;
 		next_name = SV_GetString( path->v.target );
 		if( next_name && next_name[0] )
 		{

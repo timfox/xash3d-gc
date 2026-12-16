@@ -542,6 +542,9 @@ void SV_FreeOldEntities( void );
 #if XASH_GAMECUBE
 void SV_GCPlaceNewGameTrackTrains( void );
 void SV_GCStepIntroTrain( void );
+void SV_GCPlaceNewGameTrackTrains( void );
+const char *SV_GCIntroTramModel( void );
+qboolean SV_GCIntroRideTakeExit( void );
 #endif
 
 //

@@ -85,7 +85,7 @@ edict_t *SV_GCFindIntroTrain( void )
 			|| ent->v.modelindex >= MAX_MODELS )
 			continue;
 		model = sv.model_precache[ent->v.modelindex];
-		if( model && !Q_strcmp( model, "*12" ))
+		if( model && !Q_strcmp( model, SV_GCIntroTramModel( )))
 			return ent;
 	}
 	return NULL;

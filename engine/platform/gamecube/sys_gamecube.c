@@ -2539,6 +2539,33 @@ int GCube_GetArgv( int in_argc, char **in_argv, char ***out_argv )
 	return fake_argc;
 }
 
+/*
+The memory-safe level change paths are selected by -gcchangelevel. A New Game
+disc boots without it; the intro ride adds it when the tram reaches the exit,
+and every later level change renames the destination.
+*/
+static char gc_intro_cl_map[32];
+static char gc_intro_cl_landmark[32];
+
+void GC_SetIntroChangelevelTarget( const char *map, const char *landmark, qboolean arm )
+{
+#if XASH_GAMECUBE
+	if( !gc_intro_cl_map[0] )
+	{
+		if( !arm || (void *)host.argv != (void *)gc_argv || Sys_CheckParm( "-gcchangelevel" )
+			|| host.argc + 4 > (int)( sizeof( gc_argv ) / sizeof( gc_argv[0] )))
+			return;
+		gc_argv[host.argc] = "-gcchangelevel";
+		gc_argv[host.argc + 1] = gc_intro_cl_map;
+		gc_argv[host.argc + 2] = "-gclandmark";
+		gc_argv[host.argc + 3] = gc_intro_cl_landmark;
+		host.argc += 4;
+	}
+	Q_strncpy( gc_intro_cl_map, map, sizeof( gc_intro_cl_map ));
+	Q_strncpy( gc_intro_cl_landmark, landmark ? landmark : "", sizeof( gc_intro_cl_landmark ));
+#endif
+}
+
 void GCube_Shutdown( void )
 {
 #if XASH_GAMECUBE
