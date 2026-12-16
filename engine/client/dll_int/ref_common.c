@@ -711,6 +711,56 @@ static void R_CreateBuiltinTextures( void )
 	ref.dllFuncs.GL_CreateTexture( REF_BLACK_TEXTURE, 4, 4, data4x4, 0 );
 }
 
+#if XASH_GAMECUBE
+/*
+ * Ref guard (diagnostic, 2026-12-16). ref.dllFuncs.R_SetupSky (c1a2, from
+ * CL_ParseMovevars) and R_CreateDecalList (c4a3, SaveClientState) read NULL
+ * a while after the renderer filled them; the DMA guard saw no ARAM or DVD
+ * read land on ref. Keep a shadow of dllFuncs and compare it at every
+ * watchdog mark and host frame: the first stage that sees a change names
+ * the window the write happened in. Logs the changed words and the 64
+ * bytes before ref (the lean sky buffer's tail). At most 4 reports.
+ */
+static ref_interface_t gc_ref_shadow;
+static qboolean gc_ref_shadow_armed;
+static int gc_ref_guard_reports;
+
+void GC_RefGuardArm( void )
+{
+	gc_ref_shadow = ref.dllFuncs;
+	gc_ref_shadow_armed = true;
+}
+
+void GC_RefGuardCheck( const char *stage )
+{
+	const uint32_t *now = (const uint32_t *)&ref.dllFuncs;
+	const uint32_t *was = (const uint32_t *)&gc_ref_shadow;
+	const uint32_t *before = (const uint32_t *)((const byte *)&ref - 64 );
+	const int words = (int)( sizeof( ref.dllFuncs ) / sizeof( uint32_t ));
+	int i, shown = 0;
+
+	if( !gc_ref_shadow_armed || gc_ref_guard_reports >= 4
+		|| !memcmp( &gc_ref_shadow, &ref.dllFuncs, sizeof( gc_ref_shadow )))
+		return;
+	gc_ref_guard_reports++;
+	Con_Printf( S_ERROR "Xash3D GameCube: ref guard dllFuncs changed at=%s frame=%u ref=%p\n",
+		stage ? stage : "?", (unsigned)host.framecount, (void *)&ref );
+	for( i = 0; i < words && shown < 24; i++ )
+	{
+		if( now[i] == was[i] )
+			continue;
+		shown++;
+		Con_Printf( "Xash3D GameCube: ref guard dllFuncs+%03x %08x -> %08x\n",
+			i * 4, (unsigned)was[i], (unsigned)now[i] );
+	}
+	for( i = 0; i < 16; i += 8 )
+		Con_Printf( "Xash3D GameCube: ref-%02x %08x %08x %08x %08x %08x %08x %08x %08x\n", 64 - i * 4,
+			before[i], before[i+1], before[i+2], before[i+3],
+			before[i+4], before[i+5], before[i+6], before[i+7] );
+	gc_ref_shadow = ref.dllFuncs; /* re-arm: report the next change too */
+}
+#endif
+
 static qboolean R_LoadProgs( const char *name )
 {
 	static ref_api_t gpEngfuncs;
@@ -753,6 +803,7 @@ static qboolean R_LoadProgs( const char *name )
 		extern void GC_DmaGuardRegister( const void *p, size_t size, const char *name );
 		GC_DmaGuardRegister( &ref, sizeof( ref ), "ref" );
 	}
+	GC_RefGuardArm();
 	Con_Reportf( "Xash3D GameCube: REF_GX static GetRefAPI retail Flipper policy=on soft=%d capture=%d\n",
 		Sys_CheckParm( "-gcsoftworld" ) ? 1 : 0,
 		GC_IsCaptureDiagnostics() ? 1 : 0 );
