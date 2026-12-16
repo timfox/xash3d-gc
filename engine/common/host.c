@@ -807,6 +807,31 @@ void Host_Frame( double time )
 		GC_FrameHeartbeat();
 		GC_WatchdogHostFrame();
 	}
+	/* Connect heartbeat (diagnostic, 2026-12-16). Five changelevel rides go
+	 * silent right after "serverdata spawn shortcut queued" and the watchdog
+	 * never reports. Tell a running host waiting on a lost spawn/signon from
+	 * a dead CPU: every ~5 s while the client is between connect and active,
+	 * log both sides' states. At most 24 beats per connect. */
+	{
+		static unsigned connect_frames, connect_beats;
+
+		if( cls.state > ca_disconnected && cls.state < ca_active )
+		{
+			if( ++connect_frames % 300 == 0 && connect_beats < 24 )
+			{
+				connect_beats++;
+				Con_Reportf( "Xash3D GameCube: connect heartbeat n=%u cls.state=%d signon=%d servercount=%d sv.state=%d sv.spawncount=%d cl0.state=%d cl0.out=%d heap_free=%u\n",
+					connect_frames, cls.state, cls.signon, cl.servercount, sv.state, svs.spawncount,
+					svs.clients ? svs.clients[0].state : -1,
+					MSG_GetNumBytesWritten( &cls.netchan.message ),
+					(unsigned)GC_MemHeapFreeBytes( ));
+			}
+		}
+		else
+		{
+			connect_frames = connect_beats = 0;
+		}
+	}
 #endif
 	if( host.framecount == 0 )
 		Con_DPrintf( "Time to first frame: %.3f seconds\n", t1 - host.starttime );
