@@ -691,6 +691,22 @@ qboolean COM_GCFilmReserveRelease( const char *for_what )
 	Con_Reportf( S_WARN "Xash3D GameCube: film file reserve let go for %s\n", for_what );
 	return true;
 }
+
+/* Lend the reserve to a load the capture cannot do without (the film's
+ * fireball and smoke sprites): let it go when the heap is short of `need`
+ * and the reserve would cover the gap. The next shot's camera load takes it
+ * back once the heap has room again. dod_kalt Christmas Reels on 0e82e3939
+ * ran with heap 10 KiB and the reserve held, and explode1.spr (70 KiB) and
+ * steam1.spr never loaded: no fireballs or smoke in any shot. */
+qboolean COM_GCFilmReserveLend( size_t need, const char *for_what )
+{
+	extern size_t GC_MemHeapFreeBytes( void );
+	const size_t heap = GC_MemHeapFreeBytes();
+
+	if( !com_gc_film_reserve || heap >= need || heap + GC_FILM_RESERVE_BYTES < need )
+		return false;
+	return COM_GCFilmReserveRelease( for_what );
+}
 #endif
 
 /*
