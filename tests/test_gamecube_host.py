@@ -391,6 +391,13 @@ probe_collect_exit_status "$child"
 		fatal = vid.split("void GC_DrawFatalBreadcrumb", 1)[1].split("GC_BlitSoftwareBufferScaled( panel", 1)[0]
 		self.assertIn("gc_budget_probe_active = false;", fatal)
 		self.assertIn("gc_newgame_world_ready = false;", fatal)
+		# Nor a text panel (network notice), which hands both flags back afterwards.
+		panel = vid.split("static void GC_PresentTextPanel", 1)[1].split("\n}\n", 1)[0]
+		before_blit, after_blit = panel.split("GC_BlitSoftwareBufferScaled(", 1)
+		self.assertIn("gc_budget_probe_active = false;", before_blit)
+		self.assertIn("gc_newgame_world_ready = false;", before_blit)
+		self.assertIn("gc_budget_probe_active = probe_active;", after_blit)
+		self.assertIn("gc_newgame_world_ready = world_ready;", after_blit)
 		# The tram stage must not go through the probe's neutral-chroma blit.
 		color = vid.split("static qboolean GC_BlitTramStageColor", 1)[1].split("static void GC_PresentBuffer", 1)[0]
 		self.assertIn("GC_RGBPairToYUYVFull( p, p )", color)

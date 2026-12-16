@@ -13237,6 +13237,8 @@ static void GC_PresentTextPanel( void *target_xfb, unsigned short fill,
 	int row, col;
 	int row_pairs;
 	size_t xfb_size;
+	const qboolean probe_active = gc_budget_probe_active;
+	const qboolean world_ready = gc_newgame_world_ready;
 
 	for( row = 0; row < stage_h; row++ )
 	{
@@ -13252,8 +13254,14 @@ static void GC_PresentTextPanel( void *target_xfb, unsigned short fill,
 	row_pairs = rmode->fbWidth / 2;
 	if( row_pairs <= 0 )
 		row_pairs = 1;
+	/* One-off panel: convert in full. The budget probe and New Game presents
+	 * use neutral chroma, and they keep it after this returns. */
+	gc_budget_probe_active = false;
+	gc_newgame_world_ready = false;
 	GC_BlitSoftwareBufferScaled( gc_early_xfb_stage, stage_w, stage_h, stage_w,
 		xfb_dst, rmode->fbWidth, rmode->xfbHeight, row_pairs );
+	gc_budget_probe_active = probe_active;
+	gc_newgame_world_ready = world_ready;
 	xfb_size = (size_t)rmode->fbWidth * (size_t)rmode->xfbHeight * sizeof( unsigned short );
 	DCFlushRange( MEM_K1_TO_K0( target_xfb ), (u32)xfb_size );
 	VIDEO_SetNextFramebuffer( target_xfb );
