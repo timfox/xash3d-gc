@@ -155,10 +155,6 @@ static bool GCube_DVDReadSectors( sec_t sector, sec_t count, void *buffer )
 		u8 *o = output + i * 0x800;
 		int attempt, wait = 0;
 		bool rc = false;
-		{
-			extern void GC_DmaGuardCheck( const char *what, u32 aram, const void *buf, unsigned int len, void *caller );
-			GC_DmaGuardCheck( "dvd->mem1", (u32)( sector + i ), o, 0x800, __builtin_return_address( 0 ));
-		}
 
 		for( attempt = 0; attempt < 2; attempt++ )
 		{

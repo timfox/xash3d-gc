@@ -125,8 +125,6 @@ qboolean GC_StageMapHotLumps( const void *bsp, size_t bsp_size );
 qboolean GC_MapHotLumpRead( int lump, size_t offset, void *dst, size_t size );
 qboolean GC_MapHotLumpReadPointer( const void *source, void *dst, size_t size );
 void GC_AramTransfer( unsigned int aram, void *buf, unsigned int len, qboolean write );
-/* Diagnostic: report ARAM->MEM1 DMA that is misaligned or lands on a registered range. */
-void GC_DmaGuardRegister( const void *p, size_t size, const char *name );
 void GC_AramCopy( unsigned int aram, void *buf, unsigned int len, qboolean write );
 void GC_PrefetchMenuIdle( void );
 /* Reuse the session-owned ARAM window without allocating another block. */

@@ -286,30 +286,6 @@ static void GC_SaveRestoreSetDataBase( SAVERESTOREDATA *pSaveData )
 #endif // XASH_GAMECUBE
 
 #if XASH_GAMECUBE
-/* Diagnostic (2026-12-15): c4a3's transition save panicked at pc=0 calling
- * ref.dllFuncs.R_CreateDecalList, which was valid in c4a3 gameplay, and
- * c1a2 found floats over s_knownSfx[1].cache: something stomps BSS. Log
- * the first save step where the pointer changed, with the words around it. */
-static void GC_SaveRefCheck( const char *stage )
-{
-	static void *good;
-	static qboolean reported;
-	void *p = (void *)ref.dllFuncs.R_CreateDecalList;
-	const uint32_t *w = (const uint32_t *)&ref;
-	int i;
-
-	if( !good && p )
-		good = p;
-	if(( p && p == good ) || reported )
-		return;
-	reported = true;
-	Con_Printf( S_ERROR "Xash3D GameCube: ref.dllFuncs.R_CreateDecalList changed at=%s %p -> %p (ref=%p)\n",
-		stage, good, p, (void *)&ref );
-	for( i = 0; i < 48; i += 8 )
-		Con_Printf( "Xash3D GameCube: ref+%03x %08x %08x %08x %08x %08x %08x %08x %08x\n", i * 4,
-			w[i], w[i+1], w[i+2], w[i+3], w[i+4], w[i+5], w[i+6], w[i+7] );
-}
-
 static inline void SV_SaveSeekEntity( SAVERESTOREDATA *pSaveData, const ENTITYTABLE *pTable )
 {
 	if( gc_sw.mode == 2 )
@@ -1836,14 +1812,8 @@ static qboolean SaveClientState( SAVERESTOREDATA *pSaveData, const char *level, 
 	SAVE_CLIENT	header = { 0 };
 	file_t		*pFile;
 
-#if XASH_GAMECUBE
-	GC_SaveRefCheck( "client state begin" );
-#endif
 	// clearing the saving buffer to reuse
 	SaveClear( pSaveData );
-#if XASH_GAMECUBE
-	GC_SaveRefCheck( "client state cleared" );
-#endif
 
 	header.entityCount = sv.num_static_entities;
 
@@ -1873,17 +1843,6 @@ static qboolean SaveClientState( SAVERESTOREDATA *pSaveData, const char *level, 
 				decalList = (decallist_t *)Mem_Calloc( host.mempool, decalBytes );
 		}
 
-#if XASH_GAMECUBE
-		GC_SaveRefCheck( "decal list" );
-		/* Temporary crash guard while the BSS stomp above is found: a lost
-		 * decal list beats a dead transition. Logged loudly, not retail. */
-		if( !ref.dllFuncs.R_CreateDecalList )
-		{
-			Con_Printf( S_ERROR "Xash3D GameCube: R_CreateDecalList is NULL, decals not carried over\n" );
-			header.decalCount = 0;
-		}
-		else
-#endif
 		header.decalCount = ref.dllFuncs.R_CreateDecalList( decalList );
 
 		if( !changelevel ) // sounds won't going across transition
@@ -2170,7 +2129,6 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 		return NULL;
 
 #if XASH_GAMECUBE
-	GC_SaveRefCheck( "save begin" );
 	/* Transition save: the largest contiguous block MEM1 has right now. */
 	if( GC_MenuRunsServer( ))
 	{
@@ -2313,9 +2271,6 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 	}
 #endif
 
-#if XASH_GAMECUBE
-	GC_SaveRefCheck( "entities saved" );
-#endif
 	// Write entity table
 	pTableData = pSaveData->pCurrentData;
 
@@ -2362,9 +2317,6 @@ static SAVERESTOREDATA *SaveGameState( int changelevel )
 		name, dataSize, tableSize, pSaveData->tokenCount, pSaveData->tokenSize, pSaveData->bufferSize );
 #endif
 	FS_Close( pFile );
-#if XASH_GAMECUBE
-	GC_SaveRefCheck( "file written" );
-#endif
 
 	if( !EntityPatchWrite( pSaveData, sv.name ))
 	{

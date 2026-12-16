@@ -1283,16 +1283,6 @@ void S_InitSounds( void )
 	s_gcmapSoundSkips = 0;
 	s_gc_sfx_lru_clock = 0;
 	memset( s_gc_lru, 0, sizeof( s_gc_lru ));
-	{
-		extern void GC_DmaGuardRegister( const void *p, size_t size, const char *name );
-		static qboolean guarded;
-
-		if( !guarded )
-		{
-			guarded = true;
-			GC_DmaGuardRegister( s_knownSfx, sizeof( s_knownSfx[0] ) * 4, "s_knownSfx[0..3]" );
-		}
-	}
 #endif
 	// create unused 0-entry
 	Q_strncpy( s_knownSfx->name, "*default", sizeof( s_knownSfx->name ));

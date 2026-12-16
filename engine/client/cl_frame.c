@@ -616,6 +616,20 @@ void CL_ProcessPacket( frame_t *frame )
 		state->messagenum = cl.parsecount;
 		state->msg_time = cl.mtime[0];
 
+#if XASH_GAMECUBE
+		/* CL_DeltaEntity keeps states numbered past clgame.maxEntities in
+		 * the frame so the next delta lines up, but there is no cl_entity_t
+		 * for them. Indexing the table with them wrote whole cl_entity_t
+		 * records past its end: on the direct-map route (2-entity table in
+		 * the 460-slot static block) entities 460..530 of c1a2 overwrote
+		 * BSS after it, including ref.dllFuncs (R_SetupSky /
+		 * R_CreateDecalList called at pc=0 on c1a2 and c4a3) and the sound
+		 * hash (S_FindName DSIs). Found with a cached-interpreter Dolphin
+		 * write watch on ref.dllFuncs.R_SetupSky. */
+		if( state->number < 0 || state->number >= clgame.maxEntities )
+			continue;
+#endif
+
 		// mark all the players
 		cl_entity_t *ent = &clgame.entities[state->number];
 		ent->player = CL_IsPlayerIndex( state->number );
@@ -3806,7 +3820,11 @@ static void CL_GCDumpStudioEntities( frame_t *frame )
 	for( i = 0; i < frame->num_entities && n < 24; i++ )
 	{
 		const entity_state_t *st = &cls.packet_entities[( frame->first_entity + i ) % cls.num_client_entities];
-		cl_entity_t *e = CL_EDICT_NUM( st->number );
+		cl_entity_t *e;
+
+		if( st->number < 0 || st->number >= clgame.maxEntities )
+			continue; /* kept for delta only; no client entity (CL_DeltaEntity) */
+		e = CL_EDICT_NUM( st->number );
 		model_t *mod = CL_ModelHandle( st->modelindex );
 		unsigned draws;
 

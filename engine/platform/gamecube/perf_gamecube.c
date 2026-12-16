@@ -41,11 +41,8 @@ static u8 gc_watchdog_stack[GC_WATCHDOG_STACK_SIZE] __attribute__(( aligned( 32 
 
 static void GC_WatchdogStart( void );
 
-void GC_RefGuardCheck( const char *stage ); /* ref_common.c, diagnostic */
-
 void GC_WatchdogMark( const char *stage )
 {
-	GC_RefGuardCheck( stage );
 	GC_ProfMark( stage );
 	gc_watchdog_stage = stage;
 	if( gc_mem_watch_hot )
@@ -68,7 +65,6 @@ void GC_WatchdogHostFrame( void )
  * stalled loop keeps calling must not hide the stall. */
 void GC_WatchdogStage( const char *stage )
 {
-	GC_RefGuardCheck( stage );
 	GC_ProfMark( stage );
 	gc_watchdog_stage = stage;
 	if( gc_mem_watch_hot )
