@@ -1005,6 +1005,31 @@ void *__wrap_calloc( size_t nmemb, size_t size )
 	return p;
 }
 
+/* Linked with -Wl,--wrap=_calloc_r.  newlib formats %f through _dtoa_r, whose
+ * bignums come from _Balloc -> _calloc_r (past the wraps above) and are
+ * asserted non-NULL: with the heap used up (c0a0 New Game leaves 32 bytes) the
+ * next log line with a float in it aborted the game.  A refused bignum comes
+ * from this reserve.  Only _Balloc is served: newlib keeps those blocks on its
+ * own free list and never hands them to free(). */
+struct _reent;
+void *__real__calloc_r( struct _reent *reent, size_t nmemb, size_t size );
+extern void _Balloc( void );
+
+void *__wrap__calloc_r( struct _reent *reent, size_t nmemb, size_t size )
+{
+	static uint32_t pool[192];
+	static size_t used;
+	const uintptr_t from = (uintptr_t)__builtin_return_address( 0 ) - (uintptr_t)_Balloc;
+	void *p = __real__calloc_r( reent, nmemb, size );
+	const size_t words = ( nmemb * size + 3 ) / 4;
+
+	if( p || from >= 0x100 || words > sizeof( pool ) / sizeof( pool[0] ) - used )
+		return p;
+	p = &pool[used];	/* BSS, never reused: already zero */
+	used += words;
+	return p;
+}
+
 void *__real_memalign( size_t align, size_t size );
 
 void *__wrap_memalign( size_t align, size_t size )
