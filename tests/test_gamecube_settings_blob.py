@@ -45,3 +45,13 @@ def test_saved_settings_load_between_configs_and_command_line():
 	src = (Path(__file__).resolve().parents[1] / "engine/common/host.c").read_text()
 	load = src.index("GC_CardStartupLoad();")
 	assert src.index('Cbuf_AddText( "exec config.cfg\\n" );') < load < src.index("Cbuf_ExecStuffCmds();\t// execute stuffcmds (commandline)")
+
+
+def test_options_close_saves_to_the_memory_card():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    host = (root / "engine/common/host.c").read_text()
+    card = (root / "engine/platform/gamecube/card_gamecube.c").read_text()
+    assert 'Cmd_AddRestrictedCommand( "host_writeconfig", GC_CardWriteConfig_f' in host
+    save = card[card.index("static gc_card_status_t GC_CardSave( void )"):card.index("static gc_card_status_t GC_CardLoad( void )")]
+    assert save.index("if( gc_card_unchanged )") < save.index("CARD_Write(")

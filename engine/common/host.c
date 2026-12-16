@@ -1546,7 +1546,11 @@ static void Host_InitCommon( int argc, char **argv, const char *progname, qboole
 	if( GCube_HasPersistentWritableStorage( ))
 		Cmd_AddRestrictedCommand( "host_writeconfig", Host_WriteConfig, "save current configuration" );
 	else
-		Con_Reportf( "host_writeconfig: disabled (no writable storage, using read-only disc)\n" );
+	{
+		extern void GC_CardWriteConfig_f( void );
+		Con_Reportf( "host_writeconfig: disabled for files (read-only disc), saving to the memory card\n" );
+		Cmd_AddRestrictedCommand( "host_writeconfig", GC_CardWriteConfig_f, "save name and settings to the memory card" );
+	}
 #else
 	Cmd_AddRestrictedCommand( "host_writeconfig", Host_WriteConfig, "save current configuration" );
 #endif

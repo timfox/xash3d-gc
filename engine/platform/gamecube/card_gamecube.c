@@ -84,6 +84,7 @@ static const char *const gc_card_text[] =
 static CVAR_DEFINE_AUTO( gc_card_status, "", FCVAR_READ_ONLY, "memory card: result of the last save / load" );
 static CVAR_DEFINE_AUTO( gc_ach, "", 0, "DoD achievement progress as hex (written by the game DLL, saved with the settings)" );
 static qboolean gc_card_silent;           // gc_card_load silent: no result text for "no card" / "no file" (start-up load)
+static qboolean gc_card_unchanged;        // the last save found the same settings already on the card and wrote nothing
 static qboolean gc_card_format_allowed; // set only by a NEEDS_FORMAT answer, consumed by gc_card_format
 static unsigned char *gc_card_work;      // 40 KiB work area, held while mounted only
 
@@ -220,6 +221,7 @@ static gc_card_status_t GC_CardSave( void )
 	gc_card_status_t st = GC_CardMount();
 	s32 ret;
 
+	gc_card_unchanged = false;
 	if( st != GC_CARD_OK )
 		return st;
 	for( i = 0, n = 0; i < gc_settings_key_count && n < 8; i++ )
@@ -242,6 +244,19 @@ static gc_card_status_t GC_CardSave( void )
 	{
 		GC_CardUnmount();
 		return GC_CARD_ERROR;
+	}
+	/* every Options page saves when it closes: do not wear the card when nothing changed */
+	if( CARD_Open( CARD_SLOTA, GC_CARD_FILE, &file ) == CARD_ERROR_READY )
+	{
+		gc_card_unchanged = CARD_Read( &file, sector, sect_size, 0 ) == CARD_ERROR_READY
+			&& !memcmp( sector + GC_CARD_OFF_BLOB, blob, (size_t)len );
+		CARD_Close( &file );
+		if( gc_card_unchanged )
+		{
+			GC_CardFreeSector( sector );
+			GC_CardUnmount();
+			return GC_CARD_OK;
+		}
 	}
 	memset( sector, 0, sect_size );
 	memcpy( sector + GC_CARD_OFF_BLOB, blob, (size_t)len );
@@ -329,7 +344,15 @@ static void GC_CardSave_f( void )
 	const gc_card_status_t st = GC_CardSave();
 
 	gc_card_format_allowed = st == GC_CARD_NEEDS_FORMAT;
-	GC_CardResult( st, "saved" );
+	GC_CardResult( st, gc_card_unchanged ? "already saved" : "saved" );
+}
+
+/* host_writeconfig on a read-only disc: the Options pages send it when they close. */
+void GC_CardWriteConfig_f( void )
+{
+	if( Sys_CheckParm( "-nowriteconfig" ) || !Cmd_Exists( "gc_card_save" ))
+		return;
+	GC_CardSave_f();
 }
 
 static void GC_CardLoad_f( void )
@@ -404,4 +427,5 @@ void GC_CardInit( void )
 #else
 void GC_CardInit( void ) {}
 void GC_CardStartupLoad( void ) {}
+void GC_CardWriteConfig_f( void ) {}
 #endif
