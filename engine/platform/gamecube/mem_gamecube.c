@@ -492,7 +492,10 @@ typedef struct gc_boot_blk_s
  * from a bump zone at the TOP of the pad, so whatever is still live at the
  * first map load pins only the top of the pad (the map-load arena ends at the
  * pad's end) instead of the whole of it. */
-#define GC_BOOT_SMALL_ZONE ( 256u * 1024u )
+/* New Game brings the client library up before the first map load, on top of
+ * everything boot already put here: 256 KiB ran out during InitInput.  The
+ * size is a ceiling, only the used part is pinned. */
+#define GC_BOOT_SMALL_ZONE ( 384u * 1024u )
 #define GC_BOOT_SMALL_MAX ( 32u * 1024u )	/* largest block the zone serves */
 
 static byte *gc_boot_base;
@@ -520,7 +523,7 @@ static qboolean GC_BootArenaInit( void )
 		return false;
 	}
 	gc_boot_large_cap = gc_boot_cap;
-	if( gc_boot_cap > 4u * GC_BOOT_SMALL_ZONE )
+	if( gc_boot_cap > 1024u * 1024u )
 	{
 		gc_boot_large_cap = gc_boot_cap - GC_BOOT_SMALL_ZONE;
 		gc_boot_small_top = gc_boot_small_low = gc_boot_base + gc_boot_cap;
