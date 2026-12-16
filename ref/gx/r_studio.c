@@ -3321,18 +3321,30 @@ static void R_StudioDrawPoints( void )
 			int c;
 
 			VectorSet( at, pv[v][0], pv[v][1], pv[v][2] + 8.0f );
-			float lum;
-
 			if( !R_GXLightGridSample( at, rgb ))
-				rgb[0] = rgb[1] = rgb[2] = 200;
-			// brightness only: the grid's hue made shaded snow green and snow at wall feet and on the
-			// skirts lavender (dod_kalt v16). Snow takes the colour of r_snow_color, lit by how bright
-			// the spot is, with a floor so shade reads as grey snow, not mud.
-			lum = 0.30f * rgb[0] + 0.59f * rgb[1] + 0.11f * rgb[2];
-			lum = Q_max( lum, 110.0f ) / 255.0f;
-			if( lum > 1.0f ) lum = 1.0f;
+				rgb[0] = rgb[1] = rgb[2] = 128;
+			// the world's snow cover is r_snow_color times the lightmap at 2x
+			// overbright (shaded street 231,233,200 on dod_kalt); the snowpack
+			// lit by the bare grid sample came out darker and cooler beside it,
+			// a lavender strip at the wall feet (v17d 186,190,189).
 			for( c = 0; c < 3; c++ )
-				g_studio.lightvalues[v][c] = lum * ( sc[c] / 255.0f );
+			{
+				float l = Q_max( rgb[c], 60 ) * 2.0f / 255.0f;
+
+				g_studio.lightvalues[v][c] = Q_min( l, 1.0f ) * ( sc[c] / 255.0f );
+			}
+		}
+		{
+			static int snow_lv_logs;
+
+			if( snow_lv_logs < 4 && m_pSubModel->numverts > 2 )
+			{
+				const float *a = g_studio.lightvalues[0], *b = g_studio.lightvalues[m_pSubModel->numverts / 2];
+
+				snow_lv_logs++;
+				gEngfuncs.Con_Reportf( "Xash3D GameCube: snowpack light %d verts lv0=(%.2f,%.2f,%.2f) lvm=(%.2f,%.2f,%.2f)\n",
+					m_pSubModel->numverts, a[0], a[1], a[2], b[0], b[1], b[2] );
+			}
 		}
 	}
 #endif
