@@ -312,6 +312,18 @@ static gc_card_status_t GC_CardLoad( void )
 	return GC_CARD_OK;
 }
 
+/* Called once by the host after the startup configs and before the command line, so saved settings replace the
+ * config defaults and an explicit +set still wins. */
+void GC_CardStartupLoad( void )
+{
+	static qboolean done;
+
+	if( done || !Cmd_Exists( "gc_card_load" ))
+		return;
+	done = true;
+	Cmd_ExecuteString( "gc_card_load silent" );
+}
+
 static void GC_CardSave_f( void )
 {
 	const gc_card_status_t st = GC_CardSave();
@@ -391,4 +403,5 @@ void GC_CardInit( void )
 }
 #else
 void GC_CardInit( void ) {}
+void GC_CardStartupLoad( void ) {}
 #endif

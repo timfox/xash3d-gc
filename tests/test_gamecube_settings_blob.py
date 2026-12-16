@@ -38,3 +38,10 @@ def test_card_work_area_outlives_the_mount():
 	assert broken < mount.index("GC_CardUnmount();", broken) < mount.index("return GC_CARD_NEEDS_FORMAT", broken)
 	fmt = src[src.index("static void GC_CardFormat_f"):src.index("void GC_CardInit( void )")]
 	assert fmt.index("GC_CardMountEx( true )") < fmt.index("CARD_Format(") < fmt.index("GC_CardUnmount();\n\tst =")
+
+
+def test_saved_settings_load_between_configs_and_command_line():
+	"""Saved settings replace config.cfg values, and an explicit +set still wins."""
+	src = (Path(__file__).resolve().parents[1] / "engine/common/host.c").read_text()
+	load = src.index("GC_CardStartupLoad();")
+	assert src.index('Cbuf_AddText( "exec config.cfg\\n" );') < load < src.index("Cbuf_ExecStuffCmds();\t// execute stuffcmds (commandline)")

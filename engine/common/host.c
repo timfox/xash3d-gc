@@ -1853,6 +1853,11 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
 
 		host.change_game = false;	// done
 #if XASH_GAMECUBE
+		if( host.type == HOST_NORMAL )
+		{
+			extern void GC_CardStartupLoad( void );
+			GC_CardStartupLoad();
+		}
 		Con_Reportf( "Xash3D GameCube: stuffcmds begin\n" );
 #endif
 		Cbuf_ExecStuffCmds();	// execute stuffcmds (commandline)
