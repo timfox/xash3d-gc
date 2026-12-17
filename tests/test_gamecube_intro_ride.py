@@ -57,7 +57,7 @@ def test_tram_reaching_the_end_of_c0a0b_changes_to_c0a0c():
 	assert 'return "*74";' in phys
 	assert 'return "lower37";' in phys
 	src = (ROOT / "engine/server/sv_main.c").read_text()
-	assert 'Q_stricmp( sv.name, "c0a0c" ))\n\t\treturn;' in src
+	assert 'Q_stricmp( sv.name, "c0a0c" )' in src
 	assert 'next = "c0a0c";' in src
 	assert 'landmark = "c0a0btoc";' in src
 
@@ -78,6 +78,18 @@ def test_intro_tram_takes_the_elevator_at_upper1():
 	step = src[src.index("void SV_GCStepIntroTrain( void )\n{"):]
 	assert "lifting = SV_GCIntroLiftStep( train );" in step
 	assert "SV_GCIntroLiftStart( train, node_name" in step
+	assert '"lower88"' in body and '"lower89"' in body and '"c0a0d"' in body
+
+
+def test_tram_reaching_the_end_of_c0a0c_changes_to_c0a0d():
+	phys = (ROOT / "engine/server/sv_phys.c").read_text()
+	assert 'return !Q_strcmp( node, "lower76" );' in phys
+	assert 'return "*10";' in phys
+	assert 'return "lower76";' in phys
+	src = (ROOT / "engine/server/sv_main.c").read_text()
+	assert 'Q_stricmp( sv.name, "c0a0d" ))\n\t\treturn;' in src
+	assert 'next = "c0a0d";' in src
+	assert 'landmark = "c0a0ctod";' in src
 
 
 def test_worlddl_bake_folds_switched_on_light_styles():

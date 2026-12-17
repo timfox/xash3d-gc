@@ -2024,11 +2024,13 @@ const char *SV_GCIntroTramModel( void )
 		return "*15";
 	if( !Q_stricmp( sv.name, "c0a0c" ))
 		return "*74";
+	if( !Q_stricmp( sv.name, "c0a0d" ))
+		return "*10";
 	return !Q_stricmp( sv.name, "c0a0a" ) ? "*24" : "*12";
 }
 
 // later maps spawn their tram further down the line; the ride enters c0a0a at
-// trainstop17, c0a0b at trainstop55 and c0a0c at lower37
+// trainstop17, c0a0b at trainstop55, c0a0c at lower37 and c0a0d at lower76
 static const char *SV_GCIntroTramStart( edict_t *ent )
 {
 	if( !Q_stricmp( sv.name, "c0a0a" ))
@@ -2037,6 +2039,8 @@ static const char *SV_GCIntroTramStart( edict_t *ent )
 		return "trainstop55";
 	if( !Q_stricmp( sv.name, "c0a0c" ))
 		return "lower37";
+	if( !Q_stricmp( sv.name, "c0a0d" ))
+		return "lower76";
 	return SV_GetString( ent->v.target );
 }
 
@@ -2209,7 +2213,7 @@ void SV_GCPlaceNewGameTrackTrains( void )
 
 // the trigger_changelevel to the next map lies across the track just before
 // trainstop17 on c0a0 and just after trainstop55 on c0a0a. On c0a0b it is off
-// the track: lower36 fires it by name.
+// the track: lower36 fires it by name, and lower76 does the same on c0a0c.
 static qboolean gc_intro_exit_reached;
 
 static qboolean SV_GCIntroRideIsExitStop( const char *node )
@@ -2222,6 +2226,8 @@ static qboolean SV_GCIntroRideIsExitStop( const char *node )
 		return !Q_strcmp( node, "trainstop55" );
 	if( !Q_stricmp( sv.name, "c0a0b" ))
 		return !Q_strcmp( node, "lower36" );
+	if( !Q_stricmp( sv.name, "c0a0c" ))
+		return !Q_strcmp( node, "lower76" );
 	return false;
 }
 
@@ -2233,16 +2239,17 @@ qboolean SV_GCIntroRideTakeExit( void )
 	return reached;
 }
 
-// upper1 on c0a0b is a dead end: a func_trackautochange lowers the car 1271
-// units and turns it a quarter turn onto lower1. The HLSDK mover needs thinks
-// and pushers, which this ride does not run, so move both here.
+// upper1 on c0a0b and lower88 on c0a0d are dead ends: a func_trackautochange
+// lowers the car onto lower1 (with a quarter turn) or lower89 (no turn). The
+// HLSDK mover needs thinks and pushers, which this ride does not run, so move
+// both here.
 #define GC_INTRO_LIFT_SPEED 100.0f
 
 static edict_t *gc_intro_lift;
 static float gc_intro_lift_left, gc_intro_lift_turn;
 static qboolean gc_intro_lift_used;
 
-static edict_t *SV_GCIntroFindLowerTrack( void )
+static edict_t *SV_GCIntroFindLowerTrack( const char *name )
 {
 	int e;
 
@@ -2251,17 +2258,32 @@ static edict_t *SV_GCIntroFindLowerTrack( void )
 		edict_t *ent = SV_EdictNum( e );
 
 		if( SV_IsValidEdict( ent ) && !Q_stricmp( SV_ClassName( ent ), "path_track" )
-			&& !Q_strcmp( SV_GetString( ent->v.targetname ), "lower1" ))
+			&& !Q_strcmp( SV_GetString( ent->v.targetname ), name ))
 			return ent;
 	}
 	return NULL;
 }
 
-static edict_t *SV_GCIntroLiftStart( const edict_t *train, const char *node, edict_t *lower )
+static edict_t *SV_GCIntroLiftStart( const edict_t *train, const char *node )
 {
+	edict_t *lower;
+	float turn;
 	int e;
 
-	if( !node || Q_strcmp( node, "upper1" ) || Q_stricmp( sv.name, "c0a0b" ) || !lower )
+	if( !node )
+		return NULL;
+	if( !Q_stricmp( sv.name, "c0a0b" ) && !Q_strcmp( node, "upper1" ))
+	{
+		lower = SV_GCIntroFindLowerTrack( "lower1" );
+		turn = 90.0f;
+	}
+	else if( !Q_stricmp( sv.name, "c0a0d" ) && !Q_strcmp( node, "lower88" ))
+	{
+		lower = SV_GCIntroFindLowerTrack( "lower89" );
+		turn = 0.0f;
+	}
+	else return NULL;
+	if( !lower )
 		return NULL;
 	gc_intro_lift = NULL;
 	for( e = svs.maxclients + 1; e < svgame.numEntities; e++ )
@@ -2277,7 +2299,7 @@ static edict_t *SV_GCIntroLiftStart( const edict_t *train, const char *node, edi
 	gc_intro_lift_left = train->v.origin[2] - ( lower->v.origin[2] + 4.0f );
 	if( gc_intro_lift_left <= 0.0f )
 		return NULL;
-	gc_intro_lift_turn = 90.0f / gc_intro_lift_left;
+	gc_intro_lift_turn = turn / gc_intro_lift_left;
 	gc_intro_lift_used = true;
 	Con_Reportf( "Xash3D GameCube: intro elevator down %.0f\n", gc_intro_lift_left );
 	return lower;
@@ -2513,7 +2535,7 @@ void SV_GCStepIntroTrain( void )
 			}
 		}
 		else
-			next_path = SV_GCIntroLiftStart( train, node_name, SV_GCIntroFindLowerTrack( ));
+			next_path = SV_GCIntroLiftStart( train, node_name );
 		if( next_path )
 		{
 			path = next_path;
@@ -2567,7 +2589,8 @@ void SV_GCStepIntroTrain( void )
 			float sy = 0.0f, cy = 1.0f;
 
 			// past the elevator the car no longer faces the way it started
-			if( gc_intro_lift_used || !Q_stricmp( sv.name, "c0a0c" ))
+			if( gc_intro_lift_used || !Q_stricmp( sv.name, "c0a0c" )
+				|| !Q_stricmp( sv.name, "c0a0d" ))
 				SinCos( DEG2RAD( train->v.angles[YAW] - 180.0f ), &sy, &cy );
 			player->v.origin[0] = train->v.origin[0] - 119.0f * cy + 32.0f * sy;
 			player->v.origin[1] = train->v.origin[1] - 119.0f * sy - 32.0f * cy;
