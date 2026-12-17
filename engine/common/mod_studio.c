@@ -38,6 +38,7 @@ static void Mod_GCForceVmChromakeyMasks( studiohdr_t *phdr );
 
 /* Heap copies of mesh-only viewmodels keep this much room after the mesh
  * for the texture/skin headers their T.mdl merge appends later. */
+byte *Mod_GCVMSlotGrow( void *buf, size_t new_size );
 #define GC_VM_HEAP_SKIN_PAD ( 4 * 1024 )
 #define GC_VM_HEAP_PADS 8
 
@@ -2998,7 +2999,9 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 					mod->name, Q_memprint( mesh ));
 gc_mesh_only_done: ;
 			/* Release unused BSS tail after mesh truncate (embedded skin upload). */
-			if( mod->cache.data && Mod_GCIsStudioBssCache( mod->cache.data ))
+			/* Not for a view model slot: it is a fixed 128 KiB block, and trimming the bump to its mesh would hand
+			 * the rest of the slot (and every allocation after it) to the next model. */
+			if( mod->cache.data && Mod_GCIsStudioBssCache( mod->cache.data ) && !Mod_GCVMSlotGrow( mod->cache.data, 0 ))
 			{
 				studiohdr_t *kept_hdr = (studiohdr_t *)mod->cache.data;
 				if( kept_hdr->length > 0 && (size_t)kept_hdr->length < buffersize )
