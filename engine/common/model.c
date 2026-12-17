@@ -3240,6 +3240,10 @@ model_t *Mod_LoadWorld( const char *name, qboolean preload )
 	// free sequence files on studiomodels
 	Mod_PurgeStudioCache();
 #if XASH_GAMECUBE
+	{
+		extern void Mod_GCWorldCanaryForget( void );
+		Mod_GCWorldCanaryForget();
+	}
 	Con_Reportf( "Xash3D GameCube: Mod_LoadWorld after purge name=%s\n",
 		name ? name : "?" );
 #endif

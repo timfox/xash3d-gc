@@ -13586,6 +13586,13 @@ static uint32_t Mod_GCWorldCanary( const model_t *mod, uint32_t *parts )
 	return CRC32_Final( all );
 }
 
+/* A new world loads into the same model slot, so the pointer alone cannot
+ * tell the maps apart: drop the old map's checksum before the load. */
+void Mod_GCWorldCanaryForget( void )
+{
+	gc_world_canary_mod = NULL;
+}
+
 void Mod_GCWorldCanaryCheck( const char *when )
 {
 	const model_t *mod = worldmodel;
