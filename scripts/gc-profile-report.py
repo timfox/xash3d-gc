@@ -7,7 +7,9 @@ The engine prints a block every 64 frames:
   ...
 This groups the blocks by the map that was active (map loaded / changelevel
 lines), and prints per map: blocks, mean and worst avg_frame, and the
-stages with the largest mean per-frame cost.
+stages with the largest mean per-frame cost, and the renderer's GP waits
+(GX_DrawDone by file:line, "profile gpwait" lines): Dolphin reports these
+near 0 ms, so they matter on hardware rides.
 
   scripts/gc-profile-report.py .ai/logs/dolphin-probe-<stamp> [--top 15] [--markdown]
 """
@@ -20,6 +22,7 @@ import sys
 
 FRAME_RE = re.compile(r"profile frames=(\d+) avg_frame=([\d.]+)ms")
 STAGE_RE = re.compile(r'profile stage="([^"]+)" avg=([\d.]+)ms per_frame=([\d.]+)ms hits=(\d+)')
+GPWAIT_RE = re.compile(r'profile gpwait site="([^"]+)" per_frame=([\d.]+)ms hits_per_frame=([\d.]+) max=([\d.]+)ms')
 MAP_RES = (
 	re.compile(r"SV_ChangeLevel spawn ready map=(\S+)"),
 	re.compile(r"Xash3D GameCube: map loaded (\S+)"),
@@ -41,12 +44,16 @@ def parse(path):
 					break
 			m = FRAME_RE.search(line)
 			if m:
-				block = {"frame": float(m.group(2)), "stages": {}}
+				block = {"frame": float(m.group(2)), "stages": {}, "gpwait": {}}
 				maps.setdefault(current, []).append(block)
 				continue
 			m = STAGE_RE.search(line)
 			if m and block is not None:
 				block["stages"][m.group(1)] = float(m.group(3))
+				continue
+			m = GPWAIT_RE.search(line)
+			if m and block is not None:
+				block["gpwait"][m.group(1)] = (float(m.group(2)), float(m.group(3)), float(m.group(4)))
 	return maps
 
 
@@ -71,6 +78,14 @@ def main():
 			for k, v in b["stages"].items():
 				stages[k] += v / len(blocks)
 		top = sorted(stages.items(), key=lambda kv: -kv[1])[: args.top]
+		waits = collections.defaultdict(lambda: [0.0, 0.0, 0.0])
+		for b in blocks:
+			for k, (ms, hits, worst) in b["gpwait"].items():
+				w = waits[k]
+				w[0] += ms / len(blocks)
+				w[1] += hits / len(blocks)
+				w[2] = max(w[2], worst)
+		waits = sorted(waits.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))[: args.top]
 		ordered = sorted(frames)
 		p95 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
 		first, spent = [], 0.0
@@ -86,10 +101,16 @@ def main():
 			print("| Stage | ms/frame |\n|---|---|")
 			for k, v in top:
 				print(f"| {k} | {v:.2f} |")
+			if waits:
+				print("\n| GP wait site | ms/frame | waits/frame | worst ms |\n|---|---|---|---|")
+				for k, (ms, hits, worst) in waits:
+					print(f"| {k} | {ms:.3f} | {hits:.2f} | {worst:.3f} |")
 		else:
 			print(f"== {name}: blocks={len(blocks)} mean={mean:.1f}ms ({1000 / mean:.0f} fps) worst={max(frames):.1f}ms")
 			for k, v in top:
 				print(f"   {v:7.2f}  {k}")
+			for k, (ms, hits, worst) in waits:
+				print(f"   gpwait {ms:7.3f} ms/frame {hits:5.2f}/frame worst {worst:.3f}  {k}")
 	print("\n| Map | mean ms | fps | p95 ms | worst ms | first 15 s ms |\n|---|---|---|---|---|---|")
 	print("\n".join(rows))
 	return 0

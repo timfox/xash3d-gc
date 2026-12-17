@@ -233,3 +233,18 @@ Candidate for a hardware test, not changed: `R_GXPrepareStudioState` calls
 `GX_DrawDone` at each studio relayout (after the world and after brush
 entities), which stalls the CPU until Flipper drains. Dolphin reports that wait
 as ~0 ms, so its cost only shows on hardware.
+
+### GP waits by call site (hardware)
+
+The renderer has about 45 `GX_DrawDone` calls. Each one holds the CPU until
+Flipper has drained the FIFO. On a real GameCube that is time when the CPU does
+nothing. Dolphin finishes GP work at once and shows these waits as ~0 ms, so
+the emulator can't rank them. With `-gcprofile`, every renderer `GX_DrawDone`
+is now timed by file:line, and each 64-frame block adds lines like these:
+
+    profile gpwait site="ref/gx/r_gx_world.c:12777" per_frame=1.250ms hits_per_frame=3.00 max=2.100ms
+
+`scripts/gc-profile-report.py` lists them per map below the stages. On a
+hardware ride, the sites that fire every frame show where CPU/GPU overlap is
+lost; the studio relayout sync in `R_GXPrepareStudioState` is the first
+suspect. Without `-gcprofile`, the cost is one cached flag test per call.
