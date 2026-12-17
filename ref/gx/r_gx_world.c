@@ -423,7 +423,7 @@ static u32 r_gx_studio_color = 0xFFFFFFFF;
 static unsigned r_gx_studio_bound_tex;
 static unsigned r_gx_studio_pending_tex; /* G376: SetupSkin before ForceBegin */
 /* True while the GX vertex layout is the studio/TriAPI one
- * (POS+CLR0+TEX0+TEX1, f32/RGBA8). Every other layout change in this file
+ * (POS+CLR0+TEX0, f32/RGBA8). Every other layout change in this file
  * goes through GX_ClearVtxDesc, which clears it. The effects/studio latch
  * stays open across world and brush draws, and a TriAPI emit against a
  * stale layout desyncs the GP and hangs the CPU on a full FIFO (frame 1
@@ -12779,11 +12779,12 @@ static void R_GXPrepareStudioState( qboolean viewmodel )
 	GX_SetVtxDesc( GX_VA_POS, GX_DIRECT );
 	GX_SetVtxDesc( GX_VA_CLR0, GX_DIRECT );
 	GX_SetVtxDesc( GX_VA_TEX0, GX_DIRECT );
-	GX_SetVtxDesc( GX_VA_TEX1, GX_DIRECT );
+	/* No TEX1: studio and TriAPI draws use one texgen (TEX0) and the snow
+	 * cap generates from POS. The (0,0) pad each vertex used to carry was
+	 * 8 of its 32 FIFO bytes. */
 	GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0 );
 	GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0 );
 	GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0 );
-	GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0 );
 	GX_InvVtxCache();
 	r_gx_face_mode = GC_GX_FACE_MODE_NONE;
 	r_gx_studio_layout = true;
@@ -13151,26 +13152,27 @@ void R_GXStudioEmitTriC(
 	if( r_gx_studio_bound_tex == 0 )
 		R_GXStudioBindTexnum( (unsigned)tr.whiteTexture );
 
-	R_GXStudioNoteNdcVert( x0, y0, z0 );
-	R_GXStudioNoteNdcVert( x1, y1, z1 );
-	R_GXStudioNoteNdcVert( x2, y2, z2 );
-	R_GXStudioNoteShade( c0 );
-	R_GXStudioNoteShade( c1 );
-	R_GXStudioNoteShade( c2 );
+	/* The G157/G164 probes only read these on the first viewmodel pass. */
+	if( r_gx_studio_viewmodel && !r_gx_studio_vm_logged )
+	{
+		R_GXStudioNoteNdcVert( x0, y0, z0 );
+		R_GXStudioNoteNdcVert( x1, y1, z1 );
+		R_GXStudioNoteNdcVert( x2, y2, z2 );
+		R_GXStudioNoteShade( c0 );
+		R_GXStudioNoteShade( c1 );
+		R_GXStudioNoteShade( c2 );
+	}
 
 	GX_Begin( GX_TRIANGLES, GX_VTXFMT0, 3 );
 	GX_Position3f32( x0, y0, z0 );
 	GX_Color1u32( c0 );
 	GX_TexCoord2f32( u0, v0 );
-	GX_TexCoord2f32( 0.0f, 0.0f );
 	GX_Position3f32( x1, y1, z1 );
 	GX_Color1u32( c1 );
 	GX_TexCoord2f32( u1, v1 );
-	GX_TexCoord2f32( 0.0f, 0.0f );
 	GX_Position3f32( x2, y2, z2 );
 	GX_Color1u32( c2 );
 	GX_TexCoord2f32( u2, v2 );
-	GX_TexCoord2f32( 0.0f, 0.0f );
 	GX_End();
 	/* Prefer studio accounting while studio is armed (effects latch may
 	 * still be set from an earlier particle/sprite TriBegin). */
@@ -13219,7 +13221,6 @@ void R_GXStudioEmitFanC( const gx_tri_vertex_t *verts, int count, qboolean strip
 		GX_Position3f32( draw[i].x, draw[i].y, draw[i].z );
 		GX_Color1u32( draw[i].c );
 		GX_TexCoord2f32( draw[i].u, draw[i].v );
-		GX_TexCoord2f32( 0.0f, 0.0f );
 	}
 	GX_End();
 	if( r_gx_studio_active )
@@ -13257,7 +13258,6 @@ qboolean R_GXStudioEmitTricmds( const short *cmds, const float (*verts)[3], int 
 			GX_Position3f32( p[0], p[1], p[2] );
 			GX_Color1u32( colors[cmds[1]] );
 			GX_TexCoord2f32( cmds[2] * s, cmds[3] * t );
-			GX_TexCoord2f32( 0.0f, 0.0f );
 		}
 		GX_End();
 		if( n >= 3 )
@@ -13274,25 +13274,26 @@ void R_GXStudioEmitTrianglesC( const gx_tri_vertex_t *verts, int count )
 	if( r_gx_studio_bound_tex == 0 ) R_GXStudioBindTexnum( (unsigned)tr.whiteTexture );
 	for( i = 0; i + 2 < count; i += 3 )
 	{
-		R_GXStudioNoteNdcVert( verts[i].x, verts[i].y, verts[i].z );
-		R_GXStudioNoteNdcVert( verts[i + 1].x, verts[i + 1].y, verts[i + 1].z );
-		R_GXStudioNoteNdcVert( verts[i + 2].x, verts[i + 2].y, verts[i + 2].z );
-		R_GXStudioNoteShade( verts[i].c );
-		R_GXStudioNoteShade( verts[i + 1].c );
-		R_GXStudioNoteShade( verts[i + 2].c );
+		/* Probe samples: first viewmodel pass only (as in R_GXStudioEmitFanC). */
+		if( r_gx_studio_viewmodel && !r_gx_studio_vm_logged )
+		{
+			R_GXStudioNoteNdcVert( verts[i].x, verts[i].y, verts[i].z );
+			R_GXStudioNoteNdcVert( verts[i + 1].x, verts[i + 1].y, verts[i + 1].z );
+			R_GXStudioNoteNdcVert( verts[i + 2].x, verts[i + 2].y, verts[i + 2].z );
+			R_GXStudioNoteShade( verts[i].c );
+			R_GXStudioNoteShade( verts[i + 1].c );
+			R_GXStudioNoteShade( verts[i + 2].c );
+		}
 		GX_Begin( GX_TRIANGLES, GX_VTXFMT0, 3 );
 		GX_Position3f32( verts[i].x, verts[i].y, verts[i].z );
 		GX_Color1u32( verts[i].c );
 		GX_TexCoord2f32( verts[i].u, verts[i].v );
-		GX_TexCoord2f32( 0.0f, 0.0f );
 		GX_Position3f32( verts[i + 1].x, verts[i + 1].y, verts[i + 1].z );
 		GX_Color1u32( verts[i + 1].c );
 		GX_TexCoord2f32( verts[i + 1].u, verts[i + 1].v );
-		GX_TexCoord2f32( 0.0f, 0.0f );
 		GX_Position3f32( verts[i + 2].x, verts[i + 2].y, verts[i + 2].z );
 		GX_Color1u32( verts[i + 2].c );
 		GX_TexCoord2f32( verts[i + 2].u, verts[i + 2].v );
-		GX_TexCoord2f32( 0.0f, 0.0f );
 		GX_End();
 		emitted++;
 	}

@@ -214,3 +214,22 @@ and binds). Not the cause: host vsync (off in Dolphin and the driver: the wait
 moved), the recorder (still there with recording off). Without it every map
 holds 53–59 fps. Not seen in the last dozen rides. Probably Dolphin/host GPU side, not shown to be game cost; an
 asynchronous flip (item 14) would absorb it if it matters.
+
+### Studio and TriAPI vertex stream: 32 → 24 bytes (not yet measured)
+
+Every studio, viewmodel and TriAPI effect vertex carried a second texture
+coordinate (0, 0) that nothing read: the studio state uses one texgen (TEX0)
+and the snow cap generates from the position. The layout no longer has TEX1,
+so each vertex is 24 FIFO bytes (position, colour, one ST) and two fewer
+CPU stores. The G157/G164 viewmodel probe samples, which ran for every
+triangle and particle, now run on the first viewmodel pass only (the only
+pass that reads them), as the fan path already did.
+
+To confirm on a ride: the `studio: fifo emit` stage and the studio stage per
+map in `scripts/gc-profile-report.py`, and the viewmodel and particles drawing
+as before (a layout and vertex stream that disagree hang the GP at once).
+
+Candidate for a hardware test, not changed: `R_GXPrepareStudioState` calls
+`GX_DrawDone` at each studio relayout (after the world and after brush
+entities), which stalls the CPU until Flipper drains. Dolphin reports that wait
+as ~0 ms, so its cost only shows on hardware.
