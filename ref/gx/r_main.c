@@ -2068,6 +2068,7 @@ static void R_EdgeDrawingGcmapProbe( void )
 			extern qboolean GC_WorldSurfacesScratchRetained( void );
 
 			if( cap_drawn <= 0 && gEngfuncs.Sys_CheckParm( "-gcchangelevel" )
+				&& !GC_IntroRideChangelevel()
 				&& GC_WorldSurfacesScratchRetained() )
 			{
 				if( tr.framecount <= 1 )

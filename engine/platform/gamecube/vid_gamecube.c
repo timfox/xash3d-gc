@@ -16280,6 +16280,7 @@ qboolean GC_AllowFlipperCapFaces( void )
 	 * still needs LM-caps; outdoor sky / MarkVisible / live-BSP tip stalls
 	 * are handled inside CapFaces (c0a0b 2desert hang 20261109-0248). */
 	if( GC_IsTramIntroMap() && Sys_CheckParm( "-gcchangelevel" )
+		&& !GC_IntroRideChangelevel()
 		&& GC_MemHeapFreeBytes() < 128u * 1024u )
 		return false;
 	return true;

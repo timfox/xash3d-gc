@@ -271,6 +271,7 @@ qboolean GC_GXFenceWait( unsigned short token );
 void GC_BeginTransitionHold( void );
 void GC_EnableGxWorldLive( void );
 qboolean GC_AllowFlipperCapFaces( void );
+qboolean GC_IntroRideChangelevel( void );
 void *GC_GetGxVideoMode( void );
 int GC_GetNewGameViewCluster( void ); /* G83: load/prepare-time PointInLeaf cluster, or -1 */
 qboolean GC_HasNewGameCachedVis( void ); /* G83: prepare-time FatPVS + parent mark ready */

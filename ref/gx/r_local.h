@@ -439,6 +439,7 @@ void GC_MarkGxWorldEfbReady( void );
 qboolean GC_MenuRunsServer( void );
 void GC_EnableGxWorldLive( void );
 qboolean GC_AllowFlipperCapFaces( void );
+qboolean GC_IntroRideChangelevel( void );
 void *GC_GetGxVideoMode( void );
 qboolean R_GXWorldDrewThisFrame( void );
 void R_GXClearWorldDrewFlag( void );

@@ -2552,6 +2552,17 @@ and every later level change renames the destination.
 static char gc_intro_cl_map[32];
 static char gc_intro_cl_landmark[32];
 
+/* True once the intro ride has added -gcchangelevel itself. That flag also
+ * selects the probes' low-memory shortcuts, which a player's ride must not get. */
+qboolean GC_IntroRideChangelevel( void )
+{
+#if XASH_GAMECUBE
+	return gc_intro_cl_map[0] != '\0';
+#else
+	return false;
+#endif
+}
+
 void GC_SetIntroChangelevelTarget( const char *map, const char *landmark, qboolean arm )
 {
 #if XASH_GAMECUBE
