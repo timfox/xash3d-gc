@@ -485,9 +485,35 @@ static void Image_ConvertPalTo24bit( rgbdata_t *pic )
 		pal24[2] = pal32[2];
 	}
 
-	Mem_Free( pic->palette );
+	Image_FreePalette( pic->palette );
 	pic->palette = converted;
 	pic->type = PF_INDEXED_24;
+}
+
+#if XASH_GAMECUBE
+/* Palettes that came from libc (Image_CopyPalette32bit under MEM1 pressure). Mem_Free on one is fatal
+ * ("Mem_FreeBlockBig: trashed header sentinel", MOHAA m1l2a's HUD needle once its level script ran on the
+ * heap), so every palette free goes through Image_FreePalette, which knows them. */
+#define GC_LIBC_PALETTES 8
+static void *gc_libc_palettes[GC_LIBC_PALETTES];
+#endif
+
+void Image_FreePalette( void *palette )
+{
+	if( !palette )
+		return;
+#if XASH_GAMECUBE
+	for( int i = 0; i < GC_LIBC_PALETTES; i++ )
+	{
+		if( gc_libc_palettes[i] == palette )
+		{
+			gc_libc_palettes[i] = NULL;
+			free( palette );
+			return;
+		}
+	}
+#endif
+	Mem_Free( palette );
 }
 
 void Image_CopyPalette32bit( void )
@@ -500,9 +526,14 @@ void Image_CopyPalette32bit( void )
 		/* Palette setup is a tiny long-lived asset. Under MEM1 pressure the
 		 * ImageLib pool may fail on its header even when libc can provide the
 		 * 1 KiB payload; keep the retail path alive and report the fallback. */
-		image.palette = malloc( 1024 );
+		int slot;
+		for( slot = 0; slot < GC_LIBC_PALETTES && gc_libc_palettes[slot]; slot++ );
+		image.palette = slot < GC_LIBC_PALETTES ? malloc( 1024 ) : NULL;
 		if( image.palette )
+		{
+			gc_libc_palettes[slot] = image.palette;
 			Con_Reportf( "Xash3D GameCube: image palette libc fallback\n" );
+		}
 	}
 #endif
 	if( !image.palette ) return;
@@ -1620,7 +1651,7 @@ static rgbdata_t *Image_DecompressInternal( rgbdata_t *pic )
 	pic->type = PF_RGBA_32;
 
 	memcpy( pic->buffer, image.tempbuffer, image.size );
-	if( pic->palette ) Mem_Free( pic->palette );
+	Image_FreePalette( pic->palette );
 	pic->flags = image.flags;
 	pic->palette = NULL;
 

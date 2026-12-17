@@ -4928,8 +4928,9 @@ typedef struct
 	u16 uv[2];
 } ph_vista_vertex_t;
 
-static ph_vista_vertex_t ph_vista_vertices[PH_VISTA_MAX_TRIANGLES * 3]
-	__attribute__(( aligned( 32 )));
+/* Read on the one map that has a horizon pack, from the heap: as a static array its 120 KiB sat in every map's
+ * image, and MOHAA m1l2a's 78 KiB level script then found no heap to compile in (no 32 KiB arena gap there). */
+static ph_vista_vertex_t *ph_vista_vertices;
 static byte ph_vista_fallback[128 * 128 / 2] __attribute__(( aligned( 32 )));
 static byte *ph_vista_dynamic;
 static unsigned ph_vista_count;
@@ -4960,11 +4961,17 @@ static unsigned R_GXHarborVistaTier( size_t free_bytes )
 
 static void R_GXHarborVistaReset( void )
 {
+	if( ph_vista_dynamic || ph_vista_vertices )
+		GX_DrawDone();
 	if( ph_vista_dynamic )
 	{
-		GX_DrawDone();
 		free( ph_vista_dynamic );
 		ph_vista_dynamic = NULL;
+	}
+	if( ph_vista_vertices )
+	{
+		free( ph_vista_vertices );
+		ph_vista_vertices = NULL;
 	}
 	ph_vista_count = 0;
 	ph_vista_size = 0;
@@ -5002,8 +5009,9 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 				&& header[0] == 0x50487674u && ( header[1] >> 16 ) == 4 )
 			{
 				triangles = header[1] & 0xffffu;
-				vertex_bytes = triangles * 3u * sizeof( ph_vista_vertices[0] );
+				vertex_bytes = triangles * 3u * sizeof( ph_vista_vertex_t );
 				if( triangles && triangles <= PH_VISTA_MAX_TRIANGLES
+					&& ( ph_vista_vertices = (ph_vista_vertex_t *)malloc( vertex_bytes )) != NULL
 					&& gEngfuncs.fsapi->Read( file, ph_vista_vertices, vertex_bytes ) == (fs_offset_t)vertex_bytes )
 				{
 					size = R_GXHarborVistaTier( GC_MemBudgetFree() );
@@ -5036,7 +5044,11 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 			gEngfuncs.fsapi->Close( file );
 		}
 		if( !ph_vista_count )
+		{
+			free( ph_vista_vertices );
+			ph_vista_vertices = NULL;
 			gEngfuncs.Con_Reportf( "Xash3D GameCube: Oahu horizon pack unavailable for %s\n", WORLDMODEL->name );
+		}
 	}
 	if( !ph_vista_count ) return;
 
