@@ -830,9 +830,44 @@ def pack_lm_pages_lz4(lm_pages: bytes, page_bytes: int = LM_PAGE_BYTES) -> bytes
 LF_BLOCK = 1024
 
 
+# Switchable light styles a map turns on as the player arrives.  World DL pages are static, so these are
+# baked in.  c0a0c: the tunnel lights (tunlights1..9) and the door lights the intro tram switches on.
+RIDE_LIT_STYLES = {
+	"c0a0c": frozenset((32, 35, 36, 37, 38, 39, 40, 41, 42, 43)),
+}
+
+
+def fold_light_styles(bsp: Bsp, styles_on: frozenset) -> int:
+	"""Add each face's lightmaps for styles_on into its first lightmap.  Returns the faces changed."""
+	lit = bytearray(bsp.lighting)
+	done = set()
+	for f in bsp.faces:
+		styles, lightofs = f[5], f[6]
+		extra = [k for k in range(1, 4) if styles[k] != 255 and styles[k] in styles_on]
+		if not extra or lightofs < 0 or lightofs in done:
+			continue
+		ti0, ti1, _miptex, flags = bsp.texinfos[f[4]]
+		pts = bsp.face_pts(f)
+		if (flags & TEX_SPECIAL) or len(pts) < 3:
+			continue
+		_bmins, (lw, lh) = face_extents(ti0, ti1, pts)
+		size = lw * lh * 3
+		if size < 3 or lightofs + (max(extra) + 1) * size > len(lit):
+			continue
+		for i in range(size):
+			total = bsp.lighting[lightofs + i] + sum(bsp.lighting[lightofs + k * size + i] for k in extra)
+			lit[lightofs + i] = min(255, total)
+		done.add(lightofs)
+	bsp.lighting = bytes(lit)
+	return len(done)
+
+
 def bake(map_bsp: Path, out_path: Path, lz4: bool = False, lm_cmpr: bool | None = None) -> None:
 	bsp = Bsp(map_bsp)
 	stem = map_bsp.stem
+	styles_on = RIDE_LIT_STYLES.get(stem.lower())
+	if styles_on:
+		print(f"  switched-on light styles baked into {fold_light_styles(bsp, styles_on)} faces")
 	mat_index: dict[str, int] = {}
 	mat_recs: list[tuple[int, int, int]] = []
 

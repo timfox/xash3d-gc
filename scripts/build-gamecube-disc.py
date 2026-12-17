@@ -2286,6 +2286,8 @@ def bake_world_dl(bsp: Path, cache: Path) -> Path | None:
 	key = f"{st.st_size}:{int(st.st_mtime)}:wd2-lm-x1-lf1-sb2-lmpack6-lmcmpr"
 	if os.environ.get("DODGC_WD_LZ4", "") == "1":
 		key += ":lz4lm1lf3pvs1"
+	if bsp.stem.lower() == "c0a0c":  # bake_worlddl_goldsrc.RIDE_LIT_STYLES
+		key += ":ridelit1"
 	def _pad_slots() -> None:
 		# Dev "live map" discs (tools/mapbridge): keep wd/lf/sb at fixed sizes so the host can rewrite them in the ISO
 		# in place.  GC_SLOT_PAD="dod_live:wd=1048576:lf=1048576:sb=65536".  The sb header records the wd size, so it

@@ -78,3 +78,29 @@ def test_intro_tram_takes_the_elevator_at_upper1():
 	step = src[src.index("void SV_GCStepIntroTrain( void )\n{"):]
 	assert "lifting = SV_GCIntroLiftStep( train );" in step
 	assert "SV_GCIntroLiftStart( train, node_name" in step
+
+
+def test_worlddl_bake_folds_switched_on_light_styles():
+    import importlib.util
+    import sys
+    import types
+    from pathlib import Path
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location("bake_wd_fold", scripts / "bake_worlddl_goldsrc.py")
+    baker = importlib.util.module_from_spec(spec)
+    sys.modules["bake_wd_fold"] = baker
+    spec.loader.exec_module(baker)
+
+    # one 16x16 face: 2x2 luxels, 12 bytes per style
+    ti = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), 0, 0)
+    pts = [(0, 0, 0), (16, 0, 0), (16, 16, 0), (0, 16, 0)]
+    lighting = bytes([10] * 12 + [40] * 12 + [99] * 12)
+    face = (0, 0, 0, 4, 0, bytes((0, 36, 34, 255)), 0)
+    bsp = types.SimpleNamespace(lighting=lighting, faces=[face, face], texinfos=[ti],
+                                face_pts=lambda f: pts)
+    assert baker.fold_light_styles(bsp, baker.RIDE_LIT_STYLES["c0a0c"]) == 1
+    # style 36 is added once, style 34 stays off, the style blocks are untouched
+    assert bsp.lighting == bytes([50] * 12) + lighting[12:]
+    assert "c0a0" not in baker.RIDE_LIT_STYLES
