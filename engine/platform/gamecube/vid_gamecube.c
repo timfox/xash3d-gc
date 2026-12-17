@@ -1363,6 +1363,10 @@ static int gc_recorded_world_texnum;
 static qboolean gc_tram_lm_logged;
 static qboolean gc_tram_cabin_ride; /* G306: skip exterior while eye is in cabin */
 static vec3_t gc_tram_model_origin; /* *12 submodel origin at bake */
+// texture names of a car baked from raw faces; a face keeps its index + 1 above the flag bits
+#define GC_TRAM_TEX_SHIFT 3
+#define GC_TRAM_TEX_MAX 16
+static uint32_t gc_tram_tex_hash[GC_TRAM_TEX_MAX];
 
 static unsigned short GC_RGB8To565( int r, int g, int b );
 static void GC_FillTri565( unsigned short *dst, int width, int height, int stride,
@@ -2982,6 +2986,38 @@ static int gc_tram_light_io;
 /* Style-0 samples for one kept face. A flat face stores the average.
  * A face that changes across its grid stores the 4x4 and a luxel ST
  * at each vertex. Misses keep the flat wash. */
+static void GC_TramStoreTexName( model_t *wmodel, const dface_t *df, gc_tram_face_t *face )
+{
+	const texture_t *tex;
+	uint32_t hash = 2166136261u;
+	const char *p;
+	int i;
+
+	if( !wmodel->texinfo || df->texinfo < 0 || df->texinfo >= wmodel->numtexinfo )
+		return;
+	tex = wmodel->texinfo[df->texinfo].texture;
+	if( !tex || !tex->name[0] )
+		return;
+	for( p = tex->name; *p; p++ )
+	{
+		char c = *p;
+
+		if( c >= 'A' && c <= 'Z' )
+			c = (char)( c - 'A' + 'a' );
+		hash = ( hash ^ (byte)c ) * 16777619u;
+	}
+	for( i = 0; i < GC_TRAM_TEX_MAX; i++ )
+	{
+		if( !gc_tram_tex_hash[i] )
+			gc_tram_tex_hash[i] = hash;
+		if( gc_tram_tex_hash[i] == hash )
+		{
+			face->flags |= (byte)(( i + 1 ) << GC_TRAM_TEX_SHIFT );
+			return;
+		}
+	}
+}
+
 static void GC_TramStoreDiscLight( model_t *wmodel, const dface_t *df, gc_tram_face_t *face )
 {
 	byte rgb[3];
@@ -3088,6 +3124,7 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 	gc_tram_submodel = sub;
 	Con_Reportf( "Xash3D GameCube: tram brush *%d surfs=%d\n", sub, bm->numfaces );
 	memset( gc_tram_faces, 0, sizeof( gc_tram_faces ));
+	memset( gc_tram_tex_hash, 0, sizeof( gc_tram_tex_hash ));
 	memset( scores, 0, sizeof( scores ));
 	gc_tram_light_style = 0;
 	gc_tram_light_lux = 0;
@@ -3146,6 +3183,7 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 				if( windshield || area > 6144.0f )
 					continue;
 				score = 200000 / ( area_i + 64 );
+				GC_TramStoreTexName( wmodel, df, &trial );
 				GC_TramStoreDiscLight( wmodel, df, &trial );
 				GC_TramKeepFace( gc_tram_faces, scores, &cabin_n, cabin_cap, &trial, score );
 			}
@@ -3159,6 +3197,7 @@ void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int num
 					continue;
 				trial.flags = GC_TRAM_FACE_EXTERIOR;
 				score = area_i;
+				GC_TramStoreTexName( wmodel, df, &trial );
 				GC_TramStoreDiscLight( wmodel, df, &trial );
 				GC_TramKeepFace( gc_tram_faces + cabin_n, scores + cabin_n,
 					&ext_n, ext_cap, &trial, score );
@@ -3965,10 +4004,17 @@ int GC_GetTramFaceFlags( int index )
 	return (int)gc_tram_faces[index].flags;
 }
 
+int GC_WorldTexnumByHash( unsigned hash );
+
 int GC_GetTramFaceTexnum( int index )
 {
+	int named;
+
 	if( index < 0 || index >= gc_tram_face_count )
 		return 0;
+	named = gc_tram_faces[index].flags >> GC_TRAM_TEX_SHIFT;
+	if( named > 0 && named <= GC_TRAM_TEX_MAX && !gc_tram_diffuse_texnum )
+		return GC_WorldTexnumByHash( gc_tram_tex_hash[named - 1] );
 	/* Luxel ST packed for the smoke paint is not a GL texture. */
 	if( gc_tram_faces[index].flags & GC_TRAM_FACE_LMST )
 		return gc_tram_diffuse_texnum;

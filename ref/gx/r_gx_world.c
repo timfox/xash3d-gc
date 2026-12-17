@@ -13805,10 +13805,16 @@ int R_GXDrawTramBaked( const float *origin, const float *angles )
 					GX_SetNumTevStages( 1 );
 					GX_SetTevOrder( GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL );
 					GX_SetTevOp( GX_TEVSTAGE0, GX_REPLACE );
-					GX_SetVtxDesc( GX_VA_TEX1, GX_NONE );
+					// the world display list leaves its own layout and formats behind
+					GX_ClearVtxDesc();
 					GX_SetVtxDesc( GX_VA_POS, GX_DIRECT );
 					GX_SetVtxDesc( GX_VA_CLR0, GX_DIRECT );
 					GX_SetVtxDesc( GX_VA_TEX0, GX_DIRECT );
+					GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0 );
+					GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0 );
+					GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0 );
+					GX_InvVtxCache();
+					GX_SetNumChans( 1 );
 					r_gx_face_mode = GC_GX_FACE_MODE_TEXTURED;
 					r_gx_state_sets++;
 				}

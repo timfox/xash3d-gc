@@ -158,3 +158,11 @@ def test_riding_tram_is_drawn_turned_on_the_fifth_map():
 	turned = draw.split("turn[YAW] = ent->v.angles[YAW] - 180.0f;", 1)[0].rsplit("if(", 1)[1]
 	assert '"c0a0d"' in turned
 	assert '"c0a0e"' in turned
+
+
+def test_tram_baked_from_raw_faces_keeps_its_texture_names():
+	vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text()
+	raw = vid.split("void GC_CaptureIntroTrainFromRaw( model_t *wmodel, const dface_t *faces, int numfaces )\n{", 1)[1].split("\n}\n", 1)[0]
+	assert raw.count("GC_TramStoreTexName( wmodel, df, &trial );") == 2
+	get = vid.split("int GC_GetTramFaceTexnum( int index )", 1)[1].split("\n}\n", 1)[0]
+	assert "GC_WorldTexnumByHash( gc_tram_tex_hash[named - 1] )" in get
