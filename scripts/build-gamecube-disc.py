@@ -4499,6 +4499,8 @@ def stage_smoke_data(
 		pack_stems.add(Path(changelevel).stem.lower())
 	if changelevel2:
 		pack_stems.add(Path(changelevel2).stem.lower())
+	if changelevel3:
+		pack_stems.add(Path(changelevel3).stem.lower())
 	build_world_texture_packs(
 		source,
 		output,
