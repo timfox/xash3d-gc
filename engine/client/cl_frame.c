@@ -696,7 +696,18 @@ static void CL_FlushEntityPacket( sizebuf_t *msg, connprotocol_t proto )
 		if( MSG_CheckOverflow( msg ))
 			Host_Error( "%s: overflow\n", __func__ );
 
+#if XASH_GAMECUBE
+		/* MSG_ReadDeltaEntity returns without reading a number past the
+		 * client table, which left the rest of the packet misparsed ("bad
+		 * delta entity number" with garbage numbers, then "overflow") when a
+		 * delta packet had to be flushed after a level change into a map
+		 * bigger than the table (c1a2 -> c1a2a, 42a4dbc). Read it with a
+		 * valid index, as CL_DeltaEntity does; the state is discarded. */
+		MSG_ReadDeltaEntity( msg, &from, &to, ( newnum >= 0 && newnum < clgame.maxEntities ) ? newnum : 1,
+			CL_IsPlayerIndex( newnum ) ? DELTA_PLAYER : DELTA_ENTITY, cl.mtime[0] );
+#else
 		MSG_ReadDeltaEntity( msg, &from, &to, newnum, CL_IsPlayerIndex( newnum ) ? DELTA_PLAYER : DELTA_ENTITY, cl.mtime[0] );
+#endif
 	}
 }
 
