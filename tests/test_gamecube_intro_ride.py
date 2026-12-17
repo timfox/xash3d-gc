@@ -150,3 +150,11 @@ def test_parked_tram_is_drawn_turned_with_its_entity():
 	assert "R_GXDrawTramBaked( ent->v.origin, turn )" in vid
 	assert "lx * turn_cos - ly * turn_sin" in gx
 	assert "lx * turn_sin + ly * turn_cos" in gx
+
+
+def test_riding_tram_is_drawn_turned_on_the_fifth_map():
+	vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text()
+	draw = vid.split("int GC_GXDrawIntroTrain( void )", 1)[1].split("\n}\n", 1)[0]
+	turned = draw.split("turn[YAW] = ent->v.angles[YAW] - 180.0f;", 1)[0].rsplit("if(", 1)[1]
+	assert '"c0a0d"' in turned
+	assert '"c0a0e"' in turned
