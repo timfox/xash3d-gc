@@ -4709,8 +4709,29 @@ static void R_GXSkyLoad( void )
 	extern void FS_ClearFindMissCache( void );
 
 	/* Prefer worldspawn over the default desert cvar until KeyValue syncs movevars. */
-	if( WORLDMODEL && WORLDMODEL->entities
-		&& R_GXParseWorldspawnSkyname( WORLDMODEL->entities, from_ents, sizeof( from_ents ))
+	/* The entity text scan is cached per world: it used to run every frame. */
+	{
+		static const model_t *scan_world;
+		static const char *scan_ents;
+		static char scan_name[64];
+		static char scan_sky[32];
+		static qboolean scan_found;
+		const model_t *w = WORLDMODEL;
+
+		if( w && w->entities && ( w != scan_world || w->entities != scan_ents
+			|| Q_strcmp( w->name, scan_name )))
+		{
+			scan_world = w;
+			scan_ents = w->entities;
+			Q_strncpy( scan_name, w->name, sizeof( scan_name ));
+			scan_found = R_GXParseWorldspawnSkyname( w->entities, scan_sky, sizeof( scan_sky ));
+		}
+		if( w && w->entities && scan_found )
+			Q_strncpy( from_ents, scan_sky, sizeof( from_ents ));
+		else
+			from_ents[0] = '\0';
+	}
+	if( from_ents[0]
 		&& ( !gp_movevars || !gp_movevars->skyName[0]
 			|| !Q_stricmp( gp_movevars->skyName, "desert" )))
 		name = from_ents;
