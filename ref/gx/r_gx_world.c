@@ -159,6 +159,9 @@ typedef struct
 
 static gc_gx_tex_t r_gx_tex[GC_GX_TEX_SLOTS];
 static gc_gx_tex_t r_gx_cinematic_tex;
+/* r_gx_cinematic_tex.tiled is the engine's (a THP player's pre-tiled RGB565
+ * frame, REF_CINEMATIC_PRETILED): never freed here, only forgotten. */
+static qboolean r_gx_cinematic_external;
 static qboolean r_gx_cinematic_ready;
 static unsigned r_gx_cinematic_updates;
 static gc_gx_tex_t r_gx_menu_bg_tex;
@@ -1396,6 +1399,29 @@ static void R_GXUpdateRawCinematicTiles( const byte *src, u16 *dst,
 	}
 }
 
+/* GCVID v3 (REF_CINEMATIC_GXTILED): src is already the GX_TF_RGB565 texture,
+ * big-endian texels in 4x4 blocks, so a dirty 8x8 tile is two 64-byte block
+ * pairs: top-left+top-right, then bottom-left+bottom-right one block row
+ * (80 blocks) lower. No per-texel work. */
+static void R_GXCopyTiledCinematicTiles( const byte *src, u16 *dst,
+	const uint16_t *tiles, uint tile_count )
+{
+	const uint block_row = ( GC_GX_CINEMATIC_WIDTH / 4u ) * 32u;
+	uint tile;
+
+	for( tile = 0; tile < tile_count; tile++ )
+	{
+		const uint tile_index = tiles[tile];
+		uint offset;
+
+		if( tile_index >= 40u * 30u )
+			continue;
+		offset = ( tile_index / 40u ) * 2u * block_row + ( tile_index % 40u ) * 64u;
+		memcpy( (byte *)dst + offset, src + offset, 64 );
+		memcpy( (byte *)dst + offset + block_row, src + offset + block_row, 64 );
+	}
+}
+
 static void R_GXFlushRawCinematicTiles( u16 *dst,
 	const uint16_t *tiles, uint tile_count )
 {
@@ -1791,7 +1817,7 @@ void R_GXDropBootPadCinematic( void )
 		r_gx_tex_linear = r_gx_tex_linear_small;
 		r_gx_tex_linear_cap = GC_GX_TEX_WORLD_MAX_DIM * GC_GX_TEX_WORLD_MAX_DIM;
 	}
-	if( !GC_BootArenaOwns( r_gx_cinematic_tex.tiled ))
+	if( r_gx_cinematic_external || !GC_BootArenaOwns( r_gx_cinematic_tex.tiled ))
 		return;
 	R_GXReleaseCinematicSoftwarePixels();
 	GC_BootArenaFree( r_gx_cinematic_tex.tiled );
@@ -1804,11 +1830,84 @@ void R_GXDropBootPadCinematic( void )
 	r_gx_cinematic_ready = false;
 }
 
+/* REF_CINEMATIC_PRETILED: buffer is the caller's GX_TF_RGB565 texture (4x4
+ * tiles, native endian, 32-byte aligned, already DCFlushRange'd), drawn in
+ * place with no copy; the caller keeps it alive and unchanged while GX may
+ * read it. buffer == NULL forgets it (the caller is about to free it). */
+static void R_GXCinematicPretiled( int texnum, int width, int height, const byte *buffer )
+{
+	if( !buffer )
+	{
+		if( r_gx_cinematic_external )
+		{
+			if( r_gx_cinematic_ready )
+				GX_DrawDone();
+			if( r_gx_bound_texnum == r_gx_cinematic_tex.texnum )
+			{
+				r_gx_bound_texnum = 0;
+				r_gx_bound_fmt = 0;
+			}
+			memset( &r_gx_cinematic_tex, 0, sizeof( r_gx_cinematic_tex ));
+			r_gx_cinematic_external = false;
+			r_gx_cinematic_ready = false;
+		}
+		return;
+	}
+	if( texnum <= 0 || width <= 0 || height <= 0 || ( width & 3 ) || ( height & 3 ) ||
+		width > 1024 || height > 1024 || ((uintptr_t)buffer & 31u ))
+		return;
+	if( !r_gx_cinematic_external && r_gx_cinematic_tex.tiled )
+	{
+		/* The renderer's own 150 KiB copy is not needed while the caller's is up. */
+		if( r_gx_cinematic_ready )
+			GX_DrawDone();
+		R_GXReleaseCinematicSoftwarePixels();
+		R_GXFreeCinematicStorage( r_gx_cinematic_tex.tiled );
+		memset( &r_gx_cinematic_tex, 0, sizeof( r_gx_cinematic_tex ));
+		r_gx_cinematic_ready = false;
+	}
+	if( !r_gx_cinematic_ready || (const byte *)r_gx_cinematic_tex.tiled != buffer ||
+		r_gx_cinematic_tex.w != width || r_gx_cinematic_tex.h != height )
+	{
+		GX_InitTexObj( &r_gx_cinematic_tex.obj, (void *)buffer, width, height, GX_TF_RGB565,
+			GX_CLAMP, GX_CLAMP, GX_FALSE );
+		GX_InitTexObjFilterMode( &r_gx_cinematic_tex.obj, GX_LINEAR, GX_LINEAR );
+		if( !r_gx_cinematic_external )
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: cinematic GX pretiled %dx%d ptr=%p tex=%d\n",
+				width, height, buffer, texnum );
+	}
+	r_gx_cinematic_updates++;	/* also quiets the first-binds log */
+	r_gx_cinematic_tex.tiled = (u16 *)buffer;
+	r_gx_cinematic_tex.alloc_bytes = 0;
+	r_gx_cinematic_tex.texnum = (unsigned)texnum;
+	r_gx_cinematic_tex.w = width;
+	r_gx_cinematic_tex.h = height;
+	r_gx_cinematic_tex.fmt = GX_TF_RGB565;
+	r_gx_cinematic_tex.valid = true;
+	r_gx_cinematic_external = true;
+	r_gx_cinematic_ready = true;
+	GX_InvalidateTexAll();
+	r_gx_bound_texnum = 0;
+	r_gx_bound_fmt = 0;
+}
+
 void GL_UpdateCinematicTexture( int texnum, int width, int height, const byte *buffer,
 	const uint16_t *dirty_tiles, uint dirty_count, qboolean full_upload )
 {
 	double stage_start, stage_tiles, stage_flush;
 	unsigned update_number;
+	qboolean gx_tiled;
+	if( !dirty_tiles && dirty_count == REF_CINEMATIC_PRETILED )
+	{
+		R_GXCinematicPretiled( texnum, width, height, buffer );
+		return;
+	}
+	gx_tiled = ( dirty_count & REF_CINEMATIC_GXTILED ) != 0;
+	dirty_count &= ~REF_CINEMATIC_GXTILED;
+	if( dirty_count > 40u * 30u )
+		dirty_count = 40u * 30u;
+	if( r_gx_cinematic_external )
+		R_GXCinematicPretiled( texnum, 0, 0, NULL );
 	if( texnum <= 0 || width != GC_GX_CINEMATIC_WIDTH || height != GC_GX_CINEMATIC_HEIGHT || !buffer )
 		return;
 	update_number = ++r_gx_cinematic_updates;
@@ -1847,9 +1946,13 @@ void GL_UpdateCinematicTexture( int texnum, int width, int height, const byte *b
 			GX_CLAMP, GX_CLAMP, GX_FALSE );
 		GX_InitTexObjFilterMode( &r_gx_cinematic_tex.obj, GX_LINEAR, GX_LINEAR );
 	}
-	if( full_upload )
+	if( full_upload && gx_tiled )
+		memcpy( r_gx_cinematic_tex.tiled, buffer, GC_GX_CINEMATIC_BYTES );
+	else if( full_upload )
 		R_GXSwizzleRawCinematic( buffer, r_gx_cinematic_tex.tiled );
-	else if( dirty_count )
+	else if( dirty_count && dirty_tiles && gx_tiled )
+		R_GXCopyTiledCinematicTiles( buffer, r_gx_cinematic_tex.tiled, dirty_tiles, dirty_count );
+	else if( dirty_count && dirty_tiles )
 		R_GXUpdateRawCinematicTiles( buffer, r_gx_cinematic_tex.tiled, dirty_tiles, dirty_count );
 	else
 		return;
@@ -1872,8 +1975,8 @@ void GL_UpdateCinematicTexture( int texnum, int width, int height, const byte *b
 	r_gx_bound_texnum = 0;
 	r_gx_bound_fmt = 0;
 	if( update_number == 1 || !( update_number % 15 ))
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: cinematic gx stages frame=%u tiles=%u full=%d update=%.3fms flush=%.3fms invalidate=%.3fms\n",
-			update_number, dirty_count, full_upload,
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: cinematic gx stages frame=%u tiles=%u full=%d %s update=%.3fms flush=%.3fms invalidate=%.3fms\n",
+			update_number, dirty_count, full_upload, gx_tiled ? "gxtiled" : "swizzle",
 			( stage_tiles - stage_start ) * 1000.0,
 			( stage_flush - stage_tiles ) * 1000.0,
 			( gEngfuncs.pfnTime() - stage_flush ) * 1000.0 );
@@ -1886,6 +1989,11 @@ void R_GXReleaseCinematicTexture( unsigned int texnum )
 {
 	if( !r_gx_cinematic_tex.tiled || r_gx_cinematic_tex.texnum != texnum )
 		return;
+	if( r_gx_cinematic_external )
+	{
+		R_GXCinematicPretiled( (int)texnum, 0, 0, NULL );
+		return;
+	}
 	R_GXReleaseCinematicSoftwarePixels();
 	R_GXFreeCinematicStorage( r_gx_cinematic_tex.tiled );
 	memset( &r_gx_cinematic_tex, 0, sizeof( r_gx_cinematic_tex ));
@@ -1901,6 +2009,8 @@ pixel_t *R_GXAcquireCinematicSoftwarePixels( size_t bytes )
 {
 	if( bytes > GC_GX_CINEMATIC_BYTES )
 		return NULL;
+	if( r_gx_cinematic_external )
+		R_GXCinematicPretiled( 0, 0, 0, NULL );
 	if( !r_gx_cinematic_tex.tiled )
 	{
 		r_gx_cinematic_tex.tiled = R_GXAllocCinematicStorage();
@@ -1952,12 +2062,13 @@ static void R_GXTexCacheReset( void )
 	r_gx_tex_clock = 0;
 	r_gx_hud_ondemand_heap = 0;
 	{
-		u16 *tiled = r_gx_cinematic_tex.tiled;
-		const size_t alloc_bytes = r_gx_cinematic_tex.alloc_bytes;
+		u16 *tiled = r_gx_cinematic_external ? NULL : r_gx_cinematic_tex.tiled;
+		const size_t alloc_bytes = r_gx_cinematic_external ? 0 : r_gx_cinematic_tex.alloc_bytes;
 
 		memset( &r_gx_cinematic_tex, 0, sizeof( r_gx_cinematic_tex ));
 		r_gx_cinematic_tex.tiled = tiled;
 		r_gx_cinematic_tex.alloc_bytes = alloc_bytes;
+		r_gx_cinematic_external = false;
 	}
 	r_gx_cinematic_ready = false;
 	r_gx_tex_world = NULL;
@@ -2023,8 +2134,65 @@ static gc_gx_tex_t *R_GXNativeTexture( image_t *img, unsigned texnum )
 	pixel_t *tex_pixels;
 	qboolean tex_alpha;
 
+	/* GxBake .gsk studio skins (R_GCBakedGskSkin): GX texels at their final
+	 * size, CI ones with a TLUT. Each bind of a CI skin loads its 512-byte
+	 * TLUT into the next of four slots, so a draw still in the pipe keeps its
+	 * palette while the next skin's is loaded. */
+	if( img->gc_gx_cmpr == R_GC_GSK )
+	{
+		const r_gc_gsk_trailer_t *tr;
+		const qboolean alpha = img->gc_gx_native_alpha ? true : false;
+
+		/* Never let these texels reach the RGB565 paths below. */
+		if( !img->pixels[0] || ((uintptr_t)img->pixels[0] & 31 ) || img->size <= sizeof( *tr ))
+			return NULL;
+		tr = (const r_gc_gsk_trailer_t *)((const byte *)img->pixels[0] + img->size - sizeof( *tr ));
+
+		if( r_gx_bound_texnum != texnum || r_gx_bound_fmt != tr->fmt
+			|| r_gx_native_bound_pixels != img->pixels[0] )
+		{
+			static u32 gsk_tlut_next;
+			/* Same as the RGB565 path: view models and sprites clamp. GX only
+			 * repeats power-of-two sizes, so other sizes clamp too. */
+			const qboolean pow2 = !( img->width & ( img->width - 1 )) && !( img->height & ( img->height - 1 ));
+			const u8 wrap = ( !pow2 || R_GXNativeFullRes( img ) || Q_stristr( img->name, "sprites/" ))
+				? GX_CLAMP : GX_REPEAT;
+			gc_gsk_entry_t e;
+			GXTlutObj tlut;
+
+			memset( &e, 0, sizeof( e ));
+			e.fmt = tr->fmt;
+			e.tlut_fmt = tr->tlut_fmt;
+			e.width = (uint16_t)img->width;
+			e.height = (uint16_t)img->height;
+			e.tlut_entries = tr->tlut_entries;
+			e.texels = (const uint8_t *)img->pixels[0];
+			e.tlut = tr->tlut_entries ? (const uint8_t *)img->pixels[0] + tr->tlut_offset : NULL;
+			if( gc_gsk_bind( &e, &t->obj, &tlut, GX_TLUT12 + ( gsk_tlut_next++ & 3u ), wrap ) != 0 )
+				return NULL;
+			GX_InitTexObjFilterMode( &t->obj, alpha ? GX_NEAR : GX_LINEAR, alpha ? GX_NEAR : GX_LINEAR );
+			r_gx_native_bound_pixels = img->pixels[0];
+			t->texnum = texnum;
+			t->w = img->width;
+			t->h = img->height;
+			t->fmt = tr->fmt;
+			t->valid = true;
+			GX_LoadTexObj( &t->obj, GX_TEXMAP0 );
+			r_gx_bound_texnum = texnum;
+			r_gx_bound_fmt = tr->fmt;
+			r_gx_tex_loads++;
+		}
+		else
+		{
+			GX_LoadTexObj( &t->obj, GX_TEXMAP0 );
+			r_gx_tex_reuses++;
+		}
+		R_GXSetTexAlphaTest( alpha );
+		return t;
+	}
+
 	/* CMPR studio skins (r_gx_cmpr.c): already GX texels at their final size. */
-	if( img->gc_gx_cmpr && img->pixels[0] && !((uintptr_t)img->pixels[0] & 31 ))
+	if( img->gc_gx_cmpr == 1 && img->pixels[0] && !((uintptr_t)img->pixels[0] & 31 ))
 	{
 		const qboolean alpha = img->gc_gx_native_alpha ? true : false;
 		const pixel_t *cmpr_pixels = img->pixels[0];

@@ -791,6 +791,73 @@ def copy_tree_if_present(source_root: Path, output_root: Path, relative: str) ->
 			shutil.copy2(child, destination)
 
 
+def stage_gxbake_packs(roots: "list[Path]", output: Path) -> int:
+	"""GxBake packs next to what is staged: gc_studio/<model>.gsk skin packs
+	(`gxbake squeeze --emit`) for models on the disc, sound/**/<name>.dsp
+	DSP ADPCM twins for staged .wav files, and media/*.thp movies and
+	media/*.gcam camera clips. Roots are the data tree and any
+	--gxbake-packs folders, later roots winning. Intro companions
+	(media/*.gcvid + .gcpcm, `gxbake intro`: big-endian GCV3/GCPB, or
+	GCV2/GCPA with --legacy-gcvid) come from the packs only, not from the
+	data tree, and replace the ones built from the retail .avi.
+	Returns files staged."""
+	staged = 0
+	model_stems = {p.stem.lower() for p in output.rglob("*.mdl")}
+	for root_index, root in enumerate(roots):
+		if not root or not root.is_dir():
+			continue
+		studio = root / "gc_studio"
+		if studio.is_dir():
+			for gsk in sorted(studio.glob("*.gsk")):
+				if gsk.stem.lower() not in model_stems:
+					continue
+				dest = output / "gc_studio" / gsk.name.lower()
+				dest.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(gsk, dest)
+				staged += 1
+		sound = root / "sound"
+		if sound.is_dir():
+			for dsp in sorted(sound.rglob("*.dsp")):
+				rel = dsp.relative_to(root)
+				if not ( output / rel.with_suffix(".wav") ).is_file():
+					continue
+				dest = output / rel
+				dest.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(dsp, dest)
+				staged += 1
+		media = root / "media"
+		if media.is_dir():
+			# THP movies (`gxbake video`, preferred over .gcvid/.avi by
+			# avi_gc.c) and .gcam camera clips (`gxbake camera`, gc_cam).
+			for movie in sorted([*media.glob("*.thp"), *media.glob("*.gcam")]):
+				dest = output / "media" / movie.name.lower()
+				dest.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(movie, dest)
+				staged += 1
+			if root_index > 0:
+				for movie in gxbake_pack_intro_media([root]).values():
+					dest = output / "media" / movie.name.lower()
+					dest.parent.mkdir(parents=True, exist_ok=True)
+					shutil.copy2(movie, dest)
+					staged += 1
+	if staged:
+		print(f"GxBake packs: staged {staged} .gsk/.dsp/.thp/.gcam/.gcvid/.gcpcm file(s)")
+	return staged
+
+
+def gxbake_pack_intro_media(packs: "list[Path]") -> "dict[str, Path]":
+	"""media/<name>.gcvid/.gcpcm in --gxbake-packs folders (later packs win),
+	keyed by their disc path. avi_gc.c reads GCV3/GCPB and GCV2/GCPA."""
+	found: dict[str, Path] = {}
+	for root in packs:
+		media = root / "media"
+		if not media.is_dir():
+			continue
+		for movie in sorted([*media.glob("*.gcvid"), *media.glob("*.gcpcm")]):
+			found[f"media/{movie.name.lower()}"] = movie
+	return found
+
+
 def copy_alias_if_present(output_root: Path, source_relative: str, alias_relative: str) -> None:
 	source = output_root / source_relative
 	if not source.is_file():
@@ -3686,6 +3753,9 @@ def write_smoke_overrides(
 		lines.append(f"changelevel3 {Path(changelevel3).stem}")
 	elif landmark3:
 		lines.append(f"landmark3 {landmark3}")
+	if os.environ.get("XASH_GC_PROBE_GCCAM"):
+		# GxBake camera clip over the game view: `<file>:<clip>` (gc_cam_cmd.c)
+		lines.append(f"gccam {os.environ['XASH_GC_PROBE_GCCAM']}")
 	if os.environ.get("XASH_GC_PROBE_PROFILE") == "1":
 		lines.append("profile")
 	if os.environ.get("XASH_GC_PROBE_AUTOCAMPAIGN"):
@@ -3777,6 +3847,9 @@ def write_probe_newgame_override(
 		lines.append(f"changelevel3 {Path(changelevel3).stem}")
 	elif landmark3:
 		lines.append(f"landmark3 {landmark3}")
+	if os.environ.get("XASH_GC_PROBE_GCCAM"):
+		# GxBake camera clip over the game view: `<file>:<clip>` (gc_cam_cmd.c)
+		lines.append(f"gccam {os.environ['XASH_GC_PROBE_GCCAM']}")
 	if os.environ.get("XASH_GC_PROBE_PROFILE") == "1":
 		lines.append("profile")
 	if os.environ.get("XASH_GC_PROBE_AUTOCAMPAIGN"):
@@ -4976,6 +5049,14 @@ def main() -> None:
 		help="do not auto-stage sibling gamedirs next to --data (dod, gearbox, …)",
 	)
 	parser.add_argument("--extras", type=Path, default=gc_out / "valve" / "extras.pk3")
+	parser.add_argument(
+		"--gxbake-packs",
+		type=Path,
+		action="append",
+		default=[Path(p) for p in os.environ.get("XASH_GC_GXBAKE_PACKS", "").split(os.pathsep) if p],
+		help="folder of GxBake output (gc_studio/*.gsk, sound/**/*.dsp) to stage beside the data "
+		"(repeatable; also XASH_GC_GXBAKE_PACKS, os.pathsep-separated)",
+	)
 	parser.add_argument("--output", type=Path, default=Path("OUT/xash3d-gc.iso"))
 	parser.add_argument(
 		"--smoke-map",
@@ -5230,6 +5311,7 @@ def main() -> None:
 				tas=args.probe_tas,
 				dumpframes=args.probe_dumpframes,
 			)
+			stage_gxbake_packs([args.data, *args.gxbake_packs], smoke_data)
 			validation_errors = validate_smoke_assets(smoke_data, args.smoke_map)
 			if validation_errors:
 				print("Smoke asset validation failed:", file=sys.stderr)
@@ -5331,6 +5413,7 @@ def main() -> None:
 				print("Warning: GameCube retail menu background bake failed.", file=sys.stderr)
 			if not stage_gc_loading_assets(args.data, staged_data):
 				print("Warning: GameCube loading plaque bake failed.", file=sys.stderr)
+			stage_gxbake_packs([args.data, *args.gxbake_packs], staged_data)
 			if primary_gamedir == "valve":
 				validation_errors = validate_staged_retail_assets(staged_data)
 				if validation_errors:
@@ -5387,6 +5470,8 @@ def main() -> None:
 					play_lines.append("autohop")
 				if os.environ.get("XASH_GC_PROBE_MODELTRACE") == "1":
 					play_lines.append("modeltrace")
+				if os.environ.get("XASH_GC_PROBE_GCCAM"):
+					play_lines.append(f"gccam {os.environ['XASH_GC_PROBE_GCCAM']}")
 				if os.environ.get("XASH_GC_PROBE_PROFILE") == "1":
 					play_lines.append("profile")
 				# Early BBA/eth2sp1 via gamecube.cfg → argv -net*.
@@ -5432,6 +5517,8 @@ def main() -> None:
 					menu_lines.extend(probe_cmd_cfg_lines(os.environ["XASH_GC_PROBE_CMD"]))
 				if os.environ.get("XASH_GC_PROBE_MEMREPORT") == "1":
 					menu_lines.append("memreport")
+				if os.environ.get("XASH_GC_PROBE_GCCAM"):
+					menu_lines.append(f"gccam {os.environ['XASH_GC_PROBE_GCCAM']}")
 				if os.environ.get("XASH_GC_PROBE_PROFILE") == "1":
 					menu_lines.append("profile")
 				if os.environ.get("XASH_GC_PROBE_NOLIVEPVS") == "1":
@@ -5467,6 +5554,12 @@ def main() -> None:
 				overlay_root,
 				include_startup_vids=not args.skip_startup_vids,
 			)
+			# A pack's intro companion (staged above) beats the one built
+			# from the retail .avi.
+			pack_intro = gxbake_pack_intro_media(list(args.gxbake_packs))
+			if pack_intro:
+				overlays = tuple(o for o in overlays if o[0] not in pack_intro)
+				print(f"GxBake packs: intro media from packs: {', '.join(sorted(pack_intro))}")
 			build_disc(
 				args.dol,
 				staged_data,

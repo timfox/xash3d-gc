@@ -68,6 +68,8 @@ struct movie_state_s
 	qboolean		raw_rgb565;
 	qboolean		raw_delta_tiles;
 	qboolean		raw_static_frame;
+	qboolean		raw_big_endian;	// GCV3: header, offsets, tile counts/indices big-endian
+	qboolean		raw_gx_tiled;	// GCV3 flag bit 29: frame is the GX_TF_RGB565 texture itself
 	qboolean		active;
 	qboolean		paused;
 	qboolean		playback_started;
@@ -77,6 +79,7 @@ struct movie_state_s
 	uint16_t		raw_dirty_tiles[AVI_GC_MAX_TILES];
 	uint			raw_dirty_count;
 	qboolean		raw_full_upload;
+	qboolean		thp;		// GameCube: a GxBake THP movie (avi_gc.c AVI_THP*), file is the .thp
 };
 
 #endif // AVI_GC_H
