@@ -732,7 +732,7 @@ void SV_GCIntroRideFrame( void )
 	if( Q_stricmp( GI->gamefolder, "valve" ))
 		return;
 	if( Q_stricmp( sv.name, "c0a0" ) && Q_stricmp( sv.name, "c0a0a" )
-		&& Q_stricmp( sv.name, "c0a0b" ))
+		&& Q_stricmp( sv.name, "c0a0b" ) && Q_stricmp( sv.name, "c0a0c" ))
 		return;
 
 	// a long hitch (disc read) must not throw the car down the track
@@ -746,9 +746,18 @@ void SV_GCIntroRideFrame( void )
 		void GC_SetIntroChangelevelTarget( const char *map, const char *landmark, qboolean arm );
 		void GC_ResetNewGameWorldForChangelevel( void );
 
-		qboolean second = !Q_stricmp( sv.name, "c0a0a" );
-		const char *next = second ? "c0a0b" : "c0a0a";
-		const char *landmark = second ? "c0a0tob" : "c0a0toa";
+		const char *next = "c0a0a", *landmark = "c0a0toa";
+
+		if( !Q_stricmp( sv.name, "c0a0a" ))
+		{
+			next = "c0a0b";
+			landmark = "c0a0tob";
+		}
+		else if( !Q_stricmp( sv.name, "c0a0b" ))
+		{
+			next = "c0a0c";
+			landmark = "c0a0btoc";
+		}
 
 		Con_Reportf( "Xash3D GameCube: intro ride exit %s -> %s\n", sv.name, next );
 		GC_SetIntroChangelevelTarget( next, landmark, true );

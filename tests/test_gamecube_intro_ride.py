@@ -29,7 +29,7 @@ def test_tram_reaching_the_exit_stop_changes_to_c0a0a():
 	src = (ROOT / "engine/server/sv_main.c").read_text()
 	start = src.index("void SV_GCIntroRideFrame( void )\n{")
 	body = src[start:src.index("\n}\n", start)]
-	assert 'second ? "c0a0b" : "c0a0a"' in body
+	assert 'next = "c0a0b";' in body
 	arm = body.index('GC_SetIntroChangelevelTarget( next, landmark, true )')
 	assert arm < body.index('Cbuf_AddText( va( "changelevel2 %s %s')
 
@@ -48,7 +48,18 @@ def test_tram_reaching_the_end_of_c0a0a_changes_to_c0a0b():
 	assert 'return "*15";' in phys
 	assert 'return "trainstop55";' in phys
 	src = (ROOT / "engine/server/sv_main.c").read_text()
-	assert 'second ? "c0a0tob" : "c0a0toa"' in src
+	assert 'landmark = "c0a0tob";' in src
+
+
+def test_tram_reaching_the_end_of_c0a0b_changes_to_c0a0c():
+	phys = (ROOT / "engine/server/sv_phys.c").read_text()
+	assert 'return !Q_strcmp( node, "lower36" );' in phys
+	assert 'return "*74";' in phys
+	assert 'return "lower37";' in phys
+	src = (ROOT / "engine/server/sv_main.c").read_text()
+	assert 'Q_stricmp( sv.name, "c0a0c" ))\n\t\treturn;' in src
+	assert 'next = "c0a0c";' in src
+	assert 'landmark = "c0a0btoc";' in src
 
 
 def test_later_level_changes_rename_the_armed_destination():
