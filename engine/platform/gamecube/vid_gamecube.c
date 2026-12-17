@@ -4464,6 +4464,10 @@ int GC_GetTramFaceVerts( int index, float out[][3], int maxverts )
 	if( !out || maxverts < 3 || index < 0 || index >= gc_tram_face_count )
 		return 0;
 	src = &gc_tram_faces[index];
+	// station faces share these slots for the still-frame painter; they are
+	// in map space and the world draw already has them
+	if( src->flags & GC_TRAM_FACE_WORLD )
+		return 0;
 	n = (int)src->nverts;
 	if( n < 3 )
 		return 0;

@@ -134,3 +134,10 @@ def test_worlddl_bake_folds_switched_on_light_styles():
     # style 36 is added once, style 34 stays off, the style blocks are untouched
     assert bsp.lighting == bytes([50] * 12) + lighting[12:]
     assert "c0a0" not in baker.RIDE_LIT_STYLES
+
+
+def test_tram_draw_leaves_out_station_faces():
+	vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text()
+	getter = vid.split("int GC_GetTramFaceVerts( int index, float out[][3], int maxverts )", 1)[1]
+	getter = getter.split("\n}\n", 1)[0]
+	assert "src->flags & GC_TRAM_FACE_WORLD" in getter
