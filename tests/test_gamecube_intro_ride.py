@@ -141,3 +141,12 @@ def test_tram_draw_leaves_out_station_faces():
 	getter = vid.split("int GC_GetTramFaceVerts( int index, float out[][3], int maxverts )", 1)[1]
 	getter = getter.split("\n}\n", 1)[0]
 	assert "src->flags & GC_TRAM_FACE_WORLD" in getter
+
+
+def test_parked_tram_is_drawn_turned_with_its_entity():
+	vid = (ROOT / "engine/platform/gamecube/vid_gamecube.c").read_text()
+	gx = (ROOT / "ref/gx/r_gx_world.c").read_text()
+	assert "turn[YAW] = ent->v.angles[YAW] - 180.0f;" in vid
+	assert "R_GXDrawTramBaked( ent->v.origin, turn )" in vid
+	assert "lx * turn_cos - ly * turn_sin" in gx
+	assert "lx * turn_sin + ly * turn_cos" in gx

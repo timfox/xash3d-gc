@@ -16571,7 +16571,14 @@ int GC_GXDrawIntroTrain( void )
 				gc_tram_cabin_ride = true;
 		}
 	}
-	return R_GXDrawTramBaked( ent->v.origin, ent->v.angles );
+	{
+		// the bake faces the way the car does at yaw 180; c0a0e parks it at 270
+		vec3_t turn = { 0.0f, 0.0f, 0.0f };
+
+		if( !Q_stricmp( sv.name, "c0a0e" ))
+			turn[YAW] = ent->v.angles[YAW] - 180.0f;
+		return R_GXDrawTramBaked( ent->v.origin, turn );
+	}
 #else
 	return 0;
 #endif

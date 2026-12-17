@@ -13619,14 +13619,16 @@ int R_GXDrawTramBaked( const float *origin, const float *angles )
 	const unsigned short *tram_lm = NULL;
 	int lm_w = 0, lm_h = 0;
 	vec3_t model_org;
+	float turn_sin = 0.0f, turn_cos = 1.0f;
 	static GXTexObj tram_lm_obj;
 	static const float corner_uv[4][2] = {
 		{ 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f }
 	};
 
-	(void)angles;
 	if( !GC_UseGxWorldDraw() || !origin )
 		return 0;
+	if( angles && angles[YAW] != 0.0f )
+		SinCos( DEG2RAD( angles[YAW] ), &turn_sin, &turn_cos );
 	n = GC_GetTramFaceCount();
 	if( n <= 0 )
 		return 0;
@@ -13682,11 +13684,14 @@ int R_GXDrawTramBaked( const float *origin, const float *angles )
 		nv = GC_GetTramFaceVerts( i, pts, 32 );
 		if( nv < 3 )
 			continue;
-		/* Local bake verts → entity origin (no Place yaw — mesh already track-aligned). */
+		// bake verts to entity origin, turned by the caller's yaw
 		for( v = 0; v < nv; v++ )
 		{
-			pts[v][0] = origin[0] + ( pts[v][0] - model_org[0] );
-			pts[v][1] = origin[1] + ( pts[v][1] - model_org[1] );
+			const float lx = pts[v][0] - model_org[0];
+			const float ly = pts[v][1] - model_org[1];
+
+			pts[v][0] = origin[0] + lx * turn_cos - ly * turn_sin;
+			pts[v][1] = origin[1] + lx * turn_sin + ly * turn_cos;
 			pts[v][2] = origin[2] + ( pts[v][2] - model_org[2] );
 		}
 		if( cabin )
