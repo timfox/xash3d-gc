@@ -25,12 +25,13 @@ def test_ride_frame_only_moves_the_valve_c0a0_tram():
 
 def test_tram_reaching_the_exit_stop_changes_to_c0a0a():
 	phys = (ROOT / "engine/server/sv_phys.c").read_text()
-	assert 'Q_strcmp( node_name, "trainstop17" ) && !Q_stricmp( sv.name, "c0a0" )' in phys
+	assert 'return !Q_strcmp( node, "trainstop17" );' in phys
 	src = (ROOT / "engine/server/sv_main.c").read_text()
 	start = src.index("void SV_GCIntroRideFrame( void )\n{")
 	body = src[start:src.index("\n}\n", start)]
-	arm = body.index('GC_SetIntroChangelevelTarget( "c0a0a", "c0a0toa", true )')
-	assert arm < body.index('Cbuf_AddText( "changelevel2 c0a0a c0a0toa')
+	assert 'second ? "c0a0b" : "c0a0a"' in body
+	arm = body.index('GC_SetIntroChangelevelTarget( next, landmark, true )')
+	assert arm < body.index('Cbuf_AddText( va( "changelevel2 %s %s')
 
 
 def test_ride_continues_with_the_c0a0a_tram():
@@ -39,6 +40,15 @@ def test_ride_continues_with_the_c0a0a_tram():
 	assert 'return "trainstop17";' in phys
 	src = (ROOT / "engine/server/sv_main.c").read_text()
 	assert 'Q_stricmp( sv.name, "c0a0" ) && Q_stricmp( sv.name, "c0a0a" )' in src
+
+
+def test_tram_reaching_the_end_of_c0a0a_changes_to_c0a0b():
+	phys = (ROOT / "engine/server/sv_phys.c").read_text()
+	assert 'return !Q_strcmp( node, "trainstop55" );' in phys
+	assert 'return "*15";' in phys
+	assert 'return "trainstop55";' in phys
+	src = (ROOT / "engine/server/sv_main.c").read_text()
+	assert 'second ? "c0a0tob" : "c0a0toa"' in src
 
 
 def test_later_level_changes_rename_the_armed_destination():

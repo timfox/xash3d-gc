@@ -2020,14 +2020,19 @@ static qboolean SV_GCMapHasIntroTram( void )
 // the tram is one entity carried across the ride, but its brush index is per map
 const char *SV_GCIntroTramModel( void )
 {
+	if( !Q_stricmp( sv.name, "c0a0b" ))
+		return "*15";
 	return !Q_stricmp( sv.name, "c0a0a" ) ? "*24" : "*12";
 }
 
-// c0a0a's tram spawns further down the line; the ride enters that map at trainstop17
+// later maps spawn their tram further down the line; the ride enters c0a0a at
+// trainstop17 and c0a0b at trainstop55
 static const char *SV_GCIntroTramStart( edict_t *ent )
 {
 	if( !Q_stricmp( sv.name, "c0a0a" ))
 		return "trainstop17";
+	if( !Q_stricmp( sv.name, "c0a0b" ))
+		return "trainstop55";
 	return SV_GetString( ent->v.target );
 }
 
@@ -2198,8 +2203,20 @@ void SV_GCPlaceNewGameTrackTrains( void )
 	Con_Reportf( "Xash3D GameCube: G277 train=%d (G278 path-follow)\n", found );
 }
 
-// c0a0's trigger_changelevel to c0a0a lies across the track just before trainstop17
+// the trigger_changelevel to the next map lies across the track just before
+// trainstop17 on c0a0 and just after trainstop55 on c0a0a
 static qboolean gc_intro_exit_reached;
+
+static qboolean SV_GCIntroRideIsExitStop( const char *node )
+{
+	if( !node )
+		return false;
+	if( !Q_stricmp( sv.name, "c0a0" ))
+		return !Q_strcmp( node, "trainstop17" );
+	if( !Q_stricmp( sv.name, "c0a0a" ))
+		return !Q_strcmp( node, "trainstop55" );
+	return false;
+}
 
 qboolean SV_GCIntroRideTakeExit( void )
 {
@@ -2391,7 +2408,7 @@ void SV_GCStepIntroTrain( void )
 
 		VectorCopy( dest, train->v.origin );
 		node_name = SV_GetString( path->v.targetname );
-		if( node_name && !Q_strcmp( node_name, "trainstop17" ) && !Q_stricmp( sv.name, "c0a0" ))
+		if( SV_GCIntroRideIsExitStop( node_name ))
 			gc_intro_exit_reached = true;
 		next_name = SV_GetString( path->v.target );
 		if( next_name && next_name[0] )
