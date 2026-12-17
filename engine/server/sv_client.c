@@ -2094,7 +2094,7 @@ static qboolean SV_New_f( sv_client_t *cl )
 	MSG_Init( &msg, "New", msg_buf, sizeof( msg_buf ));
 
 #if XASH_GAMECUBE
-	if( Sys_CheckParm( "-gcnewgame" ))
+	if( 1 ) /* every route: changelevel new diagnostics */
 		Con_Reportf( "Xash3D GameCube: server new command state=%d spawncount=%d\n",
 			cl->state, svs.spawncount );
 #endif
@@ -2654,7 +2654,7 @@ SV_Spawn_f
 static qboolean SV_Spawn_f( sv_client_t *cl )
 {
 #if XASH_GAMECUBE
-	if( Sys_CheckParm( "-gcnewgame" ))
+	if( 1 ) /* every route: changelevel spawn diagnostics */
 		Con_Reportf( "Xash3D GameCube: server spawn command state=%d arg=%s spawncount=%d\n",
 			cl->state, Cmd_Argc() > 1 ? Cmd_Argv( 1 ) : "<none>", svs.spawncount );
 #endif
@@ -2691,7 +2691,7 @@ SV_Begin_f
 static qboolean SV_Begin_f( sv_client_t *cl )
 {
 #if XASH_GAMECUBE
-	if( Sys_CheckParm( "-gcnewgame" ))
+	if( 1 ) /* every route: changelevel spawn diagnostics */
 		Con_Reportf( "Xash3D GameCube: server begin command state=%d\n", cl->state );
 #endif
 
@@ -2705,7 +2705,7 @@ static qboolean SV_Begin_f( sv_client_t *cl )
 	SetBits( cl->flags, FCL_HOLD_FIRST_DATAGRAM );
 
 #if XASH_GAMECUBE
-	if( Sys_CheckParm( "-gcnewgame" ))
+	if( 1 ) /* every route: changelevel spawn diagnostics */
 		Con_Reportf( "Xash3D GameCube: server begin ready cs_spawned edict=%d model=%d\n",
 			cl->edict ? NUM_FOR_EDICT( cl->edict ) : -1,
 			cl->edict ? cl->edict->v.modelindex : -1 );

@@ -1573,16 +1573,17 @@ qboolean SV_SpawnServer( const char *mapname, const char *startspot, qboolean ba
 	{
 		Con_Reportf( "Xash3D GameCube: G201 delta reinit skipped (newgame/gcmap)\n" );
 	}
-#if XASH_DODGC_NETWORK
-	/* DoD: the game DLL load already parsed delta.lst and the file does not
-	 * change between maps. Reading it again (three loads with the diagnostic
-	 * below) at a level change failed on the fragmented heap with 117 KB
-	 * free and was fatal (ceres, charlie to avalanche, soak run 7). */
+	/* Every game: the game DLL load already parsed delta.lst and the file
+	 * does not change between maps (GoldSrc parses it once at startup too).
+	 * Reading it again (three loads with the diagnostic below) and regrowing
+	 * every table at a level change failed on the fragmented heap: DoD
+	 * charlie to avalanche (soak run 7), and HL1 c3a2 to c3a2a out of memory
+	 * at net_encode.c Delta_AddField. It also dropped the game DLL's custom
+	 * encoders, which Delta_Shutdown clears. */
 	else if( Delta_IsInitialized( ))
 	{
 		Con_Reportf( "Xash3D GameCube: delta reinit skipped (already initialized)\n" );
 	}
-#endif
 	else
 	{
 		/* Temporary G201 evidence: FS_FileExists and FS_LoadFile use separate

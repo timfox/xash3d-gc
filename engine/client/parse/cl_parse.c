@@ -56,6 +56,30 @@ static qboolean CL_GameCubeLocalMapRoute( void )
 	return Host_IsLocalClient() && CL_GameCubeMapRoute();
 }
 
+/* Entities past the client table keep no baseline, but a baseline's
+ * entityType picks the delta table (beams use the custom entity table),
+ * so a delta read against a zero baseline desynced the stream whenever an
+ * out-of-table entity was a beam. Keep just those two bits per entity. */
+#define CL_GC_OOR_TYPES 2048	/* entity numbers; the server's edict cap is lower */
+static byte cl_gc_oor_entity_type[CL_GC_OOR_TYPES / 4];	/* 2 bits each */
+
+void CL_GCSetOutOfTableEntityType( int number, int type )
+{
+	const int shift = ( number & 3 ) * 2;
+
+	if( number < 0 || number >= CL_GC_OOR_TYPES )
+		return;
+	cl_gc_oor_entity_type[number >> 2] = (byte)(( cl_gc_oor_entity_type[number >> 2] & ~( 3 << shift ))
+		| (( type & 3 ) << shift ));
+}
+
+int CL_GCOutOfTableEntityType( int number )
+{
+	if( number < 0 || number >= CL_GC_OOR_TYPES )
+		return 0;
+	return ( cl_gc_oor_entity_type[number >> 2] >> (( number & 3 ) * 2 )) & 3;
+}
+
 static int CL_GameCubeClientEdictLimit( int requested )
 {
 	char value[32];
@@ -1229,6 +1253,26 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
 	if( !cls.changelevel && !cls.changedemo )
 		CL_InitEdicts( cl.maxclients ); // re-arrange edicts
 #if XASH_GAMECUBE
+	else if( clgame.entities && clgame.maxEntities > CL_GCEdictCapacity( ))
+	{
+		/* svc_changing rebuilt the table with the previous map's count, and
+		 * the GameCube map route sizes maxEntities per map (server entity
+		 * count + headroom); upstream never re-inits here because max_edicts
+		 * is fixed per game. A level change into a bigger map left
+		 * maxEntities above the table, so CL_ProcessPacket wrote cl_entity_t
+		 * records past its end (c2a4 -> c2a4b called gameui's
+		 * pfnCreditsActive at pc=430e6000, a float). Keep the count the
+		 * table really holds; entities past it take CL_DeltaEntity's
+		 * keep-in-frame path, as on the first map of this route. Growing the
+		 * table here instead (d009601) cannot get the room on the direct
+		 * route (79-90 KiB of arena tail for 1.1 MiB) and mixed in-table and
+		 * out-of-table entities into a stream that then desynced. */
+		Con_Reportf( "Xash3D GameCube: client edicts kept at table size for %s: table %d, map wants %d\n",
+			clgame.mapname, CL_GCEdictCapacity(), clgame.maxEntities );
+		clgame.maxEntities = CL_GCEdictCapacity();
+	}
+#endif
+#if XASH_GAMECUBE
 	if( CL_GameCubeLocalMapRoute() || Sys_CheckParm( "-gcconnect" ))
 		Con_Reportf( "Xash3D GameCube: serverdata client edicts ready\n" );
 	if( Sys_CheckParm( "-gcconnect" ) && cl.worldmodel && clgame.entities )
@@ -1487,6 +1531,9 @@ void CL_ParseBaseline( sizebuf_t *msg, connprotocol_t proto )
 	const entity_state_t nullstate = { 0 };
 
 	Delta_InitClient ();	// finalize client delta's
+#if XASH_GAMECUBE
+	memset( cl_gc_oor_entity_type, 0, sizeof( cl_gc_oor_entity_type ));
+#endif
 
 	while( 1 )
 	{
@@ -1534,6 +1581,7 @@ void CL_ParseBaseline( sizebuf_t *msg, connprotocol_t proto )
 					Delta_ReadGSFields( msg, delta_type, &nullstate, &discarded, 1.0f );
 				}
 				else MSG_ReadDeltaEntity( msg, &nullstate, &discarded, 1, player, 1.0f );
+				CL_GCSetOutOfTableEntityType( newnum, discarded.entityType );
 				continue;
 			}
 #endif

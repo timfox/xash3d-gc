@@ -21,6 +21,27 @@ GNU General Public License for more details.
 
 typedef struct base_command_hashmap_s base_command_hashmap_t;
 
+#if XASH_GAMECUBE
+/* GameCube: ~1100 cvars, commands and aliases each had their own heap
+ * block holding a copy of the name (16-byte small header + ~27 bytes +
+ * libc overhead): 42-47 KiB of MEM1 at map active (sweep 20261214, master
+ * 240e5f3). Every caller passes the object's own name, which lives until
+ * BaseCmd_Remove, so keep a pointer to it and hand out fixed 16-byte nodes
+ * from 2 KiB slabs with a free list. Same lookups, same order. */
+struct base_command_hashmap_s
+{
+	base_command_t         *basecmd; // base command: cvar, alias or command
+	base_command_hashmap_t *next;
+	base_command_type_e    type;     // type for faster searching
+	const char             *name;    // key for searching (the object's own name)
+};
+
+#define BASECMD_SLAB_NODES 128
+static base_command_hashmap_t *basecmd_free;
+
+static base_command_hashmap_t *BaseCmd_AllocNode( void );
+static void BaseCmd_FreeNode( base_command_hashmap_t *elem );
+#else
 struct base_command_hashmap_s
 {
 	base_command_t         *basecmd; // base command: cvar, alias or command
@@ -28,9 +49,42 @@ struct base_command_hashmap_s
 	base_command_type_e    type;     // type for faster searching
 	char                   name[];   // key for searching
 };
+#endif
 
 static base_command_hashmap_t *hashed_cmds[HASH_SIZE];
 static poolhandle_t basecmd_pool;
+
+#if XASH_GAMECUBE
+static base_command_hashmap_t *BaseCmd_AllocNode( void )
+{
+	base_command_hashmap_t *elem;
+
+	if( !basecmd_free )
+	{
+		base_command_hashmap_t *slab = Mem_Malloc( basecmd_pool, sizeof( *slab ) * BASECMD_SLAB_NODES );
+
+		if( !slab )
+			return NULL;
+		for( int i = 0; i < BASECMD_SLAB_NODES; i++ )
+		{
+			slab[i].next = basecmd_free;
+			basecmd_free = &slab[i];
+		}
+	}
+
+	elem = basecmd_free;
+	basecmd_free = elem->next;
+	return elem;
+}
+
+static void BaseCmd_FreeNode( base_command_hashmap_t *elem )
+{
+	elem->basecmd = NULL;
+	elem->name = NULL;
+	elem->next = basecmd_free;
+	basecmd_free = elem;
+}
+#endif
 
 
 /*
@@ -143,19 +197,25 @@ Add new typed base command to hashmap
 void BaseCmd_Insert( base_command_type_e type, base_command_t *basecmd, const char *name )
 {
 	uint hash = COM_HashKey( name, HASH_SIZE );
-	size_t len = Q_strlen( name );
-	base_command_hashmap_t *elem = Mem_Malloc( basecmd_pool, sizeof( base_command_hashmap_t ) + len + 1 );
 #if XASH_GAMECUBE
+	base_command_hashmap_t *elem = BaseCmd_AllocNode();
 	if( !elem )
 	{
 		Con_Reportf( "Xash3D GameCube: BaseCmd_Insert OOM name=%s (skipped)\n", name );
 		return;
 	}
-#endif
+
+	elem->basecmd = basecmd;
+	elem->type = type;
+	elem->name = name;
+#else
+	size_t len = Q_strlen( name );
+	base_command_hashmap_t *elem = Mem_Malloc( basecmd_pool, sizeof( base_command_hashmap_t ) + len + 1 );
 
 	elem->basecmd = basecmd;
 	elem->type = type;
 	Q_strncpy( elem->name, name, len + 1 );
+#endif
 
 	// link the variable in alphanumerical order
 	base_command_hashmap_t *cur, *find;
@@ -208,7 +268,11 @@ void BaseCmd_Remove( base_command_type_e type, const char *name )
 	else
 		hashed_cmds[hash] = i->next;
 
+#if XASH_GAMECUBE
+	BaseCmd_FreeNode( i );
+#else
 	Z_Free( i );
+#endif
 }
 
 /*
@@ -222,11 +286,17 @@ void BaseCmd_Init( void )
 {
 	basecmd_pool = Mem_AllocPoolExt( "BaseCmd", MEM_SMALL_ALLOC_OPT );
 	memset( hashed_cmds, 0, sizeof( hashed_cmds ) );
+#if XASH_GAMECUBE
+	basecmd_free = NULL;
+#endif
 }
 
 void BaseCmd_Shutdown( void )
 {
 	Mem_FreePool( &basecmd_pool );
+#if XASH_GAMECUBE
+	basecmd_free = NULL;
+#endif
 }
 
 /*
