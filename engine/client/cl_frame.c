@@ -778,6 +778,9 @@ static void CL_DeltaEntity( sizebuf_t *msg, frame_t *frame, int newnum, entity_s
 		if( has_update )
 		{
 			entity_state_t base = { 0 };
+			/* A new entity deltas from its baseline: its entityType decides
+			 * which delta table the server wrote with. */
+			base.entityType = CL_GCOutOfTableEntityType( newnum );
 			/* Read with a valid index; OOB numbers reject without reading. */
 			alive = MSG_ReadDeltaEntity( msg, old ? old : &base, state, 1, delta_type, cl.mtime[0] );
 		}

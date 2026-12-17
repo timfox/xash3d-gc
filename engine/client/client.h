@@ -876,6 +876,8 @@ void CL_InitEdicts( int maxclients );
 void CL_FreeEdicts( void );
 #if XASH_GAMECUBE
 int CL_GCEdictCapacity( void );
+void CL_GCSetOutOfTableEntityType( int number, int type );
+int CL_GCOutOfTableEntityType( int number );
 #endif
 void CL_ClearWorld( void );
 void CL_DrawCenterPrint( void );
