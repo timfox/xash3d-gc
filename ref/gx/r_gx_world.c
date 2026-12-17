@@ -12773,8 +12773,22 @@ static void R_GXPrepareStudioState( qboolean viewmodel )
 	 * was a compact 27×13×60u scientist 845u from the dump eye).
 	 * GX_Flush alone is not a GP wait — CapFaces still in-flight when the
 	 * vtx desc flips produced the invariant ~28k pure-white silhouettes on
-	 * caen/flash CapFaces listens (identical screen mask across maps). */
-	GX_DrawDone();
+	 * caen/flash CapFaces listens (identical screen mask across maps).
+	 * The wait is kept for that case only: a CapFaces layout (face mode
+	 * set) is what may still be in flight. After the world display lists,
+	 * brush entities, effects or another model, the descriptor writes go
+	 * through the FIFO in order behind the draws, and a full drain here only
+	 * held the CPU idle while Flipper finished (on hardware, several times
+	 * a frame; Dolphin shows it as ~0 ms). -gcstudiosync drains every time,
+	 * as before, for comparison. */
+	{
+		static int always_sync = -1;
+
+		if( always_sync < 0 )
+			always_sync = gEngfuncs.Sys_CheckParm( "-gcstudiosync" ) ? 1 : 0;
+		if( always_sync || r_gx_face_mode != GC_GX_FACE_MODE_NONE )
+			GX_DrawDone();
+	}
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc( GX_VA_POS, GX_DIRECT );
 	GX_SetVtxDesc( GX_VA_CLR0, GX_DIRECT );
