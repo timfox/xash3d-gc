@@ -56,3 +56,14 @@ def test_later_level_changes_rename_the_armed_destination():
 	start = src.index("void SV_QueueChangeLevel( const char *level, const char *landname )\n{")
 	body = src[start:src.index("\n}\n", start)]
 	assert "GC_SetIntroChangelevelTarget( mapname, landname, false );" in body
+
+
+def test_intro_tram_takes_the_elevator_at_upper1():
+	src = (Path(__file__).resolve().parents[1] / "engine/server/sv_phys.c").read_text()
+	start = src.index("static edict_t *SV_GCIntroLiftStart")
+	body = src[start:src.index("\n}", start)]
+	assert '"upper1"' in body and '"c0a0b"' in body
+	assert "func_trackautochange" in body
+	step = src[src.index("void SV_GCStepIntroTrain( void )\n{"):]
+	assert "lifting = SV_GCIntroLiftStep( train );" in step
+	assert "SV_GCIntroLiftStart( train, node_name" in step

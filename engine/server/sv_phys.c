@@ -2226,6 +2226,77 @@ qboolean SV_GCIntroRideTakeExit( void )
 	return reached;
 }
 
+// upper1 on c0a0b is a dead end: a func_trackautochange lowers the car 1271
+// units and turns it a quarter turn onto lower1. The HLSDK mover needs thinks
+// and pushers, which this ride does not run, so move both here.
+#define GC_INTRO_LIFT_SPEED 100.0f
+
+static edict_t *gc_intro_lift;
+static float gc_intro_lift_left, gc_intro_lift_turn;
+static qboolean gc_intro_lift_used;
+
+static edict_t *SV_GCIntroFindLowerTrack( void )
+{
+	int e;
+
+	for( e = svs.maxclients + 1; e < svgame.numEntities; e++ )
+	{
+		edict_t *ent = SV_EdictNum( e );
+
+		if( SV_IsValidEdict( ent ) && !Q_stricmp( SV_ClassName( ent ), "path_track" )
+			&& !Q_strcmp( SV_GetString( ent->v.targetname ), "lower1" ))
+			return ent;
+	}
+	return NULL;
+}
+
+static edict_t *SV_GCIntroLiftStart( const edict_t *train, const char *node, edict_t *lower )
+{
+	int e;
+
+	if( !node || Q_strcmp( node, "upper1" ) || Q_stricmp( sv.name, "c0a0b" ) || !lower )
+		return NULL;
+	gc_intro_lift = NULL;
+	for( e = svs.maxclients + 1; e < svgame.numEntities; e++ )
+	{
+		edict_t *ent = SV_EdictNum( e );
+
+		if( SV_IsValidEdict( ent ) && !Q_stricmp( SV_ClassName( ent ), "func_trackautochange" ))
+		{
+			gc_intro_lift = ent;
+			break;
+		}
+	}
+	gc_intro_lift_left = train->v.origin[2] - ( lower->v.origin[2] + 4.0f );
+	if( gc_intro_lift_left <= 0.0f )
+		return NULL;
+	gc_intro_lift_turn = 90.0f / gc_intro_lift_left;
+	gc_intro_lift_used = true;
+	Con_Reportf( "Xash3D GameCube: intro elevator down %.0f\n", gc_intro_lift_left );
+	return lower;
+}
+
+// true while the elevator owns the car
+static qboolean SV_GCIntroLiftStep( edict_t *train )
+{
+	float drop;
+
+	if( gc_intro_lift_left <= 0.0f )
+		return false;
+	drop = Q_min( gc_intro_lift_left, GC_INTRO_LIFT_SPEED * (float)sv.frametime );
+	gc_intro_lift_left -= drop;
+	train->v.origin[2] -= drop;
+	train->v.angles[YAW] += drop * gc_intro_lift_turn;
+	if( gc_intro_lift && SV_IsValidEdict( gc_intro_lift ))
+	{
+		gc_intro_lift->v.origin[2] -= drop;
+		gc_intro_lift->v.angles[YAW] += drop * gc_intro_lift_turn;
+	}
+	if( gc_intro_lift_left <= 0.0f )
+		Con_Reportf( "Xash3D GameCube: intro elevator done z=%.0f\n", train->v.origin[2] );
+	return true;
+}
+
 /*
 =============
 SV_GCStepIntroTrain
@@ -2249,6 +2320,7 @@ void SV_GCStepIntroTrain( void )
 	int first_world = svs.maxclients + 1;
 	vec3_t delta, dest;
 	float dist, step, yaw;
+	qboolean lifting;
 	int pe;
 
 	if( !SV_GCMapHasIntroTram( ))
@@ -2269,6 +2341,9 @@ void SV_GCStepIntroTrain( void )
 		ride_ended = false;
 		ride_arm_time = 0.0;
 		ride_started = false;
+		gc_intro_lift = NULL;
+		gc_intro_lift_left = 0.0f;
+		gc_intro_lift_used = false;
 		Con_Reportf( "Xash3D GameCube: G345 G278 ride reset map=%s\n",
 			sv.name[0] ? sv.name : "?" );
 	}
@@ -2392,6 +2467,7 @@ void SV_GCStepIntroTrain( void )
 #endif
 	}
 
+	lifting = SV_GCIntroLiftStep( train );
 	VectorCopy( path->v.origin, dest );
 	dest[2] += 4.0f;
 	VectorSubtract( dest, train->v.origin, delta );
@@ -2400,7 +2476,9 @@ void SV_GCStepIntroTrain( void )
 	if( step < 0.5f )
 		step = 0.5f;
 
-	if( dist <= step || dist < 1.0f )
+	if( lifting )
+		;
+	else if( dist <= step || dist < 1.0f )
 	{
 		const char *next_name;
 		const char *node_name;
@@ -2427,6 +2505,8 @@ void SV_GCStepIntroTrain( void )
 				break;
 			}
 		}
+		else
+			next_path = SV_GCIntroLiftStart( train, node_name, SV_GCIntroFindLowerTrack( ));
 		if( next_path )
 		{
 			path = next_path;
@@ -2450,7 +2530,7 @@ void SV_GCStepIntroTrain( void )
 	}
 
 	VectorSubtract( dest, train->v.origin, delta );
-	if( delta[0] != 0.0f || delta[1] != 0.0f )
+	if( !lifting && gc_intro_lift_left <= 0.0f && ( delta[0] != 0.0f || delta[1] != 0.0f ))
 	{
 		yaw = (float)( atan2( (double)delta[1], (double)delta[0] ) * ( 180.0 / M_PI ));
 		train->v.angles[YAW] = yaw;
@@ -2477,8 +2557,12 @@ void SV_GCStepIntroTrain( void )
 		{
 			/* World-space cabin offset (trainstop1a dump). Path is mostly
 			 * yaw=180 early; rotate later if turns leave the cabin. */
-			player->v.origin[0] = train->v.origin[0] - 119.0f;
-			player->v.origin[1] = train->v.origin[1] - 32.0f;
+			float sy = 0.0f, cy = 1.0f;
+
+			if( gc_intro_lift_used )
+				SinCos( DEG2RAD( train->v.angles[YAW] - 180.0f ), &sy, &cy );
+			player->v.origin[0] = train->v.origin[0] - 119.0f * cy + 32.0f * sy;
+			player->v.origin[1] = train->v.origin[1] - 119.0f * sy - 32.0f * cy;
 			player->v.origin[2] = train->v.origin[2] + 89.0f;
 			/* The baked Flipper tram is also the authoritative ride floor.
 			 * Keep the normal player hull linked around that floor; merely
