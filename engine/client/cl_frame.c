@@ -2193,7 +2193,9 @@ extern byte sv_gc_muzzleflash[MAX_CLIENTS + 1];
 void CL_GameCubeEmitRaidSprites( void )
 {
 	/* 6 aircraft, up to 6 AA guns and Wheeler's flight line of parked fighters */
-	static cl_entity_t pool[28];
+	/* allocated when the first raid card appears: as a static array it cost every title ~80 KiB */
+	enum { RAID_POOL = 28 };
+	static cl_entity_t *pool;
 	static int previous_count = -1, previous_seen = -1;
 	static qboolean raid_cards_loaded;
 	int count = 0, seen = 0, nosprite = 0, badsprite = 0, rejected = 0;
@@ -2206,7 +2208,7 @@ void CL_GameCubeEmitRaidSprites( void )
 	}
 	if( !SV_Active())
 		return;
-	for( int e = svs.maxclients + 1; e < svgame.numEntities && count < (int)ARRAYSIZE( pool ); e++ )
+	for( int e = svs.maxclients + 1; e < svgame.numEntities && count < RAID_POOL; e++ )
 	{
 		edict_t *ed = SV_EdictNum( e );
 		cl_entity_t *ent;
@@ -2219,6 +2221,8 @@ void CL_GameCubeEmitRaidSprites( void )
 		if( Q_strcmp( cn, "ph_strafer" ) && Q_strcmp( cn, "film_imposter" ) && Q_strcmp( cn, "ph_aa_gun" )
 			&& Q_strcmp( cn, "ph_parked_plane" ))
 			continue;
+		if( !pool && !( pool = calloc( RAID_POOL, sizeof( *pool ))))
+			return;
 		/* Load all three aircraft cards together when the first plane shows: a later kind (Val, Kate) loaded
 		 * mid-raid drew from a stale texture, and loading them at map start lost their alpha test in Dolphin. */
 		if( !raid_cards_loaded && !Q_strcmp( cn, "ph_strafer" ))

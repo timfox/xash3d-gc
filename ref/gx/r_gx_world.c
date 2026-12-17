@@ -4928,9 +4928,9 @@ typedef struct
 	u16 uv[2];
 } ph_vista_vertex_t;
 
-static ph_vista_vertex_t ph_vista_vertices[PH_VISTA_MAX_TRIANGLES * 3]
-	__attribute__(( aligned( 32 )));
-static byte ph_vista_fallback[128 * 128 / 2] __attribute__(( aligned( 32 )));
+/* Allocated only when the harbor map's pack is present: as static arrays these
+ * took 128 KiB from every title, and Half-Life could no longer show a picture. */
+static ph_vista_vertex_t *ph_vista_vertices;
 static byte *ph_vista_dynamic;
 static unsigned ph_vista_count;
 static unsigned ph_vista_size;
@@ -4965,6 +4965,12 @@ static void R_GXHarborVistaReset( void )
 		GX_DrawDone();
 		free( ph_vista_dynamic );
 		ph_vista_dynamic = NULL;
+	}
+	if( ph_vista_vertices )
+	{
+		GX_DrawDone();
+		free( ph_vista_vertices );
+		ph_vista_vertices = NULL;
 	}
 	ph_vista_count = 0;
 	ph_vista_size = 0;
@@ -5004,18 +5010,19 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 				triangles = header[1] & 0xffffu;
 				vertex_bytes = triangles * 3u * sizeof( ph_vista_vertices[0] );
 				if( triangles && triangles <= PH_VISTA_MAX_TRIANGLES
+					&& ( ph_vista_vertices = (ph_vista_vertex_t *)memalign( 32, vertex_bytes )) != NULL
 					&& gEngfuncs.fsapi->Read( file, ph_vista_vertices, vertex_bytes ) == (fs_offset_t)vertex_bytes )
 				{
 					size = R_GXHarborVistaTier( GC_MemBudgetFree() );
 					for( ;; )
 					{
 						size_t texture_bytes = size * size / 2u;
-						texture = size == 128 ? ph_vista_fallback : (byte *)memalign( 32, texture_bytes );
+						texture = (byte *)memalign( 32, texture_bytes );
 						if( texture && gEngfuncs.fsapi->Seek( file,
 							(fs_offset_t)( sizeof( header ) + vertex_bytes + R_GXHarborVistaTierOffset( size )), SEEK_SET ) == 0
 							&& gEngfuncs.fsapi->Read( file, texture, texture_bytes ) == (fs_offset_t)texture_bytes )
 						{
-							if( size > 128 ) ph_vista_dynamic = texture;
+							ph_vista_dynamic = texture;
 							ph_vista_size = size;
 							ph_vista_count = triangles * 3u;
 							DCFlushRange( texture, texture_bytes );
@@ -5027,7 +5034,7 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 								triangles, size );
 							break;
 						}
-						if( texture && size > 128 ) free( texture );
+						if( texture ) free( texture );
 						if( size == 128 ) break;
 						size /= 2;
 					}
