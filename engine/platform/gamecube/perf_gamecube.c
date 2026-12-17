@@ -18,6 +18,7 @@ extern void R_GXGetStateStats( int *, int *, int *, int * );
 #if XASH_GAMECUBE
 #include <time.h>
 #include <ogc/system.h>
+#include <ogc/lwp_watchdog.h>
 #include <ogc/gx.h>
 #include <ogc/lwp.h>
 #include <unistd.h>
@@ -469,6 +470,50 @@ static void GC_ProfCharge( const char *name, double now )
 	gc_prof_last = now;
 }
 
+/* GP stalls by call site (ref/gx GX_DrawDone, see r_local.h): count and
+ * time per site, logged with the stages. */
+#define GC_PROF_MAX_STALLS 64
+static const char *gc_stall_site[GC_PROF_MAX_STALLS];
+static unsigned int gc_stall_us[GC_PROF_MAX_STALLS];
+static unsigned int gc_stall_max_us[GC_PROF_MAX_STALLS];
+static int gc_stall_hits[GC_PROF_MAX_STALLS];
+static int gc_stall_count;
+
+unsigned long long GC_ProfTicks( void )
+{
+	return gettime();
+}
+
+int GC_ProfOn( void )
+{
+	return GC_ProfEnabled( ) ? 1 : 0;
+}
+
+void GC_ProfStall( const char *site, unsigned long long start_ticks )
+{
+	const unsigned int us = (unsigned int)ticks_to_microsecs( diff_ticks( start_ticks, gettime( )));
+	int i;
+
+	for( i = 0; i < gc_stall_count; i++ )
+	{
+		if( gc_stall_site[i] == site )
+			break;
+	}
+	if( i == gc_stall_count )
+	{
+		if( gc_stall_count >= GC_PROF_MAX_STALLS )
+			return;
+		gc_stall_site[i] = site;
+		gc_stall_us[i] = gc_stall_max_us[i] = 0;
+		gc_stall_hits[i] = 0;
+		gc_stall_count++;
+	}
+	gc_stall_us[i] += us;
+	if( us > gc_stall_max_us[i] )
+		gc_stall_max_us[i] = us;
+	gc_stall_hits[i]++;
+}
+
 void GC_ProfMark( const char *name )
 {
 	if( !GC_ProfEnabled( ))
@@ -507,6 +552,16 @@ void GC_ProfFrame( void )
 			gc_prof_over_acc * 1000.0 / gc_prof_over_hits, gc_prof_over_acc * 1000.0 / gc_prof_frames, gc_prof_over_hits );
 	gc_prof_over_acc = 0.0;
 	gc_prof_over_hits = 0;
+	for( i = 0; i < gc_stall_count; i++ )
+	{
+		if( !gc_stall_hits[i] )
+			continue;
+		Con_Reportf( "Xash3D GameCube: profile gpwait site=\"%s\" per_frame=%.3fms hits_per_frame=%.2f max=%.3fms\n",
+			gc_stall_site[i], gc_stall_us[i] / 1000.0 / gc_prof_frames,
+			(double)gc_stall_hits[i] / gc_prof_frames, gc_stall_max_us[i] / 1000.0 );
+		gc_stall_us[i] = gc_stall_max_us[i] = 0;
+		gc_stall_hits[i] = 0;
+	}
 	gc_prof_frames = 0;
 	gc_prof_window_start = now;
 }

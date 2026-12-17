@@ -214,3 +214,37 @@ and binds). Not the cause: host vsync (off in Dolphin and the driver: the wait
 moved), the recorder (still there with recording off). Without it every map
 holds 53–59 fps. Not seen in the last dozen rides. Probably Dolphin/host GPU side, not shown to be game cost; an
 asynchronous flip (item 14) would absorb it if it matters.
+
+### Studio and TriAPI vertex stream: 32 → 24 bytes (not yet measured)
+
+Every studio, viewmodel and TriAPI effect vertex carried a second texture
+coordinate (0, 0) that nothing read: the studio state uses one texgen (TEX0)
+and the snow cap generates from the position. The layout no longer has TEX1,
+so each vertex is 24 FIFO bytes (position, colour, one ST) and two fewer
+CPU stores. The G157/G164 viewmodel probe samples, which ran for every
+triangle and particle, now run on the first viewmodel pass only (the only
+pass that reads them), as the fan path already did.
+
+To confirm on a ride: the `studio: fifo emit` stage and the studio stage per
+map in `scripts/gc-profile-report.py`, and the viewmodel and particles drawing
+as before (a layout and vertex stream that disagree hang the GP at once).
+
+Candidate for a hardware test, not changed: `R_GXPrepareStudioState` calls
+`GX_DrawDone` at each studio relayout (after the world and after brush
+entities), which stalls the CPU until Flipper drains. Dolphin reports that wait
+as ~0 ms, so its cost only shows on hardware.
+
+### GP waits by call site (hardware)
+
+The renderer has about 45 `GX_DrawDone` calls. Each one holds the CPU until
+Flipper has drained the FIFO. On a real GameCube that is time when the CPU does
+nothing. Dolphin finishes GP work at once and shows these waits as ~0 ms, so
+the emulator can't rank them. With `-gcprofile`, every renderer `GX_DrawDone`
+is now timed by file:line, and each 64-frame block adds lines like these:
+
+    profile gpwait site="ref/gx/r_gx_world.c:12777" per_frame=1.250ms hits_per_frame=3.00 max=2.100ms
+
+`scripts/gc-profile-report.py` lists them per map below the stages. On a
+hardware ride, the sites that fire every frame show where CPU/GPU overlap is
+lost; the studio relayout sync in `R_GXPrepareStudioState` is the first
+suspect. Without `-gcprofile`, the cost is one cached flag test per call.

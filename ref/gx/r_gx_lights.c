@@ -128,18 +128,79 @@ void R_GXLightsInit( void )
 	gEngfuncs.Cmd_AddCommand( "gc_lights_list", R_GXLightsList_f, "list the Christmas light strings" );
 }
 
-static void R_GXLightsQuad( const vec3_t org, float half )
+/* A round soft bulb: a six-triangle fan on the white texture, full colour
+ * at the centre fading to nothing at the rim. The particle texture on a
+ * square quad drew each bulb as a ~30 px trapezoid at 170 units, so a
+ * string read as bunting (Christmas Nuts s13). TriColor4f folds the alpha
+ * into the colour, which is what an additive draw wants. */
+static void R_GXLightsDot( const float *org, float half, float r, float g, float b, float a )
 {
-	vec3_t r, u;
+	static const float ring[7][2] = {
+		{ 1.0f, 0.0f }, { 0.5f, 0.866f }, { -0.5f, 0.866f }, { -1.0f, 0.0f },
+		{ -0.5f, -0.866f }, { 0.5f, -0.866f }, { 1.0f, 0.0f } };
+	vec3_t c, to;
+	float d;
+	int i;
 
-	VectorScale( RI.vright, half, r );
-	VectorScale( RI.vup, half, u );
-	TriTexCoord2f( 0.0f, 0.0f ); TriVertex3f( org[0] - r[0] + u[0], org[1] - r[1] + u[1], org[2] - r[2] + u[2] );
-	TriTexCoord2f( 1.0f, 0.0f ); TriVertex3f( org[0] + r[0] + u[0], org[1] + r[1] + u[1], org[2] + r[2] + u[2] );
-	TriTexCoord2f( 1.0f, 1.0f ); TriVertex3f( org[0] + r[0] - u[0], org[1] + r[1] - u[1], org[2] + r[2] - u[2] );
-	TriTexCoord2f( 0.0f, 0.0f ); TriVertex3f( org[0] - r[0] + u[0], org[1] - r[1] + u[1], org[2] - r[2] + u[2] );
-	TriTexCoord2f( 1.0f, 1.0f ); TriVertex3f( org[0] + r[0] - u[0], org[1] + r[1] - u[1], org[2] + r[2] - u[2] );
-	TriTexCoord2f( 0.0f, 1.0f ); TriVertex3f( org[0] - r[0] - u[0], org[1] - r[1] - u[1], org[2] - r[2] - u[2] );
+	/* Pull the disc toward the eye by its radius: a string hangs against a
+	 * wall, and a flat disc facing the camera cut into that wall, so every
+	 * bulb lost a slice along the same straight diagonal (798b8fed2, Nuts). */
+	VectorSubtract( RI.rvp.vieworigin, org, to );
+	d = VectorLength( to );
+	if( d > half * 2.0f )
+		VectorMA( org, half / d, to, c );
+	else
+		VectorCopy( org, c );
+	org = c;
+	for( i = 0; i < 6; i++ )
+	{
+		vec3_t q0, q1;
+
+		VectorMA( org, ring[i][0] * half, RI.vright, q0 );
+		VectorMA( q0, ring[i][1] * half, RI.vup, q0 );
+		VectorMA( org, ring[i + 1][0] * half, RI.vright, q1 );
+		VectorMA( q1, ring[i + 1][1] * half, RI.vup, q1 );
+		TriColor4f( r, g, b, a );
+		TriTexCoord2f( 0.5f, 0.5f );
+		TriVertex3f( org[0], org[1], org[2] );
+		TriColor4f( r, g, b, 0.0f );
+		TriTexCoord2f( 0.5f, 0.5f );
+		TriVertex3f( q0[0], q0[1], q0[2] );
+		TriTexCoord2f( 0.5f, 0.5f );
+		TriVertex3f( q1[0], q1[1], q1[2] );
+	}
+}
+
+/* The four side planes of the view (normals point inward), as the world
+ * DL's chunk test builds them. */
+static void LightsFrustum( vec3_t n[4] )
+{
+	vec3_t fwd, right, up;
+	const float fx = ( RI.rvp.fov_x > 1.0f ? RI.rvp.fov_x : 90.0f ) * (float)M_PI_F / 360.0f;
+	const float fy = ( RI.rvp.fov_y > 1.0f ? RI.rvp.fov_y : 90.0f ) * (float)M_PI_F / 360.0f;
+	const float sx = sinf( fx ), cx = cosf( fx ), sy = sinf( fy ), cy = cosf( fy );
+	int i;
+
+	AngleVectors( RI.rvp.viewangles, fwd, right, up );
+	for( i = 0; i < 3; i++ )
+	{
+		n[0][i] = fwd[i] * sx + right[i] * cx;
+		n[1][i] = fwd[i] * sx - right[i] * cx;
+		n[2][i] = fwd[i] * sy + up[i] * cy;
+		n[3][i] = fwd[i] * sy - up[i] * cy;
+	}
+}
+
+static qboolean LightsSphereVisible( vec3_t n[4], const vec3_t p, float r )
+{
+	vec3_t d;
+	int i;
+
+	VectorSubtract( p, RI.rvp.vieworigin, d );
+	for( i = 0; i < 4; i++ )
+		if( DotProduct( d, n[i] ) < -r )
+			return false;
+	return true;
 }
 
 void R_GXLightsDraw( void )
@@ -150,11 +211,13 @@ void R_GXLightsDraw( void )
 	const double t = gp_cl ? gp_cl->time : 0.0;
 	int si, i, pass, drawn = 0;
 	static qboolean logged;
+	vec3_t fr[4];
 
-	if( gc_lights_n <= 0 || r_lights.value <= 0.0f || !tr.particleTexture )
+	if( gc_lights_n <= 0 || r_lights.value <= 0.0f || !tr.whiteTexture )
 		return;
+	LightsFrustum( fr );
 	GL_SetRenderMode( kRenderTransAdd );
-	GL_Bind( XASH_TEXTURE0, tr.particleTexture );
+	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 	TriBegin( TRI_TRIANGLES );
 	/* Halos first, cores over them. */
 	for( pass = 0; pass < 2; pass++ )
@@ -170,6 +233,17 @@ void R_GXLightsDraw( void )
 			len = VectorLength( d );
 			n = (int)( len / s->spacing ) + 1;
 			n = bound( 2, n, GC_LIGHTS_MAX_BULBS );
+			{
+				/* Whole strings off screen cost nothing: the round bulbs are
+				 * 18 vertices each through the TriAPI, and drawing every
+				 * string every frame took 5.5 ms on the Nuts setup. */
+				vec3_t mid;
+
+				VectorMA( s->a, 0.5f, d, mid );
+				mid[2] -= s->sag * 0.5f;
+				if( !LightsSphereVisible( fr, mid, 0.5f * len + s->sag + s->size * glow * 2.0f ))
+					continue;
+			}
 			for( i = 0; i < n; i++ )
 			{
 				const float f = (float)i / (float)( n - 1 );
@@ -179,6 +253,8 @@ void R_GXLightsDraw( void )
 				p[2] -= s->sag * 4.0f * f * ( 1.0f - f );	/* parabola through both ends */
 				VectorSubtract( p, RI.rvp.vieworigin, delta );
 				if( DotProduct( delta, RI.cull_vforward ) < 0.0f )
+					continue;
+				if( !LightsSphereVisible( fr, p, s->size * ( pass == 0 ? glow : 1.0f ) * 1.5f ))
 					continue;
 				R_GXLightsColor( s->palette, i + si * 7, c );
 				if( tw > 0.0f )
@@ -193,14 +269,12 @@ void R_GXLightsDraw( void )
 				{
 					if( halo <= 0.0f )
 						continue;
-					TriColor4f( c[0], c[1], c[2], halo * k );
-					R_GXLightsQuad( p, s->size * glow );
+					R_GXLightsDot( p, s->size * glow, c[0], c[1], c[2], halo * k );
 				}
 				else
 				{
 					/* Core: the colour pushed toward white, as a lit bulb reads. */
-					TriColor4f( 0.5f + 0.5f * c[0], 0.5f + 0.5f * c[1], 0.5f + 0.5f * c[2], k );
-					R_GXLightsQuad( p, s->size );
+					R_GXLightsDot( p, s->size, 0.5f + 0.5f * c[0], 0.5f + 0.5f * c[1], 0.5f + 0.5f * c[2], k );
 					drawn++;
 				}
 			}

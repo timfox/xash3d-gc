@@ -1444,5 +1444,35 @@ void R_GXCmprSkinSize( int w, int h, int *ow, int *oh );
 size_t R_GXCmprBytes( int w, int h );
 qboolean R_GXEncodeCmprSkin( const byte *src, int sw, int sh, int dw, int dh, qboolean masked, byte *dst );
 int R_GCBakedCmprSkin( const char *name, const byte *texels, int width, int height, qboolean masked );
+
+/* GP stalls by call site. Every GX_DrawDone in the renderer holds the CPU
+ * until Flipper has drained the FIFO: on hardware that is real time spent
+ * doing nothing, while Dolphin finishes GP work at once and reports ~0 ms.
+ * Under -gcprofile each wait is timed and logged per file:line every 64
+ * frames (perf_gamecube.c GC_ProfStall), so a ride shows which syncs fire per
+ * frame and what they cost. Without -gcprofile it is GX_DrawDone plus one
+ * test of a cached flag. */
+/* Not <gccore.h>: it would replace this file's COLOR_WHITE in every
+ * renderer source. */
+#include <ogc/gx.h>
+unsigned long long GC_ProfTicks( void );
+int GC_ProfOn( void );
+void GC_ProfStall( const char *site, unsigned long long start_ticks );
+static inline void R_GXDrawDoneAt( const char *site )
+{
+	unsigned long long t0;
+
+	if( !GC_ProfOn( ))
+	{
+		( GX_DrawDone )( );
+		return;
+	}
+	t0 = GC_ProfTicks();
+	( GX_DrawDone )( );
+	GC_ProfStall( site, t0 );
+}
+#define R_GX_STALL_STR2( x ) #x
+#define R_GX_STALL_STR( x ) R_GX_STALL_STR2( x )
+#define GX_DrawDone() R_GXDrawDoneAt( __FILE__ ":" R_GX_STALL_STR( __LINE__ ))
 #endif
 #endif // GL_LOCAL_H
