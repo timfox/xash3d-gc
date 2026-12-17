@@ -625,6 +625,25 @@ file_t *FS_OpenHandle( searchpath_t *searchpath, int handle, fs_offset_t offset,
 				Con_Reportf( "Xash3D GameCube: FS_OpenHandle BSP static slot offset=%lu len=%lu\n",
 					(unsigned long)offset, (unsigned long)len );
 		}
+		/* A world texture pack opens while its BSP still holds the slot
+		 * above (c0a0e, 2.57 KiB free). It is read and closed before the
+		 * load goes on, so it can borrow one of the static VO slots. */
+		if( !file && fs_gc_opening_name && !Q_strnicmp( fs_gc_opening_name, "media/wt_", 9 ))
+		{
+			int i;
+			for( i = 0; i < 2 && s_gc_intro_file_busy[i]; i++ );
+			if( i < 2 )
+			{
+				memset( &s_gc_intro_file[i], 0, sizeof( s_gc_intro_file[i] ));
+				file = &s_gc_intro_file[i];
+				s_gc_intro_file_busy[i] = true;
+				g_gc_intro_file_busy = true;
+				SetBits( file->flags, FILE_SYS_MALLOC );
+				SetBits( file->flags, FILE_GC_INTRO_STATIC );
+				Con_Reportf( "Xash3D GameCube: FS_OpenHandle pack static slot=%d name=%s\n",
+					i, fs_gc_opening_name );
+			}
+		}
 	}
 #endif
 
