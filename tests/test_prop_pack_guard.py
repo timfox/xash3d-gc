@@ -47,5 +47,16 @@ class PropPackGuardTests(unittest.TestCase):
                 self.assertEqual(self.disc.build_prop_packs(self.src, self.out, self.cache), [])
 
 
+    def test_map_without_props_needs_no_pack(self):
+        import bake_props_goldsrc
+
+        # bake() returns None when the map has no static props (dod-gc's Pearl Harbor maps)
+        with mock.patch.object(bake_props_goldsrc, "bake", return_value=None):
+            with mock.patch.dict(os.environ, {"DODGC_ALLOW_MISSING_PROPPACK": ""}):
+                self.assertEqual(self.disc.build_prop_packs(self.src, self.out, self.cache), [])
+                # and again from the cache stamp, without baking
+                self.assertEqual(self.disc.build_prop_packs(self.src, self.out, self.cache), [])
+
+
 if __name__ == "__main__":
     unittest.main()
