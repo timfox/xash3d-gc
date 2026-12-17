@@ -208,7 +208,7 @@ qboolean Image_LoadBMP( const char *name, const byte *buffer, fs_offset_t filesi
 	{
 		if( image.palette )
 		{
-			Mem_Free( image.palette );
+			Image_FreePalette( image.palette );
 			image.palette = NULL;
 		}
 
@@ -403,7 +403,7 @@ qboolean Image_LoadBMP( const char *name, const byte *buffer, fs_offset_t filesi
 					}
 					break;
 				default:
-					Mem_Free( image.palette );
+					Image_FreePalette( image.palette );
 					Mem_Free( image.rgba );
 					return false;
 				}
@@ -530,7 +530,7 @@ qboolean Image_LoadBMP( const char *name, const byte *buffer, fs_offset_t filesi
 				if( alpha != 255 ) image.flags |= IMAGE_HAS_ALPHA;
 				break;
 			default:
-				Mem_Free( image.palette );
+				Image_FreePalette( image.palette );
 				Mem_Free( image.rgba );
 				return false;
 			}

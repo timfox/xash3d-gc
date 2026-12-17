@@ -731,7 +731,7 @@ void FS_FreeImage( rgbdata_t *pack )
 	#else
 	if( pack->buffer ) Mem_Free( pack->buffer );
 	#endif
-	if( pack->palette ) Mem_Free( pack->palette );
+	Image_FreePalette( pack->palette );
 	Mem_Free( pack );
 }
 
@@ -790,8 +790,7 @@ rgbdata_t *FS_CopyImage( const rgbdata_t *in )
 #if XASH_GAMECUBE
 		if( !out->buffer )
 		{
-			if( out->palette )
-				Mem_Free( out->palette );
+			Image_FreePalette( out->palette );
 			Mem_Free( out );
 			return NULL;
 		}

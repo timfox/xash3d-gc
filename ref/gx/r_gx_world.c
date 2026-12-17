@@ -4960,15 +4960,15 @@ static unsigned R_GXHarborVistaTier( size_t free_bytes )
 
 static void R_GXHarborVistaReset( void )
 {
+	if( ph_vista_dynamic || ph_vista_vertices )
+		GX_DrawDone();
 	if( ph_vista_dynamic )
 	{
-		GX_DrawDone();
 		free( ph_vista_dynamic );
 		ph_vista_dynamic = NULL;
 	}
 	if( ph_vista_vertices )
 	{
-		GX_DrawDone();
 		free( ph_vista_vertices );
 		ph_vista_vertices = NULL;
 	}
@@ -5008,7 +5008,7 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 				&& header[0] == 0x50487674u && ( header[1] >> 16 ) == 4 )
 			{
 				triangles = header[1] & 0xffffu;
-				vertex_bytes = triangles * 3u * sizeof( ph_vista_vertices[0] );
+				vertex_bytes = triangles * 3u * sizeof( ph_vista_vertex_t );
 				if( triangles && triangles <= PH_VISTA_MAX_TRIANGLES
 					&& ( ph_vista_vertices = (ph_vista_vertex_t *)memalign( 32, vertex_bytes )) != NULL
 					&& gEngfuncs.fsapi->Read( file, ph_vista_vertices, vertex_bytes ) == (fs_offset_t)vertex_bytes )
@@ -5043,7 +5043,11 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 			gEngfuncs.fsapi->Close( file );
 		}
 		if( !ph_vista_count )
+		{
+			free( ph_vista_vertices );
+			ph_vista_vertices = NULL;
 			gEngfuncs.Con_Reportf( "Xash3D GameCube: Oahu horizon pack unavailable for %s\n", WORLDMODEL->name );
+		}
 	}
 	if( !ph_vista_count ) return;
 
