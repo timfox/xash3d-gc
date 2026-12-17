@@ -171,6 +171,38 @@ static void R_GXLightsDot( const float *org, float half, float r, float g, float
 	}
 }
 
+/* The four side planes of the view (normals point inward), as the world
+ * DL's chunk test builds them. */
+static void LightsFrustum( vec3_t n[4] )
+{
+	vec3_t fwd, right, up;
+	const float fx = ( RI.rvp.fov_x > 1.0f ? RI.rvp.fov_x : 90.0f ) * (float)M_PI_F / 360.0f;
+	const float fy = ( RI.rvp.fov_y > 1.0f ? RI.rvp.fov_y : 90.0f ) * (float)M_PI_F / 360.0f;
+	const float sx = sinf( fx ), cx = cosf( fx ), sy = sinf( fy ), cy = cosf( fy );
+	int i;
+
+	AngleVectors( RI.rvp.viewangles, fwd, right, up );
+	for( i = 0; i < 3; i++ )
+	{
+		n[0][i] = fwd[i] * sx + right[i] * cx;
+		n[1][i] = fwd[i] * sx - right[i] * cx;
+		n[2][i] = fwd[i] * sy + up[i] * cy;
+		n[3][i] = fwd[i] * sy - up[i] * cy;
+	}
+}
+
+static qboolean LightsSphereVisible( vec3_t n[4], const vec3_t p, float r )
+{
+	vec3_t d;
+	int i;
+
+	VectorSubtract( p, RI.rvp.vieworigin, d );
+	for( i = 0; i < 4; i++ )
+		if( DotProduct( d, n[i] ) < -r )
+			return false;
+	return true;
+}
+
 void R_GXLightsDraw( void )
 {
 	const float glow = r_lights_glow.value > 1.0f ? r_lights_glow.value : 1.0f;
@@ -179,9 +211,11 @@ void R_GXLightsDraw( void )
 	const double t = gp_cl ? gp_cl->time : 0.0;
 	int si, i, pass, drawn = 0;
 	static qboolean logged;
+	vec3_t fr[4];
 
 	if( gc_lights_n <= 0 || r_lights.value <= 0.0f || !tr.whiteTexture )
 		return;
+	LightsFrustum( fr );
 	GL_SetRenderMode( kRenderTransAdd );
 	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 	TriBegin( TRI_TRIANGLES );
@@ -199,6 +233,17 @@ void R_GXLightsDraw( void )
 			len = VectorLength( d );
 			n = (int)( len / s->spacing ) + 1;
 			n = bound( 2, n, GC_LIGHTS_MAX_BULBS );
+			{
+				/* Whole strings off screen cost nothing: the round bulbs are
+				 * 18 vertices each through the TriAPI, and drawing every
+				 * string every frame took 5.5 ms on the Nuts setup. */
+				vec3_t mid;
+
+				VectorMA( s->a, 0.5f, d, mid );
+				mid[2] -= s->sag * 0.5f;
+				if( !LightsSphereVisible( fr, mid, 0.5f * len + s->sag + s->size * glow * 2.0f ))
+					continue;
+			}
 			for( i = 0; i < n; i++ )
 			{
 				const float f = (float)i / (float)( n - 1 );
@@ -208,6 +253,8 @@ void R_GXLightsDraw( void )
 				p[2] -= s->sag * 4.0f * f * ( 1.0f - f );	/* parabola through both ends */
 				VectorSubtract( p, RI.rvp.vieworigin, delta );
 				if( DotProduct( delta, RI.cull_vforward ) < 0.0f )
+					continue;
+				if( !LightsSphereVisible( fr, p, s->size * ( pass == 0 ? glow : 1.0f ) * 1.5f ))
 					continue;
 				R_GXLightsColor( s->palette, i + si * 7, c );
 				if( tw > 0.0f )
