@@ -733,7 +733,7 @@ void SV_GCIntroRideFrame( void )
 		return;
 	if( Q_stricmp( sv.name, "c0a0" ) && Q_stricmp( sv.name, "c0a0a" )
 		&& Q_stricmp( sv.name, "c0a0b" ) && Q_stricmp( sv.name, "c0a0c" )
-		&& Q_stricmp( sv.name, "c0a0d" ))
+		&& Q_stricmp( sv.name, "c0a0d" ) && Q_stricmp( sv.name, "c0a0e" ))
 		return;
 
 	// a long hitch (disc read) must not throw the car down the track
@@ -763,6 +763,11 @@ void SV_GCIntroRideFrame( void )
 		{
 			next = "c0a0d";
 			landmark = "c0a0ctod";
+		}
+		else if( !Q_stricmp( sv.name, "c0a0d" ))
+		{
+			next = "c0a0e";
+			landmark = "c0a0dtoe";
 		}
 
 		Con_Reportf( "Xash3D GameCube: intro ride exit %s -> %s\n", sv.name, next );

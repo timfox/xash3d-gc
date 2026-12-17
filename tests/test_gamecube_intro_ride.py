@@ -87,9 +87,27 @@ def test_tram_reaching_the_end_of_c0a0c_changes_to_c0a0d():
 	assert 'return "*10";' in phys
 	assert 'return "lower76";' in phys
 	src = (ROOT / "engine/server/sv_main.c").read_text()
-	assert 'Q_stricmp( sv.name, "c0a0d" ))\n\t\treturn;' in src
+	assert 'Q_stricmp( sv.name, "c0a0d" )' in src
 	assert 'next = "c0a0d";' in src
 	assert 'landmark = "c0a0ctod";' in src
+
+
+def test_tram_reaching_the_end_of_c0a0d_changes_to_c0a0e():
+	phys = (ROOT / "engine/server/sv_phys.c").read_text()
+	assert 'return !Q_strcmp( node, "lower110" );' in phys
+	assert 'return "*1";' in phys
+	src = (ROOT / "engine/server/sv_main.c").read_text()
+	assert 'Q_stricmp( sv.name, "c0a0e" ))\n\t\treturn;' in src
+	assert 'next = "c0a0e";' in src
+	assert 'landmark = "c0a0dtoe";' in src
+
+
+def test_world_texture_pack_can_open_while_the_bsp_holds_the_static_slot():
+	src = (ROOT / "filesystem/sys.c").read_text()
+	body = src[src.index("file_t *FS_OpenHandle( searchpath_t"):]
+	body = body[:body.index("if( !file )\n\t\treturn NULL;")]
+	assert '"media/wt_"' in body
+	assert "FILE_GC_INTRO_STATIC" in body
 
 
 def test_worlddl_bake_folds_switched_on_light_styles():

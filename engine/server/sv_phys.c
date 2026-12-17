@@ -2026,6 +2026,8 @@ const char *SV_GCIntroTramModel( void )
 		return "*74";
 	if( !Q_stricmp( sv.name, "c0a0d" ))
 		return "*10";
+	if( !Q_stricmp( sv.name, "c0a0e" ))
+		return "*1";
 	return !Q_stricmp( sv.name, "c0a0a" ) ? "*24" : "*12";
 }
 
@@ -2164,7 +2166,8 @@ void SV_GCPlaceNewGameTrackTrains( void )
 			continue;
 		VectorCopy( path->v.origin, ent->v.origin );
 		ent->v.origin[2] += 4.0f;
-		ent->v.angles[YAW] = 180.0f;
+		// c0a0e's tram has already arrived, facing down the last straight
+		ent->v.angles[YAW] = !Q_stricmp( sv.name, "c0a0e" ) ? 270.0f : 180.0f;
 		ent->v.angles[PITCH] = 0.0f;
 		ent->v.angles[ROLL] = 0.0f;
 		ent->v.speed = 0.0f;
@@ -2214,6 +2217,7 @@ void SV_GCPlaceNewGameTrackTrains( void )
 // the trigger_changelevel to the next map lies across the track just before
 // trainstop17 on c0a0 and just after trainstop55 on c0a0a. On c0a0b it is off
 // the track: lower36 fires it by name, and lower76 does the same on c0a0c.
+// On c0a0d it is at lower110, the last node; c0a0e's tram is parked there.
 static qboolean gc_intro_exit_reached;
 
 static qboolean SV_GCIntroRideIsExitStop( const char *node )
@@ -2228,6 +2232,8 @@ static qboolean SV_GCIntroRideIsExitStop( const char *node )
 		return !Q_strcmp( node, "lower36" );
 	if( !Q_stricmp( sv.name, "c0a0c" ))
 		return !Q_strcmp( node, "lower76" );
+	if( !Q_stricmp( sv.name, "c0a0d" ))
+		return !Q_strcmp( node, "lower110" );
 	return false;
 }
 
@@ -2590,7 +2596,7 @@ void SV_GCStepIntroTrain( void )
 
 			// past the elevator the car no longer faces the way it started
 			if( gc_intro_lift_used || !Q_stricmp( sv.name, "c0a0c" )
-				|| !Q_stricmp( sv.name, "c0a0d" ))
+				|| !Q_stricmp( sv.name, "c0a0d" ) || !Q_stricmp( sv.name, "c0a0e" ))
 				SinCos( DEG2RAD( train->v.angles[YAW] - 180.0f ), &sy, &cy );
 			player->v.origin[0] = train->v.origin[0] - 119.0f * cy + 32.0f * sy;
 			player->v.origin[1] = train->v.origin[1] - 119.0f * sy - 32.0f * cy;
