@@ -150,16 +150,24 @@ static int CL_GCLoadFilmSprites( int from, qboolean all )
 			need = (size_t)fsize / 4 + 4 * 1024 <= R_GCFxPixelsFree() ? 24 * 1024 : (size_t)fsize / 4 + 16 * 1024;
 		else
 			need = (size_t)fsize + 16 * 1024;
+		/* A full effect block is no reason to go without: the frames fall
+		 * through to the texture region or the heap (R_GCAllocMip), so the
+		 * heap pays for them too, at up to twice the file's 8-bit pixels.
+		 * The film's own steam1.spr (33738 bytes) failed with 667 KiB of
+		 * heap free because explode1, smoke and zerogxplode had filled the
+		 * block ("effect block free 384 bytes"). */
+		if( R_GCFxPixelsFree() < 4 * 1024 && fsize > 0 )
+			need += 2 * (size_t)fsize;
 		/* The film file reserve (common.c) is 32 KiB held back for the
 		 * next shot's camera and cast: lend it to the fireball and smoke,
 		 * which every shot needs too (dod_kalt, heap 10 KiB with it held). */
-		if( fsize > 0 && R_GCFxPixelsFree() >= 4 * 1024 )
+		if( fsize > 0 )
 		{
 			extern qboolean COM_GCFilmReserveLend( size_t need, const char *for_what );
 
 			COM_GCFilmReserveLend( need, name );
 		}
-		if( fsize <= 0 || GC_MemHeapFreeBytes() < need || R_GCFxPixelsFree() < 4 * 1024 )
+		if( fsize <= 0 || GC_MemHeapFreeBytes() < need )
 		{
 			Con_Reportf( "Xash3D GameCube: capture effect sprite %d %s (%ld bytes) not loaded (heap %s, effect block free %s)\n",
 				i, name, (long)fsize, Q_memprint( GC_MemHeapFreeBytes( )), Q_memprint( R_GCFxPixelsFree( )));
