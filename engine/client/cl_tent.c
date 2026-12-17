@@ -142,12 +142,23 @@ static int CL_GCLoadFilmSprites( int from, qboolean all )
 		 * 128 KiB (DoD's zerogxplode.spr, 198 KiB) is never read whole: the
 		 * sprite loader streams it into a copy shrunk by 2 or more (about a
 		 * quarter of the file), at the free end of the effect block or else
-		 * on the heap, so gate on that copy, not on the whole file. */
+		 * on the heap, so gate on that copy, not on the whole file. The
+		 * loader takes the same path for a smaller file the heap cannot
+		 * hold whole (the film's 96 px fireball, 82 KiB). */
 		fsize = FS_FileSize( name, false );
-		if( fsize > (fs_offset_t)( 128 * 1024 ))
+		if( fsize > (fs_offset_t)( 128 * 1024 ) || (size_t)fsize + 32 * 1024 > GC_MemHeapFreeBytes( ))
 			need = (size_t)fsize / 4 + 4 * 1024 <= R_GCFxPixelsFree() ? 24 * 1024 : (size_t)fsize / 4 + 16 * 1024;
 		else
 			need = (size_t)fsize + 16 * 1024;
+		/* The film file reserve (common.c) is 32 KiB held back for the
+		 * next shot's camera and cast: lend it to the fireball and smoke,
+		 * which every shot needs too (dod_kalt, heap 10 KiB with it held). */
+		if( fsize > 0 && R_GCFxPixelsFree() >= 4 * 1024 )
+		{
+			extern qboolean COM_GCFilmReserveLend( size_t need, const char *for_what );
+
+			COM_GCFilmReserveLend( need, name );
+		}
 		if( fsize <= 0 || GC_MemHeapFreeBytes() < need || R_GCFxPixelsFree() < 4 * 1024 )
 		{
 			Con_Reportf( "Xash3D GameCube: capture effect sprite %d %s (%ld bytes) not loaded (heap %s, effect block free %s)\n",
@@ -167,6 +178,23 @@ static int CL_GCLoadFilmSprites( int from, qboolean all )
 	return -1;
 }
 
+/* Whether a film fireball or smoke sprite in the precache list is still not loaded. */
+static qboolean CL_GCFilmSpritesMissing( void )
+{
+	static const char *const film_sprites[] = { "xplode", "explode", "steam", "smoke", "fire" };
+	int i, k;
+
+	for( i = 1; i < MAX_MODELS && sv.model_precache[i][0]; i++ )
+	{
+		if( cl.models[i] || !Q_stristr( sv.model_precache[i], ".spr" ))
+			continue;
+		for( k = 0; k < (int)ARRAYSIZE( film_sprites ); k++ )
+			if( Q_stristr( sv.model_precache[i], film_sprites[k] ))
+				return true;
+	}
+	return false;
+}
+
 static void CL_GCPrewarmEffectSprites( void )
 {
 	extern size_t R_GCFxPixelsFree( void );
@@ -175,7 +203,8 @@ static void CL_GCPrewarmEffectSprites( void )
 	static size_t heap_taken;
 	static qboolean done;
 	static const void *film_world;
-	static int film_next;
+	static int film_next, film_retries;
+	static double film_retry_at;
 	static qboolean film_done;
 
 	if( !SV_Active() || cls.state != ca_active || !cl.worldmodel )
@@ -184,15 +213,19 @@ static void CL_GCPrewarmEffectSprites( void )
 	{
 		world = cl.worldmodel;
 		film_done = false;
+		film_retries = 0;
+		film_retry_at = 0.0;
 		next = 1;
 		loaded = 0;
 		heap_taken = 0;
 		done = false;
 	}
-	if( done )
-		return;
 	/* -gccapture: the film's explosion and smoke sprites (see
-	 * CL_GCLoadFilmSprites), one a frame, if the pool did not get them. */
+	 * CL_GCLoadFilmSprites), one a frame, if the pool did not get them.
+	 * One the heap could not take is tried again on a later pass, 3 s
+	 * apart and at most 5 times: the heap comes and goes with the shots'
+	 * casts and props (dod_kalt Reels lost explode1/steam1 for the whole
+	 * map after one miss). */
 	if( CL_GCCaptureMode() && !film_done )
 	{
 		if( film_world != (const void *)cl.worldmodel )
@@ -200,12 +233,25 @@ static void CL_GCPrewarmEffectSprites( void )
 			film_world = cl.worldmodel;
 			film_next = 1;
 		}
-		film_next = CL_GCLoadFilmSprites( film_next, false );
-		if( film_next < 0 )
-			film_done = true;
-		else
-			return;
+		if( host.realtime >= film_retry_at )
+		{
+			film_next = CL_GCLoadFilmSprites( film_next, false );
+			if( film_next >= 0 )
+				return;
+			if( film_retries < 5 && CL_GCFilmSpritesMissing( ))
+			{
+				film_retries++;
+				film_next = 1;
+				film_retry_at = host.realtime + 3.0;
+			}
+			else
+				film_done = true;
+		}
+		if( !film_done && !done && film_retries == 0 )
+			return;	/* first pass first, as before */
 	}
+	if( done )
+		return;
 	for( ; next < MAX_MODELS; next++ )
 	{
 		const char *name = sv.model_precache[next];

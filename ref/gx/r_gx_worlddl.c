@@ -1074,6 +1074,22 @@ static u32 *gc_wd_chunk_bytes;	/* aligned size per chunk — avoids O(n²) ARAM 
 static u16 *gc_wd_chunk_cluster;
 static s16 *gc_wd_chunk_mins;	/* n_chunks * 3 */
 static s16 *gc_wd_chunk_maxs;
+/* Texture variants (R_GXTexVarUpdate, below). */
+#define GC_TV_MAX_RULES	64
+typedef struct
+{
+	u32	from_hash;
+	char	to[16];
+	s16	texnum;		/* -1 unresolved, 0 missing */
+	u8	boxed;
+	u16	base;		/* the map's material it swaps (its first with that texture) */
+	s16	mins[3], maxs[3];
+} gc_tv_rule_t;
+static gc_tv_rule_t gc_tv_rules[GC_TV_MAX_RULES];
+static int gc_tv_nrules;
+static char gc_tv_map[64];
+static char gc_tv_loaded[64];	/* "<map>|<variant>" last parsed */
+static u8 gc_tv_matrule[GC_WD_MAX_MATS];	/* 1: some swap names this material's texture */
 static u32 *gc_wd_chunk_ofs;
 static byte *gc_wd_cache;
 static qboolean gc_wd_cache_in_arena;
@@ -1368,6 +1384,10 @@ static void R_GXWorldDLLoad( const char *mapbase )
 	memset( gc_wd_texnum2, 0, sizeof( gc_wd_texnum2 ));
 	for( i = 0; i < gc_wd_hdr.n_mats; i++ )
 		gc_wd_texnum[i] = -1;
+	/* texture variants are parsed again for this map (R_GXTexVarUpdate) */
+	Q_strncpy( gc_tv_map, mapbase, sizeof( gc_tv_map ));
+	gc_tv_loaded[0] = '\0';
+	gc_tv_nrules = 0;
 
 	/* Material table + chunkdir compact mirror from the open file (pre-ARAM).
 	 * Version 1 records are 8 bytes. Version 2 (Lost Coast) records are
@@ -3835,6 +3855,220 @@ static int R_GXWorldDLMatTexnum( u32 mat )
 	return gc_wd_texnum[mat];
 }
 
+/*
+ * Texture variants: the same map with other textures on some of its surfaces, layered over the map's own
+ * (nothing of the map is replaced on disc). maps/<map>.tvr lists named variants:
+ *
+ *   variant market                         // r_texvariant market picks this block
+ *   swap roof01 roof_red                   // every roof01 face draws roof_red
+ *   swap brick_wall2 brick_wall2b box -900 200 -64 -300 900 512   // only chunks whose centre is in the box
+ *
+ * The target is a texture of the map or of its world texture pack (media/wt_<map>.gct, which
+ * scripts/texture_variants_goldsrc.py extends with recoloured or borrowed textures). Textures stream from ARAM
+ * as every world texture does, so a variant costs pack bytes in ARAM, not MEM1. A swap with a box makes a
+ * second material for the faces inside it (n_mats + rule), so one street can wear other roofs than the next.
+ * r_texvariant "" (default) draws the map as built.
+ */
+static CVAR_DEFINE_AUTO( r_texvariant, "", 0, "world texture variant: a 'variant <name>' block of maps/<map>.tvr (empty: the map as built)" );
+static qboolean gc_tv_registered;
+
+static u32 R_GXTexVarHash( const char *s )
+{
+	u32 h = 2166136261u;
+
+	while( s && *s )
+	{
+		char c = *s++;
+
+		if( c >= 'A' && c <= 'Z' )
+			c = (char)( c - 'A' + 'a' );
+		h ^= (u32)(byte)c;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+/* Parse the r_texvariant block of maps/<map>.tvr when the map or the cvar changes. */
+static void R_GXTexVarUpdate( void )
+{
+	char key[sizeof( gc_tv_loaded )], path[96];
+	byte *buf;
+	fs_offset_t len = 0;
+	const char *p;
+	qboolean in_block = false, found = false;
+	int lineno = 0;
+
+	if( !gc_tv_registered )
+	{
+		gEngfuncs.Cvar_RegisterVariable( &r_texvariant );
+		gc_tv_registered = true;
+	}
+	Q_snprintf( key, sizeof( key ), "%s|%s", gc_tv_map, r_texvariant.string );
+	if( !Q_strcmp( key, gc_tv_loaded ))
+		return;
+	Q_strncpy( gc_tv_loaded, key, sizeof( gc_tv_loaded ));
+	gc_tv_nrules = 0;
+	if( !gc_tv_map[0] || !r_texvariant.string[0] )
+		return;
+	if( gc_tv_registered && gc_wd_hdr.n_mats >= GC_WD_MAX_MATS )
+		return;
+	Q_snprintf( path, sizeof( path ), "maps/%s.tvr", gc_tv_map );
+	buf = gEngfuncs.fsapi->LoadFileMalloc( path, &len, false );
+	if( !buf )
+	{
+		gEngfuncs.Con_Printf( "Xash3D GameCube: texture variant %s: no %s\n", r_texvariant.string, path );
+		return;
+	}
+	for( p = (const char *)buf; p < (const char *)buf + len && *p; )
+	{
+		char line[192], w[10][24];
+		const char *nl = p;
+		int n, size;
+
+		while( nl < (const char *)buf + len && *nl && *nl != '\n' )
+			nl++;
+		size = (int)Q_min( (int)( nl - p ), (int)sizeof( line ) - 1 );
+		memcpy( line, p, size );
+		line[size] = '\0';
+		p = ( nl < (const char *)buf + len && *nl ) ? nl + 1 : nl;
+		lineno++;
+		{
+			char *c = Q_strstr( line, "//" );
+
+			if( c )
+				*c = '\0';
+		}
+		n = sscanf( line, "%23s %23s %23s %23s %23s %23s %23s %23s %23s %23s",
+			w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9] );
+		if( n <= 0 )
+			continue;
+		if( !Q_stricmp( w[0], "variant" ) && n >= 2 )
+		{
+			in_block = !Q_stricmp( w[1], r_texvariant.string );
+			found |= in_block;
+			continue;
+		}
+		if( !in_block || !Q_stricmp( w[0], "make" ))	/* make lines are for the pack builder */
+			continue;
+		if( !Q_stricmp( w[0], "swap" ) && ( n == 3 || ( n == 10 && !Q_stricmp( w[3], "box" ))))
+		{
+			gc_tv_rule_t *r;
+			int a;
+
+			if( gc_tv_nrules >= GC_TV_MAX_RULES
+				|| (u32)gc_tv_nrules + gc_wd_hdr.n_mats >= GC_WD_MAX_MATS )
+			{
+				gEngfuncs.Con_Printf( "Xash3D GameCube: texture variant %s: %s line %d: no room for more swaps\n",
+					r_texvariant.string, path, lineno );
+				break;
+			}
+			r = &gc_tv_rules[gc_tv_nrules++];
+			memset( r, 0, sizeof( *r ));
+			r->from_hash = R_GXTexVarHash( w[1] );
+			Q_strncpy( r->to, w[2], sizeof( r->to ));
+			r->texnum = -1;
+			r->boxed = n == 10;
+			for( a = 0; r->boxed && a < 3; a++ )
+			{
+				const float lo = Q_atof( w[4 + a] ), hi = Q_atof( w[7 + a] );
+
+				r->mins[a] = (s16)bound( -32768.0f, Q_min( lo, hi ), 32767.0f );
+				r->maxs[a] = (s16)bound( -32768.0f, Q_max( lo, hi ), 32767.0f );
+			}
+			continue;
+		}
+		gEngfuncs.Con_Printf( "Xash3D GameCube: texture variant %s: %s line %d not understood\n",
+			r_texvariant.string, path, lineno );
+	}
+	free( buf );
+	memset( gc_tv_matrule, 0, sizeof( gc_tv_matrule ));
+	{
+		int r, used = 0;
+
+		for( r = 0; r < gc_tv_nrules; r++ )
+		{
+			u32 m;
+
+			gc_tv_rules[r].texnum = 0;	/* not on this map: never applies */
+			for( m = 0; m < gc_wd_hdr.n_mats; m++ )
+			{
+				if( gc_wd_mats[m].tex_hash != gc_tv_rules[r].from_hash )
+					continue;
+				if( gc_tv_rules[r].texnum == 0 )
+				{
+					gc_tv_rules[r].base = (u16)m;
+					gc_tv_rules[r].texnum = -1;
+					used++;
+				}
+				gc_tv_matrule[m] = 1;
+			}
+		}
+		gEngfuncs.Con_Printf( "Xash3D GameCube: texture variant %s on %s: %d swap(s), %d on this map's textures%s\n",
+			r_texvariant.string, gc_tv_map, gc_tv_nrules, used, found ? "" : " (no such variant in the file)" );
+	}
+}
+
+/* The material a batch of chunk ci draws with: its own, or n_mats + r when swap r applies there. */
+static u32 R_GXTexVarMat( u32 mat, int ci )
+{
+	int r;
+
+	if( !gc_tv_nrules || mat >= gc_wd_hdr.n_mats || !gc_tv_matrule[mat] )
+		return mat;
+	for( r = 0; r < gc_tv_nrules; r++ )
+	{
+		const gc_tv_rule_t *t = &gc_tv_rules[r];
+
+		if( t->from_hash != gc_wd_mats[mat].tex_hash || t->texnum == 0 )
+			continue;
+		if( t->boxed )
+		{
+			int a, inside = 1;
+
+			for( a = 0; a < 3 && inside; a++ )
+			{
+				const int c = ( (int)gc_wd_chunk_mins[ci * 3 + a] + (int)gc_wd_chunk_maxs[ci * 3 + a] ) / 2;
+
+				inside = c >= t->mins[a] && c <= t->maxs[a];
+			}
+			if( !inside )
+				continue;
+		}
+		return gc_wd_hdr.n_mats + (u32)r;
+	}
+	return mat;
+}
+
+/* The map's own material behind a (possibly variant) material. */
+static u32 R_GXTexVarBase( u32 vm )
+{
+	if( vm < gc_wd_hdr.n_mats || vm - gc_wd_hdr.n_mats >= (u32)gc_tv_nrules )
+		return vm < gc_wd_hdr.n_mats ? vm : 0;
+	return gc_tv_rules[vm - gc_wd_hdr.n_mats].base;
+}
+
+/* The texture a (possibly variant) material binds. A swap whose texture is nowhere draws the map's own. */
+static int R_GXTexVarTexnum( u32 vm )
+{
+	extern int Mod_GCWorldPackBindByName( const char *name );
+	gc_tv_rule_t *t;
+
+	if( vm < gc_wd_hdr.n_mats )
+		return R_GXWorldDLMatTexnum( vm );
+	t = &gc_tv_rules[vm - gc_wd_hdr.n_mats];
+	if( t->texnum < 0 )
+	{
+		int texnum = GC_WorldTexnumByHash( R_GXTexVarHash( t->to ));
+
+		if( texnum <= 0 )
+			texnum = Mod_GCWorldPackBindByName( t->to );
+		t->texnum = (s16)( texnum > 0 ? texnum : 0 );
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: texture variant swap -> %s %s (tex %d)\n", t->to,
+			texnum > 0 ? "bound" : "not in the map or its pack, map's own kept", texnum );
+	}
+	return t->texnum > 0 ? t->texnum : R_GXWorldDLMatTexnum( R_GXTexVarBase( vm ));
+}
+
 /* Batches of one material group that lie within 768 units of the eye: how
  * much of the near view a texture bind stands for. A count of all batches
  * ranked the grass of the far hills above the sand underfoot. */
@@ -3942,7 +4176,7 @@ static void R_GXWorldDLDeferBlendLayer( const u16 *idx, int k0, int k1, u32 mat,
 static void R_GXWorldDLDeferFlush( int *drawn )
 {
 	static u16 idx[GC_WD_MAX_CHUNKS];
-	const int nkeys = (int)gc_wd_hdr.n_mats * 2;
+	const int nkeys = (int)( gc_wd_hdr.n_mats + (u32)gc_tv_nrules ) * 2;	/* texture variants: R_GXTexVarMat */
 	int k, cur_chunk = -1, cur_lm = -1, cur_key = -1, cur_far = -1;
 	int group_key = -1, group_start = 0;
 	qboolean bound = false;
@@ -3970,7 +4204,7 @@ static void R_GXWorldDLDeferFlush( int *drawn )
 		if( key != group_key )
 		{
 			if( group_key >= 0 && gc_wd_hdr.version == 2 && (u32)( group_key >> 1 ) < GC_WD_BLEND_MATS
-				&& gc_wd_mats[group_key >> 1].hash2 )
+				&& (u32)( group_key >> 1 ) < gc_wd_hdr.n_mats && gc_wd_mats[group_key >> 1].hash2 )
 			{
 				R_GXWorldDLDeferBlendLayer( idx, group_start, k, (u32)group_key >> 1, group_key & 1 );
 				cur_chunk = -1; cur_lm = -1; cur_key = -1; cur_far = -1;
@@ -3981,7 +4215,8 @@ static void R_GXWorldDLDeferFlush( int *drawn )
 		if( k == gc_wd_defer_n )
 			break;
 		const int lm = (int)( r & 0xffffu );
-		const u32 mat = (u32)key >> 1;
+		const u32 vmat = (u32)key >> 1;	/* a texture variant's material is n_mats + its swap */
+		const u32 mat = R_GXTexVarBase( vmat );
 		const int far_pool = key & 1;
 		byte *chunk;
 		const gc_wd_batch_t *b;
@@ -4021,7 +4256,7 @@ static void R_GXWorldDLDeferFlush( int *drawn )
 		}
 		if( key != cur_key )
 		{
-			const int texnum = R_GXWorldDLMatTexnum( mat );
+			const int texnum = R_GXTexVarTexnum( vmat );
 			const gc_wd_mat_t *m = &gc_wd_mats[mat];
 
 			if( far_pool != cur_far )
@@ -4436,6 +4671,7 @@ int R_GXWorldDLDraw( void )
 
 	gc_wd_envq_n = 0;
 	gc_wd_defer_n = 0;
+	R_GXTexVarUpdate();
 	R_GXWorldDLDynBegin();
 	if( gc_wd_defer_on < 0 )
 		gc_wd_defer_on = gEngfuncs.Sys_CheckParm( "-gcnomatsort" ) ? 0 : 1;
@@ -4726,12 +4962,14 @@ int R_GXWorldDLDraw( void )
 				if( gc_wd_defer_on > 0 && !forced && gc_wd_defer_n < GC_WD_MAX_CHUNKS )
 				{
 					gc_wd_keys[gc_wd_defer_n++] = ( (u64)i << 48 ) | ( (u64)k << 32 )
-						| ( (u64)( b->mat * 2u + ( chunk_far ? 1u : 0u )) << 16 )
+						| ( (u64)( R_GXTexVarMat( b->mat, (int)i ) * 2u + ( chunk_far ? 1u : 0u )) << 16 )
 						| (u64)( lm_slot & 0xffff );
 					drawn++;
 					continue;
 				}
-				if( (int)b->mat != cur_mat )
+				const u32 vmat = R_GXTexVarMat( b->mat, (int)i );	/* a texture variant's swap, or its own */
+
+				if( (int)vmat != cur_mat )
 				{
 					unsigned miss_tex = 0;
 
@@ -4770,7 +5008,8 @@ int R_GXWorldDLDraw( void )
 								gc_wd_masked = false;
 							}
 							else
-								WD_PF( 4, bound = R_GXWorldDLBind( (unsigned)gc_wd_texnum[b->mat] ));
+								WD_PF( 4, bound = R_GXWorldDLBind( vmat != b->mat ? (unsigned)R_GXTexVarTexnum( vmat )
+									: (unsigned)gc_wd_texnum[b->mat] ));
 						if( !bound )
 						{
 							bind_fail++;
@@ -4779,7 +5018,7 @@ int R_GXWorldDLDraw( void )
 					}
 					gc_wd_snow_mat = R_GXWdSnowMat( m );
 					R_GXTevMatAppend( R_GXTevMatFlags( m->tevmat ) ? m->tevmat : 0, 1, 1 );
-					cur_mat = (int)b->mat;
+					cur_mat = (int)vmat;
 				}
 				if( m->flags & GC_WD_MAT_WATER )
 				{

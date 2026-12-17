@@ -406,14 +406,19 @@ static qboolean GCube_HasGameAssets( const char *xashdir, const char *gamedir )
 			return false;
 	}
 
-	if( is_valve )
 	{
-		/* Intro-only probe discs intentionally omit the retail maps tree.  A
-		 * native startup-video companion is sufficient to boot the cinematic path;
-		 * do not reject that legal lightweight staging before the client opens it. */
+		/* Intro-only staging omits the maps tree.  valve: its native intro
+		 * companion is enough.  Any other title: a non-empty startup playlist
+		 * (gxbake intro writes media/StartupVids.txt beside the .gcvid clips),
+		 * so a mod with only its bumpers so far plays them and reaches the menu
+		 * instead of MISSING GAME DATA.  Retail valve ships StartupVids.txt, so
+		 * it keeps the maps spot-check below for half-staged cards. */
 		char movie[MAX_SYSPATH];
-		Q_snprintf( movie, sizeof( movie ), "%s/valve/media/valve.gcvid", xashdir );
-		if( stat( movie, &st ) == 0 && S_ISREG( st.st_mode ))
+		if( is_valve )
+			Q_snprintf( movie, sizeof( movie ), "%s/valve/media/valve.gcvid", xashdir );
+		else
+			Q_snprintf( movie, sizeof( movie ), "%s/%s/media/StartupVids.txt", xashdir, gamedir );
+		if( stat( movie, &st ) == 0 && S_ISREG( st.st_mode ) && st.st_size > 0 )
 			return true;
 	}
 

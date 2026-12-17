@@ -53,9 +53,11 @@ The first frame with `r_snow` on builds the map's snow line (log line
 * **Baked map props** (the prop pack: env_models without a targetname, such as
   dod_kalt's Sherman) take the snow stages in the prop-pack draw, by their
   world box: one cap at the prop's highest point fading down (the Sherman's
-  turret top; its deck, lower down, stays bare). `r_snow_prop_normals 1`
-  (experimental, off) also snows faces that point up at any height, from the
-  pack's vertex normals; on dod_kalt it washed the tank's sides pale.
+  turret top), and `r_snow_prop_normals 1` (on by default) also snows faces
+  within about 25 degrees of up at any height, from the pack's vertex normals,
+  so the Sherman's deck and fenders are white and its sides stay dark (Dolphin
+  2026-12-16). A value of 0.55-0.95 sets the lowest up-component; 0 turns it
+  off. The old 0.55-0.85 ramp washed the sides pale (smoothed normals).
 * **Vehicles and other studio props** draw on the CPU studio path while they take
   snow (the display-list fast path has no snow stages), so a tank's hull and
   turret are capped.

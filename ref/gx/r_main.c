@@ -1177,7 +1177,10 @@ static void R_DrawEntitiesOnList( void )
 		 * soft RGB565 path keeps the skip to save span cost. Cap sprites. */
 		if( !GC_IsLowMemoryMode() || GC_UseGxWorldDraw() )
 		{
-			const int max_gx_sprites = GC_UseGxWorldDraw() ? 8 : 256;
+			/* Was 8 on the world display lists: the Pearl Harbor raid's six AA gun
+			 * cards and the aircraft took every slot, so no explosion, smoke or
+			 * fire sprite drew. A sprite is one GX quad; 32 is still cheap. */
+			const int max_gx_sprites = GC_UseGxWorldDraw() ? 32 : 256;
 			int gx_sprites = 0;
 
 			// then draw translucent entities

@@ -64,6 +64,18 @@ static qboolean Mod_GCMapModelSpillAfterWorldDL( void )
  * for viewmodels, skins and the animation pool. */
 size_t Mod_GCWorldArraySpillFree( void );
 
+/* dod-gc's Imperial Japan side carries the Japan pack's guns as <retail stem>_jp.mdl (v_98k_jp, p_k98_jp...): they are
+ * admitted, budgeted and drawn exactly like the retail model they stand in for. */
+static void Mod_GCStudioBaseName( const char *path, char *bare, size_t size )
+{
+	size_t len;
+
+	COM_FileBase( path, bare, size );
+	len = Q_strlen( bare );
+	if( len > 3 && !Q_stricmp( bare + len - 3, "_jp" ))
+		bare[len - 3] = '\0';
+}
+
 /* Third-person weapons (models/p_*.mdl) the DoD weapon table precaches: what a
  * bot or another player holds. Lean meshes with a small skin companion. */
 static qboolean Mod_GCIsWeaponModelPath( const char *path )
@@ -84,7 +96,7 @@ static qboolean Mod_GCIsWeaponModelPath( const char *path )
 
 	if( !path || !Q_stristr( path, "models/p_" ))
 		return false;
-	COM_FileBase( path, bare, sizeof( bare ));
+	Mod_GCStudioBaseName( path, bare, sizeof( bare ));
 	for( i = 0; pweapons[i]; i++ )
 	{
 		if( !Q_stricmp( bare, pweapons[i] ))
@@ -411,18 +423,30 @@ void Mod_GCSeqGroupTouch( const void *ptr )
  */
 #define GC_VM_SLOTS      2
 #define GC_VM_SLOT_SIZE  ( 128 * 1024 )
+/* dod-gc's Imperial Japan guns (<stem>_jp.mdl, the Japan pack's guns kept stock) bake to 150-190 KiB mesh cores, over
+ * the slots above. GC_VM_BIG holds the one in hand in the span of both normal slots (Mod_GCVMSlotBigAlloc). The world
+ * spill had too little room left on dod_charlie (161 KiB), and a pinned spill slice per gun ran it out at the second. */
+#define GC_VM_BIG        GC_VM_SLOTS
+#define GC_VM_BIG_SIZE   ( GC_VM_SLOTS * GC_VM_SLOT_SIZE )
 static struct
 {
 	byte    *buf;
 	model_t *owner;
 	size_t  bytes;
 	unsigned used;
-} gc_vm_slot[GC_VM_SLOTS];
+} gc_vm_slot[GC_VM_SLOTS + 1];
 static unsigned gc_vm_clock;
 
 static qboolean Mod_GCIsViewModelPath( const char *path )
 {
 	return path && Q_stristr( path, "models/v_" ) != NULL;
+}
+
+/* A Japan pack gun that the big slot takes (see GC_VM_BIG). */
+static qboolean Mod_GCIsBigSlotViewModel( const char *path, size_t size )
+{
+	return Mod_GCIsViewModelPath( path ) && Q_stristr( path, "_jp.mdl" ) != NULL
+		&& size > GC_VM_SLOT_SIZE && size <= GC_VM_BIG_SIZE;
 }
 
 static void Mod_GCVMSlotsReset( void )
@@ -469,12 +493,41 @@ static void Mod_GCVMSlotEvict( int i )
 
 /* A slot for a viewmodel mesh of this size, evicting the least recently used
  * owner. NULL (caller falls back to the arena bump) if it does not fit. */
+/* The big slot is the two normal slots joined: both are allocated back to back from the studio arena, so a Japan gun
+ * takes the 256 KiB they span and evicts both owners (the weapon in hand is the only one that matters, and a switch to
+ * another weapon gives the slots back the same way). No memory beyond the normal slots. */
+static byte *Mod_GCVMSlotBigAlloc( size_t size )
+{
+	int i;
+
+	for( i = 0; i < GC_VM_SLOTS; i++ )
+	{
+		if( !gc_vm_slot[i].buf )
+			gc_vm_slot[i].buf = Mod_GCStudioBssAlloc( GC_VM_SLOT_SIZE );
+	}
+	if( !gc_vm_slot[0].buf || gc_vm_slot[1].buf != gc_vm_slot[0].buf + GC_VM_SLOT_SIZE )
+	{
+		Con_Reportf( "Xash3D GameCube: big viewmodel slot unavailable (%s; the normal slots are not adjacent)\n",
+			Q_memprint( size ));
+		return NULL;
+	}
+	Mod_GCVMSlotEvict( 0 );
+	Mod_GCVMSlotEvict( 1 );
+	Mod_GCVMSlotEvict( GC_VM_BIG );
+	gc_vm_slot[GC_VM_BIG].buf = gc_vm_slot[0].buf;
+	return gc_vm_slot[GC_VM_BIG].buf;
+}
+
 static byte *Mod_GCVMSlotAlloc( size_t size )
 {
 	int i, pick = -1, held = -1;
 
+	if( size > GC_VM_SLOT_SIZE && size <= GC_VM_BIG_SIZE )
+		return Mod_GCVMSlotBigAlloc( size );
 	if( size == 0 || size > GC_VM_SLOT_SIZE )
 		return NULL;
+	if( gc_vm_slot[GC_VM_BIG].owner )
+		Mod_GCVMSlotEvict( GC_VM_BIG );	/* it spans both normal slots */
 	for( i = 0; i < GC_VM_SLOTS; i++ )
 	{
 		if( !gc_vm_slot[i].buf )
@@ -514,12 +567,29 @@ static byte *Mod_GCVMSlotAlloc( size_t size )
 	return gc_vm_slot[pick].buf;
 }
 
+/* A slot for this viewmodel: the big slot only for a Japan pack gun, so retail oversized guns (v_30cal, v_mg42) keep
+ * their spill path. */
+static byte *Mod_GCVMSlotAllocFor( const char *path, size_t size )
+{
+	if( size > GC_VM_SLOT_SIZE && !Mod_GCIsBigSlotViewModel( path, size ))
+		return NULL;
+	return Mod_GCVMSlotAlloc( size );
+}
+
 /* The mesh loaded into a slot belongs to mod now. */
 static void Mod_GCVMSlotClaim( model_t *mod, const void *buf, size_t bytes )
 {
 	int i;
 
-	for( i = 0; i < GC_VM_SLOTS; i++ )
+	/* The big slot starts where slot 0 does: a mesh over a normal slot's size is the big slot's. */
+	if( bytes > GC_VM_SLOT_SIZE && gc_vm_slot[GC_VM_BIG].buf == buf && mod->cache.data == buf )
+	{
+		gc_vm_slot[GC_VM_BIG].owner = mod;
+		gc_vm_slot[GC_VM_BIG].bytes = bytes;
+		gc_vm_slot[GC_VM_BIG].used = ++gc_vm_clock;
+		return;
+	}
+	for( i = 0; i <= GC_VM_BIG; i++ )
 	{
 		if( gc_vm_slot[i].buf && gc_vm_slot[i].buf == buf && mod->cache.data == buf )
 		{
@@ -539,6 +609,8 @@ byte *Mod_GCVMSlotGrow( void *buf, size_t new_size )
 {
 	int i;
 
+	if( buf && gc_vm_slot[GC_VM_BIG].owner && gc_vm_slot[GC_VM_BIG].buf == buf )
+		return new_size <= GC_VM_BIG_SIZE ? (byte *)buf : NULL;
 	for( i = 0; buf && i < GC_VM_SLOTS; i++ )
 	{
 		if( gc_vm_slot[i].buf == buf )
@@ -551,7 +623,7 @@ static void Mod_GCVMSlotTouch( const model_t *mod )
 {
 	int i;
 
-	for( i = 0; mod && i < GC_VM_SLOTS; i++ )
+	for( i = 0; mod && i <= GC_VM_BIG; i++ )
 		if( gc_vm_slot[i].owner == mod )
 			gc_vm_slot[i].used = ++gc_vm_clock;
 }
@@ -913,6 +985,8 @@ static qboolean Mod_GCStudioNameAllowed( const char *name, qboolean *is_viewmode
 		/* DoD team bodies, split into a mesh core plus an animation pack
 		 * (dod-gc tools/split_studio_mdl.py --pack). */
 		"axis-inf", "axis-para", "brit-inf", "us-inf", "us-para",
+		/* dod-gc Imperial Japan: the Japan pack's Axis body. */
+		"jp-inf",
 		/* Lost Coast characters baked to studio v10 (models/lc/, monster_generic). */
 		"fisherman", "combine_soldier", "combine_super_soldier", "seagull",
 		NULL
@@ -949,7 +1023,7 @@ static qboolean Mod_GCStudioNameAllowed( const char *name, qboolean *is_viewmode
 	if( Q_stristr( name, "_snow.mdl" ))
 		return true;
 
-	COM_FileBase( name, bare, sizeof( bare ));
+	Mod_GCStudioBaseName( name, bare, sizeof( bare ));
 	for( i = 0; npcs[i]; i++ )
 	{
 		if( !Q_stricmp( bare, npcs[i] ))
@@ -973,7 +1047,7 @@ static qboolean Mod_GCStudioNameAllowed( const char *name, qboolean *is_viewmode
  * until the map arena resets, so a switch back costs nothing. */
 static qboolean Mod_GCViewModelNeedsSpill( const char *path, size_t size )
 {
-	return Mod_GCIsViewModelPath( path ) && size > GC_VM_SLOT_SIZE;
+	return Mod_GCIsViewModelPath( path ) && size > GC_VM_SLOT_SIZE && !Mod_GCIsBigSlotViewModel( path, size );
 }
 
 static qboolean Mod_GCAllowRealStudioLoad( const char *name, size_t filesize )
@@ -997,7 +1071,7 @@ static qboolean Mod_GCAllowRealStudioLoad( const char *name, size_t filesize )
 		 * budget (ceres b302741eb: "deferred studio budget skip
 		 * 'models/v_garand.mdl' (113.42 Kb)" every frame, vm unbound). */
 		if( Mod_GCIsViewModelPath( name ) && filesize >= sizeof( studiohdr_t )
-			&& filesize <= GC_VM_SLOT_SIZE )
+			&& ( filesize <= GC_VM_SLOT_SIZE || Mod_GCIsBigSlotViewModel( name, filesize )))
 			return true;
 		if( gc_real_studio_view >= GC_REAL_STUDIO_MAX_VIEW )
 			return false;
@@ -1122,7 +1196,7 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 					model_path, Q_memprint( (size_t)cached ));
 				slot = NULL;
 			}
-			slot = Mod_GCIsViewModelPath( model_path ) ? Mod_GCVMSlotAlloc( (size_t)cached ) : NULL;
+			slot = Mod_GCIsViewModelPath( model_path ) ? Mod_GCVMSlotAllocFor( model_path, (size_t)cached ) : NULL;
 			/* Oversized viewmodels belong in the spill (disc path below),
 			 * not in the studio arena the skins share. */
 			if( !slot && !Mod_GCViewModelNeedsSpill( model_path, (size_t)cached ))
@@ -1214,7 +1288,7 @@ static byte *Mod_GCLoadStudioFile( const char *model_path, fs_offset_t *length, 
 				&& flen <= (fs_offset_t)GC_STUDIO_MODEL_LIMIT )
 			{
 				if( Mod_GCIsViewModelPath( model_path ))
-					slot = Mod_GCVMSlotAlloc( (size_t)flen );
+					slot = Mod_GCVMSlotAllocFor( model_path, (size_t)flen );
 				if( !slot && !Mod_GCViewModelNeedsSpill( model_path, (size_t)flen ))
 					slot = Mod_GCStudioBssAlloc( (size_t)flen );
 			}

@@ -280,8 +280,12 @@ void GAME_EXPORT CL_DrawTracers( double frametime, particle_t *cl_active_tracers
 	vec3_t start, end, delta;
 
 	// update tracer color if this is changed
-	if( FBitSet( tracerred->flags | tracergreen->flags | tracerblue->flags | traceralpha->flags, FCVAR_CHANGED ))
+	/* GameCube: also on the first call. The cvars can arrive without FCVAR_CHANGED, which left the default tracer
+	 * colour {0,0,0}: every TE_TRACER drew as a black streak (the dark quads in the Pearl Harbor raid). */
+	static qboolean tracer_colors_set;
+	if( !tracer_colors_set || FBitSet( tracerred->flags | tracergreen->flags | tracerblue->flags | traceralpha->flags, FCVAR_CHANGED ))
 	{
+		tracer_colors_set = true;
 		color24 *customColors = &gTracerColors[4];
 		customColors->r = (byte)( tracerred->value * traceralpha->value * 255 );
 		customColors->g = (byte)( tracergreen->value * traceralpha->value * 255 );
@@ -300,6 +304,14 @@ void GAME_EXPORT CL_DrawTracers( double frametime, particle_t *cl_active_tracers
 	if( !TriSpriteTexture( gEngfuncs.GetDefaultSprite( REF_DOT_SPRITE ), 0 ))
 	{
 #if XASH_GAMECUBE
+		/* The lean discs carry no sprites/dot.spr, so every tracer was dropped here. The particle texture is the
+		 * same round dot the particles already draw with on Flipper. */
+		if( tr.particleTexture )
+			GL_Bind( XASH_TEXTURE0, tr.particleTexture );
+		else
+#endif
+		{
+#if XASH_GAMECUBE
 		static qboolean dot_logged;
 
 		if( !dot_logged )
@@ -309,6 +321,7 @@ void GAME_EXPORT CL_DrawTracers( double frametime, particle_t *cl_active_tracers
 		}
 #endif
 		return;
+		}
 	}
 
 	// pglEnable( GL_BLEND );
@@ -422,10 +435,31 @@ void GAME_EXPORT CL_DrawTracers( double frametime, particle_t *cl_active_tracers
 			}
 #endif
 
+#if XASH_GAMECUBE
+			/* Flipper: the width axis comes from world space, across the streak and the line of sight. The
+			 * screen-space build above needs the soft renderer's world-to-screen matrix, which the GX path never
+			 * fills, so every tracer came out zero wide and nothing drew. At 320x240 a one-unit streak is also
+			 * under a pixel past a hundred units: keep it about a pixel and a half wide (2 * d / 240 per pixel). */
+			{
+				vec3_t rel;
+				float depth;
+
+				VectorSubtract( start, RI.cullorigin, rel );
+				depth = DotProduct( rel, RI.cull_vforward );
+				if( depth * 0.0125f > tracer_size )
+					tracer_size = depth * 0.0125f;
+				CrossProduct( delta, rel, normal );
+				if( VectorNormalizeLength( normal ) == 0.0f )
+					VectorCopy( RI.cull_vup, normal );
+				VectorScale( normal, tracer_size, normal );
+				(void)tmp2;
+			}
+#else
 			// build point along noraml line (normal is -y, x)
 			VectorScale( RI.cull_vup, tmp[0] * tracer_size, normal );
 			VectorScale( RI.cull_vright, -tmp[1] * tracer_size, tmp2 );
 			VectorSubtract( normal, tmp2, normal );
+#endif
 
 			// compute four vertexes
 			VectorSubtract( start, normal, verts[0] );
@@ -506,6 +540,8 @@ void GAME_EXPORT CL_DrawTracers( double frametime, particle_t *cl_active_tracers
 	}
 	#if XASH_GAMECUBE
 		TriEnd();
+		/* close the effects pipe as the particle pass does, so the next draw gets its own state */
+		R_GXEffectsTriEnd();
 	#endif
 	}
 

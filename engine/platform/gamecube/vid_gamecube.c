@@ -8178,7 +8178,7 @@ static int gc_cpu_dump_presents_left;
 static qboolean gc_dump_look_into_map;
 static qboolean gc_force_draw_viewmodel; /* G149: allow dump/G105 presents to keep VM on */
 /* CapFaces listen team UI → class UI → DoD viewmodel. */
-static int gc_capfaces_team_sel; /* 0 Allies, 1 Axis, 2 Spectate */
+static int gc_capfaces_team_sel; /* 0 Allies, 1 Axis, 2 Spectate, 3 Imperial Japan (dod_japan 1: the Axis side in the Japan pack) */
 static qboolean gc_capfaces_team_picked;
 static int gc_capfaces_class_sel; /* index into team class table */
 static qboolean gc_capfaces_class_picked;
@@ -11737,7 +11737,8 @@ static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int he
 			panel_y = height * GC_VIDEO_SAFE_AREA_PERCENT / 100;
 	}
 	text_scale = height >= 240 ? 2 : 1;
-	line_scale = height >= 240 ? 2 : 1;
+	/* Network notices carry adapter names and addresses: half size so they fit. */
+	line_scale = ( height >= 240 && !gc_panel_text_only ) ? 2 : 1;
 	pad = height >= 240 ? 10 : 6;
 	header_h = pad + 7 * text_scale + ( pad / 2 );
 	if( header_h > panel_h / 3 )
@@ -11785,7 +11786,7 @@ static void GC_DrawStatusPanelToBufferEx( unsigned short *dst, int width, int he
 	}
 #endif
 	GC_DrawStatusPanelLines( dst, width, height, stride, text_x, msg_y, det_y,
-		message, details, text, text_scale, line_scale, max_chars );
+		message, details, text, gc_panel_text_only ? line_scale : text_scale, line_scale, max_chars );
 
 #if XASH_GAMECUBE
 	/* A text notice has no progress to show; the bar would cover its lines. */
@@ -14280,6 +14281,20 @@ qboolean GC_WorldDLShotMarkPos( float *out )
 	return true;
 }
 
+/* Underwater veil for maps without packed water faces (ref/gx/r_gx_world.c
+ * R_GXDrawUnderwaterFog). The lean listen client has no world physent and no
+ * water level, so ask the server's world hull; on a remote client this is
+ * simply false. */
+qboolean GC_EyeInWater( const float *org )
+{
+	int cont;
+
+	if( !org || !SV_Active() || !sv.worldmodel )
+		return false;
+	cont = SV_TruePointContents( org );
+	return cont == CONTENTS_WATER || cont == CONTENTS_SLIME || cont == CONTENTS_LAVA;
+}
+
 int GC_WorldDLStickyShotMarkCount( void )
 {
 	return gc_wd_sticky_count;
@@ -14379,11 +14394,11 @@ static void GC_CapFacesSeedLeanDecals( const float *org )
 				}
 			}
 		}
+		/* No surface in reach: leave no mark. The old fallback put a flat
+		 * quad 96 units out along the view, which on Battleship Row hung
+		 * in the sky as a dark slab in front of the AA gunner. */
 		if( !hit )
-		{
-			VectorMA( org, 96.0f, dir, pos );
-			tr.fraction = 1.0f;
-		}
+			return;
 	}
 	tex = CL_GCEnsureLeanShotDecal();
 	if( tex <= 0 )
@@ -18439,6 +18454,8 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					vpath = NULL; /* spectate */
 				else if( gc_capfaces_team_picked && gc_capfaces_team_sel == 1 )
 					vpath = "models/v_mp40.mdl";
+				else if( gc_capfaces_team_picked && gc_capfaces_team_sel == 3 )
+					vpath = "models/v_mp40_jp.mdl";
 				else if( gc_capfaces_team_picked && gc_capfaces_team_sel == 0 )
 					vpath = "models/v_garand.mdl";
 				else
@@ -18446,10 +18463,36 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					 * every CapFaces present and stalled after land (hl1move-4). */
 					vpath = "models/v_garand.mdl";
 			}
+			/* The team rifle is only the answer until the server hands the
+			 * player a weapon. British maps deploy the Enfield, and forcing
+			 * the Garand back here every present evicted it from the single
+			 * viewmodel slot; the lean bind then reloaded it, ~1 s a cycle. */
+			if( dod && vpath && gc_capfaces_team_picked )
+			{
+				const int held_vmi = cl.local.viewmodel ? cl.local.viewmodel
+					: cl.frames[cl.parsecountmod].clientdata.viewmodel;
+
+				if( held_vmi > 0 && held_vmi < MAX_MODELS )
+				{
+					model_t *held = CL_ModelHandle( held_vmi );
+					const char *name = ( held && held->name[0] )
+						? held->name : sv.model_precache[held_vmi];
+
+					if( !Q_strnicmp( name, "models/v_", 9 ))
+						vpath = name;
+				}
+			}
 			if( vpath )
 			{
-				if( !vm || vm->type != mod_studio || !vm->cache.data
-					|| ( dod && ( !vm->name[0] || !Q_stristr( vm->name, vpath + 7 ) ) ) )
+				/* Once the server's held gun is bound (cl_frame.c: lean held viewmodel), keep it: the team
+				 * default only stands in until then. Rebinding it every frame drew the team's default gun
+				 * for every class (an Imperial Japan sniper showed the Type 100). */
+				const qboolean held_gun = dod && vm && vm->type == mod_studio && vm->cache.data
+					&& gc_capfaces_class_picked && Q_stristr( vm->name, "models/v_" )
+					&& !Q_stristr( vm->name, "v_crowbar" );
+
+				if( !held_gun && ( !vm || vm->type != mod_studio || !vm->cache.data
+					|| ( dod && ( !vm->name[0] || !Q_stristr( vm->name, vpath + 7 ) ) ) ) )
 				{
 					if( !Mod_GCEnsureLandmarkViewModel( vpath ))
 						vm = Mod_FindName( vpath, false );
@@ -18547,6 +18590,11 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 		if( ( Sys_CheckParm( "-gcnewgame" ) || Sys_CheckParm( "-gcworldrender" ))
 			&& GC_UseGxWorldDraw() )
 			CL_GameCubeLeanEmitBrushEntities();
+		{
+			/* Pearl Harbor air raid aircraft cards (cl_frame.c): sprite edicts no list above carries */
+			extern void CL_GameCubeEmitRaidSprites( void );
+			CL_GameCubeEmitRaidSprites();
+		}
 		GC_ProfMark( "render: lean entity emit" );
 		ref.dllFuncs.GL_RenderFrame( &rvp );
 		GC_ProfMark( "render: GL_RenderFrame after world" );
@@ -18612,12 +18660,20 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					/* DoD ClientScheme: ClassMenu / ViewportBG / BaseText.
 					 * Labels use GC_CapFacesDrawText — Con_DrawString's
 					 * credits StretchPic fails to bind on CapFaces Flipper. */
-					const char *teams[3] = { "1  ALLIES", "2  AXIS", "3  SPECTATE" };
-					const char *team_blurb[3] = {
+					/* Indexed by gc_capfaces_team_sel; team_order is the on-screen order. With dod_japan 1 (the game
+					 * DLL's cvar) Imperial Japan is listed third and Spectate moves to fourth. */
+					const qboolean japan_side = Cvar_VariableValue( "dod_japan" ) != 0.0f;
+					const char *teams[4] = { "1  ALLIES", "2  AXIS",
+						japan_side ? "4  SPECTATE" : "3  SPECTATE", "3  IMPERIAL JAPAN" };
+					const char *team_blurb[4] = {
 						"Fight for the Allies.\nCapture and hold objectives.",
 						"Fight for the Axis.\nCapture and hold objectives.",
-						"Spectate the battle.\nNo weapons. No score."
+						"Spectate the battle.\nNo weapons. No score.",
+						"Fight for Imperial Japan\non the Axis side.\nCapture and hold objectives."
 					};
+					const int team_order[4] = { 0, 1, japan_side ? 3 : 2, 2 };
+					const int nteams = japan_side ? 4 : 3;
+					int team_pos = 0;
 					/* DoD class rows (Allies / Axis) — viewmodels match claim. */
 					const char *ally_classes[5] = {
 						"1  RIFLEMAN", "2  ASSAULT", "3  SUPPORT", "4  SNIPER", "5  MG"
@@ -18634,6 +18690,15 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 						"models/v_k98.mdl", "models/v_mp40.mdl",
 						"models/v_mp44.mdl", "models/v_k43.mdl",
 						"models/v_mg34.mdl"
+					};
+					/* Imperial Japan: the Axis classes in the Japan pack (game DLL Dod_JapanClassWeapon). */
+					const char *japan_classes[5] = {
+						"1  ARISAKA", "2  TYPE 100", "3  SUPPORT", "4  SNIPER", "5  MG"
+					};
+					const char *japan_vm[5] = {
+						"models/v_98k_jp.mdl", "models/v_mp40_jp.mdl",
+						"models/v_mp44_jp.mdl", "models/v_scoped98k_jp.mdl",
+						"models/v_mg42_jp.mdl"
 					};
 					const int scr_w = ( refState.width > 0 ) ? refState.width : 640;
 					const int scr_h = ( refState.height > 0 ) ? refState.height : 480;
@@ -18652,21 +18717,65 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					u16 pressed = (u16)( held & (u16)~gc_team_prev_buttons );
 
 					gc_team_prev_buttons = held;
+					/* A live-map reload puts the player back on the server as a
+					 * spectator: pick the same side and class again. */
+					{
+						extern qboolean SV_GCLiveMapArmed( void );
+						static int gc_team_servercount;
+						static int gc_team_rejoin_class = -1, gc_team_rejoin_wait;
+
+						if( cl.servercount != gc_team_servercount )
+						{
+							if( gc_team_servercount && gc_capfaces_team_picked
+								&& gc_capfaces_team_sel != 2 && SV_GCLiveMapArmed( ))
+								gc_team_rejoin_wait = 90;
+							gc_team_servercount = cl.servercount;
+						}
+						/* Not at once: the game joins the client as a spectator twice
+						 * while the map settles, which would undo the pick. */
+						if( gc_team_rejoin_wait > 0 && --gc_team_rejoin_wait == 0 )
+						{
+							gc_team_rejoin_class = gc_capfaces_class_sel;
+							gc_capfaces_team_picked = false;
+							gc_capfaces_class_picked = false;
+						}
+						if( gc_team_rejoin_class >= 0 && gc_capfaces_team_picked && !gc_capfaces_class_picked )
+						{
+							gc_capfaces_class_sel = gc_team_rejoin_class;
+							gc_team_rejoin_class = -1;
+						}
+					}
 					if( !gc_capfaces_team_picked )
 						gc_team_ui_frames++;
 					/* Headless probes have no pad — auto-confirm Allies after
 					 * the DoD panel has been on-screen long enough for CapFaces
 					 * EFB dumps to catch SELECT A TEAM. WorldDL playable skips
 					 * the long dump hold — get into the match quickly. */
+					/* ... on the side the game's dod_gc_autojoin test cvar names (1 Allies, 2 Axis, 3 Imperial Japan),
+					 * so an automated run shows and takes the same row its join will. */
+					if( !gc_capfaces_team_picked && gc_team_ui_frames == 1 )
+					{
+						const int aj = atoi( Cvar_VariableString( "dod_gc_autojoin" ));
+						if( aj == 2 )
+							gc_capfaces_team_sel = 1;
+						else if( aj == 3 && japan_side )
+							gc_capfaces_team_sel = 3;
+					}
 					if( !gc_capfaces_team_picked
 						&& gc_team_ui_frames >= ( gc_world_dl_armed ? 12 : 45 ))
 						pressed |= PAD_BUTTON_A;
+					if( !japan_side && gc_capfaces_team_sel == 3 )
+						gc_capfaces_team_sel = 1;
+					for( team_pos = 0; team_pos < nteams - 1 && team_order[team_pos] != gc_capfaces_team_sel; team_pos++ )
+						;
 					if( !gc_capfaces_team_picked )
 					{
 						if( pressed & PAD_BUTTON_UP )
-							gc_capfaces_team_sel = ( gc_capfaces_team_sel + 2 ) % 3;
+							gc_capfaces_team_sel = team_order[( team_pos + nteams - 1 ) % nteams];
 						if( pressed & PAD_BUTTON_DOWN )
-							gc_capfaces_team_sel = ( gc_capfaces_team_sel + 1 ) % 3;
+							gc_capfaces_team_sel = team_order[( team_pos + 1 ) % nteams];
+						for( team_pos = 0; team_pos < nteams - 1 && team_order[team_pos] != gc_capfaces_team_sel; team_pos++ )
+							;
 						if( pressed & PAD_BUTTON_A )
 						{
 							gc_capfaces_team_picked = true;
@@ -18682,6 +18791,8 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 								CL_ServerCommand( true, "dod_team allies\n" );
 							else if( gc_capfaces_team_sel == 1 )
 								CL_ServerCommand( true, "dod_team axis\n" );
+							else if( gc_capfaces_team_sel == 3 )
+								CL_ServerCommand( true, "dod_team japan\n" );
 							else
 								Cbuf_AddText( "setinfo team spectator\n" );
 						}
@@ -18729,10 +18840,10 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 						ref.dllFuncs.FillRGBA( kRenderTransTexture,
 							list_x + list_w + 8, list_y - 11, 1, panel_h - 90,
 							175, 127, 1, 200 );
-						for( ti = 0; ti < 3; ti++ )
+						for( ti = 0; ti < nteams; ti++ )
 						{
 							const int y = list_y + ti * row_h;
-							const qboolean sel = ( ti == gc_capfaces_team_sel );
+							const qboolean sel = ( team_order[ti] == gc_capfaces_team_sel );
 
 							/* DoDButton: dark brown; selected uses SelectionBG. */
 							ref.dllFuncs.FillRGBA( kRenderTransTexture,
@@ -18748,7 +18859,7 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 									list_x, y + 17, list_w, 1,
 									175, 127, 1, 255 );
 							}
-							GC_CapFacesDrawText( list_x + 6, y + 4, teams[ti],
+							GC_CapFacesDrawText( list_x + 6, y + 4, teams[team_order[ti]],
 								text_scale,
 								sel ? 255 : 255, sel ? 255 : 176, sel ? 255 : 0, 255 );
 						}
@@ -18798,14 +18909,22 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 					}
 					else if( !gc_capfaces_class_picked )
 					{
-						const char **classes = ( gc_capfaces_team_sel == 1 )
-							? axis_classes : ally_classes;
-						const char **vms = ( gc_capfaces_team_sel == 1 )
-							? axis_vm : ally_vm;
+						const char **classes = ( gc_capfaces_team_sel == 3 ) ? japan_classes
+							: ( gc_capfaces_team_sel == 1 ) ? axis_classes : ally_classes;
+						const char **vms = ( gc_capfaces_team_sel == 3 ) ? japan_vm
+							: ( gc_capfaces_team_sel == 1 ) ? axis_vm : ally_vm;
 						const int nclass = 5;
 						int ci;
 
 						gc_class_ui_frames++;
+						/* An automated run takes the class its dod_gc_autojoin names ("<side> <class>"). */
+						if( gc_class_ui_frames == 1 )
+						{
+							int aj_side = 0, aj_class = 0;
+							if( sscanf( Cvar_VariableString( "dod_gc_autojoin" ), "%d %d", &aj_side, &aj_class ) == 2
+								&& aj_class >= 1 && aj_class <= nclass )
+								gc_capfaces_class_sel = aj_class - 1;
+						}
 						if( gc_class_ui_frames >= ( gc_world_dl_armed ? 10 : 40 ))
 							pressed |= PAD_BUTTON_A;
 						if( pressed & PAD_BUTTON_UP )
@@ -18822,6 +18941,9 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 							Con_Reportf( "Xash3D GameCube: class select %s\n",
 								classes[gc_capfaces_class_sel] );
 							Cbuf_AddText( va( "setinfo class %d\n", gc_capfaces_class_sel + 1 ));
+							/* The game DLL's class menu is open after the side pick: answer it with the same row, so the
+							 * class picked here is the class the player spawns as (setinfo class only labels the client). */
+							CL_ServerCommand( true, va( "menuselect %d\n", gc_capfaces_class_sel + 1 ));
 							/* Like the side above, the class has to reach the game DLL: a
 							 * human at its side menu only spawns once dod_class picks one
 							 * (without a dod_gc_autojoin cvar nothing else spawns them). */
