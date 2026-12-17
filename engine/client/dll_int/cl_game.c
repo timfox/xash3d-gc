@@ -410,9 +410,28 @@ CL_CenterPrint
 print centerscreen message
 =============
 */
-void CL_CenterPrint( const char *text, float y )
+#if XASH_GAMECUBE
+/* The lean GameCube route has no console font loaded, so svc_centerprint
+ * (the game's centre prints) never drew. Fall back to the HudText credits
+ * font, which that route keeps for env_message titles. */
+cl_font_t *CL_GCCenterPrintFont( void )
 {
 	cl_font_t *font = Con_GetCurFont();
+
+	if( font && font->valid )
+		return font;
+	CL_GCHudTextEnsureFont();
+	return cls.creditsFont.valid ? &cls.creditsFont : font;
+}
+#endif
+
+void CL_CenterPrint( const char *text, float y )
+{
+#if XASH_GAMECUBE
+	cl_font_t *font = CL_GCCenterPrintFont();
+#else
+	cl_font_t *font = Con_GetCurFont();
+#endif
 
 	if( COM_StringEmptyOrNULL( text ) || !font || !font->valid )
 		return;
@@ -603,7 +622,11 @@ called each frame
 */
 void CL_DrawCenterPrint( void )
 {
+#if XASH_GAMECUBE
+	cl_font_t *font = CL_GCCenterPrintFont();
+#else
 	cl_font_t *font = Con_GetCurFont();
+#endif
 	byte	line[MAX_LINELENGTH];
 	int	charHeight;
 
@@ -622,6 +645,18 @@ void CL_DrawCenterPrint( void )
 	char *pText = clgame.centerPrint.message;
 
 	CL_DrawCharacterLen( font, 0, NULL, &charHeight );
+#if XASH_GAMECUBE
+	if( !font || !font->valid )
+		return;
+	{
+		/* a dark backing so the text reads over sky and water */
+		float bx = (float)CL_AdjustXPos( -1, clgame.centerPrint.totalWidth, clgame.centerPrint.totalWidth ) - 6.0f;
+		float by = (float)y - 3.0f, bw = (float)clgame.centerPrint.totalWidth + 12.0f;
+		float bh = (float)( clgame.centerPrint.lines * charHeight ) + 6.0f;
+
+		ref.dllFuncs.FillRGBA( kRenderTransTexture, bx, by, bw, bh, 0, 0, 0, 140 );
+	}
+#endif
 	CL_SetFontRendermode( font );
 	CL_SetFontColor( font, colorDefault );
 	for( int i = 0; i < clgame.centerPrint.lines; i++ )
@@ -1103,6 +1138,43 @@ static int gc_hud_call_trace;
 #define GC_HUD_CALL( fmt, ... ) ((void)0)
 #endif
 
+#if XASH_GAMECUBE
+/* A sprite as the view model (the Pearl Harbor AA gun's sprites/ph_m2_fp.spr,
+ * src/dod_airraid.cpp): DoD has no first-person M2 and no studio compiler is
+ * at hand, so the gunner's view is a card cut from the M2 capture, drawn at
+ * the bottom of the screen under the HUD. The studio view-model pass skips
+ * non-studio models, so nothing else draws it. */
+static void CL_GCDrawSpriteViewModel( void )
+{
+	model_t *vm;
+	model_t *saved;
+	int w = 0, h = 0;
+	float dw, dh;
+	byte color[4];
+
+	if( cl.intermission || cl.local.health <= 0 || cl.local.viewmodel <= 0 )
+		return;
+	vm = CL_ModelHandle( cl.local.viewmodel );
+	if( !vm || vm->type != mod_sprite )
+		return;
+	R_GetSpriteParms( &w, &h, NULL, 0, vm );
+	if( w <= 0 || h <= 0 )
+		return;
+	/* bottom on the screen edge, top (the muzzle) at the crosshair */
+	dh = clgame.scrInfo.iHeight * 0.5f;
+	dw = dh * (float)w / (float)h;
+	saved = clgame.ds.pSprite;
+	memcpy( color, clgame.ds.spriteColor, sizeof( color ));
+	clgame.ds.pSprite = vm;
+	clgame.ds.spriteColor[0] = clgame.ds.spriteColor[1] = clgame.ds.spriteColor[2] = clgame.ds.spriteColor[3] = 255;
+	ref.dllFuncs.GL_SetRenderMode( kRenderTransAlpha );
+	SPR_DrawGeneric( 0, ( clgame.scrInfo.iWidth - dw ) * 0.5f, clgame.scrInfo.iHeight - dh, dw, dh, NULL );
+	ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
+	clgame.ds.pSprite = saved;
+	memcpy( clgame.ds.spriteColor, color, sizeof( color ));
+}
+#endif
+
 void CL_DrawHUD( int state )
 {
 	/* cinematic shot: frame stamp always, HUD only when cine_hud is set */
@@ -1170,6 +1242,9 @@ void CL_DrawHUD( int state )
 		if( !cl.intermission )
 			CL_DrawScreenFade ();
 		CL_HUD_TRACE( "fade done" );
+#if XASH_GAMECUBE
+		CL_GCDrawSpriteViewModel();
+#endif
 		CL_DrawCrosshair ();
 		CL_HUD_TRACE( "crosshair done" );
 		CL_DrawCenterPrint ();

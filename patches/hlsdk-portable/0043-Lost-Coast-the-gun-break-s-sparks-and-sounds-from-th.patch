@@ -1,0 +1,112 @@
+From 78b71509a940bbce2df2c922e10fddfeb794b072 Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Wed, 16 Dec 2026 12:47:05 -0800
+Subject: [PATCH] Lost Coast: the gun break's sparks and sounds from the map's
+ I/O
+
+lc_fx gains env_spark (SparkOnce, StartSpark, StopSpark through UTIL_Sparks)
+and ambient_generic PlaySound for the waves the soundscape pack carries.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 57 +++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 52 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 266cfe3c..4c9a9a42 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -4003,20 +4003,31 @@ void CLCCarry::CarryThink( void )
+ class CLCFx : public CBaseEntity
+ {
+ public:
+-	void Spawn( void ) { pev->solid = SOLID_NOT; pev->movetype = MOVETYPE_NONE; pev->effects |= EF_NODRAW; }
++	void Spawn( void ) { Precache( ); pev->solid = SOLID_NOT; pev->movetype = MOVETYPE_NONE; pev->effects |= EF_NODRAW; }
++	void Precache( void ) { if( m_iKind == LCFX_SOUND && m_szWav[0] ) PRECACHE_SOUND( m_szWav ); }
++	void EXPORT SparkThink( void );
+ 	void KeyValue( KeyValueData *pkvd );
+ 	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+ 	BOOL Input( const char *in, const char *par );
+ private:
+-	BOOL	m_bShake, m_bGlobal;
++	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND };
++	int	m_iKind;
++	BOOL	m_bGlobal;
+ 	float	m_flAmp, m_flFreq, m_flDur, m_flRadius;
++	char	m_szWav[64];
+ };
+ LINK_ENTITY_TO_CLASS( lc_fx, CLCFx )
+ 
+ void CLCFx::KeyValue( KeyValueData *pkvd )
+ {
+ 	if( FStrEq( pkvd->szKeyName, "lc_kind" ))
+-		m_bShake = !strcmp( pkvd->szValue, "shake" );
++		m_iKind = !strcmp( pkvd->szValue, "shake" ) ? LCFX_SHAKE : !strcmp( pkvd->szValue, "spark" ) ? LCFX_SPARK
++			: !strcmp( pkvd->szValue, "sound" ) ? LCFX_SOUND : LCFX_EXPLODE;
++	else if( FStrEq( pkvd->szKeyName, "lc_wav" ))
++	{
++		strncpy( m_szWav, pkvd->szValue, sizeof( m_szWav ) - 1 );
++		m_szWav[sizeof( m_szWav ) - 1] = 0;
++	}
+ 	else if( FStrEq( pkvd->szKeyName, "lc_amp" ))
+ 		m_flAmp = atof( pkvd->szValue );
+ 	else if( FStrEq( pkvd->szKeyName, "lc_freq" ))
+@@ -4035,9 +4046,45 @@ void CLCFx::KeyValue( KeyValueData *pkvd )
+ 	pkvd->fHandled = TRUE;
+ }
+ 
++// env_spark with StartSpark: a shower now and again, MaxDelay (lc_freq)
++// apart at most (Source: random 0..MaxDelay, 0.1..1 s when it is 0)
++void CLCFx::SparkThink( void )
++{
++	UTIL_Sparks( pev->origin );
++	pev->nextthink = gpGlobals->time + ( m_flFreq > 0 ? RANDOM_FLOAT( 0.1f, m_flFreq ) : RANDOM_FLOAT( 0.1f, 1.0f ));
++}
++
+ BOOL CLCFx::Input( const char *in, const char *par )
+ {
+-	if( m_bShake && !strcmp( in, "startshake" ))
++	if( m_iKind == LCFX_SPARK )
++	{
++		if( !strcmp( in, "sparkonce" ))
++			UTIL_Sparks( pev->origin );
++		else if( !strcmp( in, "startspark" ))
++		{
++			SetThink( &CLCFx::SparkThink );
++			pev->nextthink = gpGlobals->time + 0.05f;
++		}
++		else if( !strcmp( in, "stopspark" ))
++			SetThink( NULL );
++		else
++			return FALSE;
++		return TRUE;
++	}
++	if( m_iKind == LCFX_SOUND )
++	{
++		if( !strcmp( in, "playsound" ) || !strcmp( in, "toggle" ))
++		{
++			// the pack's voice plays the wave once: stopsound has nothing to stop
++			float attn = m_bGlobal || m_flRadius <= 0 ? ATTN_NONE : 1000.0f / m_flRadius;
++			EMIT_SOUND_DYN( ENT( pev ), CHAN_STATIC, m_szWav, m_flAmp > 0 ? m_flAmp : 1.0f, attn, 0, m_flFreq > 0 ? (int)m_flFreq : PITCH_NORM );
++			ALERT( at_console, "Lost Coast: %s plays %s\n", STRING( pev->targetname ), m_szWav );
++		}
++		else if( strcmp( in, "stopsound" ))
++			return FALSE;
++		return TRUE;
++	}
++	if( m_iKind == LCFX_SHAKE && !strcmp( in, "startshake" ))
+ 	{
+ 		if( m_bGlobal )
+ 			UTIL_ScreenShakeAll( pev->origin, m_flAmp, m_flFreq, m_flDur );
+@@ -4046,7 +4093,7 @@ BOOL CLCFx::Input( const char *in, const char *par )
+ 		ALERT( at_console, "Lost Coast: %s shakes (%g for %g s)\n", STRING( pev->targetname ), m_flAmp, m_flDur );
+ 		return TRUE;
+ 	}
+-	if( !m_bShake && !strcmp( in, "explode" ))
++	if( m_iKind == LCFX_EXPLODE && !strcmp( in, "explode" ))
+ 	{
+ 		if( !m_bGlobal && m_flAmp > 0 )
+ 			::RadiusDamage( pev->origin, pev, pev, m_flAmp, m_flRadius, CLASS_NONE, DMG_BLAST );
+-- 
+2.53.0
+

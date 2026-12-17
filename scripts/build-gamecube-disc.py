@@ -2528,6 +2528,7 @@ def build_world_texture_packs(
 				dest = output / rel
 				dest.parent.mkdir(parents=True, exist_ok=True)
 				shutil.copy2(prebaked, dest)
+				overlays += wt_apply_texture_variants(bsp, dest, wads)
 				overlays.append((rel, dest))
 				total += dest.stat().st_size
 				print(f"  world textures: preserve prebaked {rel} ({dest.stat().st_size} bytes)")
@@ -2588,6 +2589,7 @@ def build_world_texture_packs(
 		first = len(head) + len(table)
 		pad = bytes(-first & 31)
 		(output / rel).write_bytes(head + table + pad + bytes(blob))
+		overlays += wt_apply_texture_variants(bsp, output / rel, wads)
 		overlays.append((rel, output / rel))
 		total += len(blob)
 		print(f"  world textures: {rel} entries={len(entries)} blob={len(blob)} bytes")
@@ -2595,6 +2597,44 @@ def build_world_texture_packs(
 	if missed_total:
 		print(f"  world textures: {missed_total} unresolved miptex across maps")
 	return overlays
+
+
+def wt_apply_texture_variants(bsp: Path, pack: Path, wads: dict) -> list[tuple[str, Path]]:
+	"""maps/<map>.tvr beside the BSP: add its made textures to the map's pack and put the .tvr on the disc,
+	where r_texvariant reads its swaps (scripts/texture_variants_goldsrc.py, ref/gx/r_gx_worlddl.c)."""
+	tvr = bsp.with_suffix(".tvr")
+	if not tvr.is_file():
+		return []
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	import texture_variants_goldsrc as tv  # type: ignore
+
+	text = tvr.read_text(encoding="latin-1")
+	mips = dict(wads)	# the map's WADs, first wins (wt_read_wads)
+	for name, entry in tv.bsp_miptex(bsp.read_bytes()).items():
+		if wt_read_miptex(*entry) is not None:
+			mips[name] = entry	# pixels kept in the BSP win
+	named = {}
+	try:
+		wanted = {m.wad for m in tv.parse_tvr(text)[1] if m.wad and m.wad != "image"}
+	except ValueError as error:
+		print(f"  texture variants: {tvr.name}: {error} (pack left as the map's own)")
+		return []
+	for root in wt_wad_search_roots(bsp.parent.parent):
+		for stem in sorted(wanted):
+			for cand in (root / f"{stem}.wad", root / f"dod_{stem}.wad"):
+				if cand.is_file() and stem not in named:
+					named[stem] = tv.wad_miptex(cand)
+	try:
+		pack.write_bytes(tv.extend_pack(pack.read_bytes(), text, mips, named,
+			encode=wt_encode, read_miptex=wt_read_miptex,
+			texgamma=bsp.stem.lower().startswith("dod_"), log=print, base=tvr.parent))
+	except ValueError as error:
+		print(f"  texture variants: {tvr.name}: {error} (pack left as the map's own)")
+		return []
+	out = pack.parent.parent / "maps" / tvr.name
+	out.parent.mkdir(parents=True, exist_ok=True)
+	shutil.copy2(tvr, out)
+	return [(f"maps/{tvr.name}", out)]
 
 
 def map_sky_names(source: Path) -> set[str]:
@@ -3016,11 +3056,35 @@ def film_vehicle_models(data: Path) -> tuple[str, ...]:
 	return tuple(sorted(f"models/film/{p.name.lower()}" for p in film.glob("*.mdl")))
 
 
+# dod-gc's Imperial Japan side stages the Japan pack's guns as models/<retail stem>_jp.mdl (src/dod_game.c Dod_JapanAsset).
+# They are baked exactly like the retail model they replace.
+GC_JAPAN_SUFFIX = "_jp"
+
+
+def gc_base_stem(stem: str) -> str:
+	"""The retail stem a Japan model stands in for ("v_98k_jp" -> "v_98k"); other stems unchanged."""
+	return stem[:-len(GC_JAPAN_SUFFIX)] if stem.endswith(GC_JAPAN_SUFFIX) else stem
+
+
+def gc_japan_models(data: Path) -> tuple:
+	"""The Japan copies of allowlisted models that this disc's data carries."""
+	out = []
+	for relative in GC_STUDIO_MODELS:
+		path = Path(relative)
+		japan = (path.parent / (path.stem + GC_JAPAN_SUFFIX + path.suffix)).as_posix()
+		if (data / japan).is_file():
+			out.append(japan)
+	return tuple(out)
+
+
 def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> int:
 	"""Add allowlisted MDLs into an existing bootstrap ZIP under gc_studio/."""
 	staged = 0
 	map_props = tuple(r for r in dod_bsp_prop_models(data) + film_vehicle_models(data)
 		if r not in GC_STUDIO_MODELS)
+	japan_models = gc_japan_models(data)
+	if japan_models:
+		print(f"  Imperial Japan models: {len(japan_models)} more models")
 	map_prop_stems = {Path(r).stem.lower() for r in map_props}
 	if map_props:
 		print(f"  DoD map props from entity lumps: {len(map_props)} more models")
@@ -3049,7 +3113,7 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 		"sherman", "jagd", "by_banister", "flags",
 		*map_prop_stems,
 	}
-	for relative in GC_STUDIO_MODELS + map_props:
+	for relative in GC_STUDIO_MODELS + map_props + japan_models:
 		src = data / relative
 		stem = Path(relative).stem.lower()
 		if relative == "models/player.mdl":
@@ -3079,6 +3143,7 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 		# Never lean-strip them — lean cut scientistt.mdl to ~244 bytes.
 		# Note: stem "scientist" itself ends with 't'; match base∈allowlist.
 		stem = Path(relative).stem.lower()
+		base = gc_base_stem(stem)
 		is_tex_companion = stem.endswith("t") and stem[:-1] in all_stems
 		# Props with their skins inside the model keep them.
 		# CapFaces DoD rifles/pistols are 300–600 KiB textured; lean-strip so the
@@ -3104,9 +3169,9 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 		dod_full_prop_skins = set()  # avalanche props moved to lean+*t
 		keep_skins = stem in ("forklift", "loader", "filecabinet", "nihilanth", "baby_headcrab") \
 			or stem in dod_full_prop_skins \
-			or (stem.startswith("v_") and stem not in dod_capfaces_lean)
+			or (base.startswith("v_") and base not in dod_capfaces_lean)
 		# Replace stale full-skin avalanche props already in the bootstrap.
-		if arcname in archive.NameToInfo and stem in dod_capfaces_lean:
+		if arcname in archive.NameToInfo and base in dod_capfaces_lean:
 			del archive.NameToInfo[arcname]
 			archive.filelist = [zi for zi in archive.filelist if zi.filename != arcname]
 		payload = None if is_tex_companion or keep_skins else lean_studio_mesh_bytes(src)
@@ -3116,8 +3181,8 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 		# gc_studio/ plus an animation pack streamed one sequence at a time.
 		if (
 			payload is not None
-			and stem.startswith("v_")
-			and stem in dod_capfaces_lean
+			and base.startswith("v_")
+			and base in dod_capfaces_lean
 			and len(payload) > GC_VIEWMODEL_SLOT_BYTES
 		):
 			core = split_heavy_viewmodel(src, stem, data)
@@ -3135,7 +3200,7 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 		staged += 1
 		# CapFaces rifle/pistol + Avalanche prop skin atlas — mesh is lean;
 		# Flipper uploads from gc_studio/<stem>t.mdl after promote.
-		if stem in dod_capfaces_lean:
+		if base in dod_capfaces_lean:
 			tex_arc = f"gc_studio/{stem}t.mdl"
 			if tex_arc in archive.NameToInfo:
 				del archive.NameToInfo[tex_arc]
@@ -3147,7 +3212,7 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 				"sandbags", "sherman", "jagd", "by_banister", "flags",
 				*GC_STUDIO_PWEAPONS,
 			}
-			edge = 64 if stem in prop_tex64 else 128
+			edge = 64 if base in prop_tex64 else 128
 			companion_cap = 96 * 1024
 			# View models (v_*): the skins are 256 px in the retail MDLs, and the ARAM skin stream
 			# (R_GXSkinAttachVM, ref/gx/r_gx_skins.c) streams any palettised source above the 128 px decode in
@@ -3172,7 +3237,8 @@ def inject_gc_studio_into_bootstrap(archive: "zipfile.ZipFile", data: Path) -> i
 # animation. The splitter in dod-gc (tools/split_studio_mdl.py) moves the
 # animation into a big-endian pack the engine streams one sequence at a time
 # (Mod_GCAnimPackGet), leaving a mesh core of about 250 KB for gc_studio/.
-GC_PLAYER_MODELS = ("axis-inf", "axis-para", "brit-inf", "us-inf", "us-para")
+# jp-inf: dod-gc's Imperial Japan side (the Japan pack's Axis body, staged under its own name when the disc has it).
+GC_PLAYER_MODELS = ("axis-inf", "axis-para", "brit-inf", "us-inf", "us-para", "jp-inf")
 GC_PLAYER_PACK_PATH = "models/player/anim_%s.gca"
 
 

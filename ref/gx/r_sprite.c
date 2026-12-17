@@ -29,6 +29,7 @@ Cull sprite model by bbox
 ================
 */
 #if XASH_GAMECUBE
+#include <ogc/system.h>
 /* Set while a sprite must darken the frame instead of blending over it
  * (read by R_GXEffectsTriBegin, r_gx_world.c). */
 qboolean r_gx_effects_darken;
@@ -314,6 +315,29 @@ void R_DrawSpriteModel( cl_entity_t *e )
 	else
 #endif
 	_TriColor4f( color[0], color[1], color[2], tr.blend );
+#if XASH_GAMECUBE
+	/* Pearl Harbor air raid probe: one line per aircraft card texture as first drawn. */
+	if( model->name[0] && Q_stristr( model->name, "ph_aircraft_" ))
+	{
+		static unsigned logged[48];
+		static int nlogged;
+		int li;
+
+		for( li = 0; li < nlogged && logged[li] != (unsigned)frame->gl_texturenum; li++ )
+			;
+		if( li == nlogged && nlogged < 48 )
+		{
+			image_t *img = R_GetTexture( frame->gl_texturenum );
+
+			logged[nlogged++] = (unsigned)frame->gl_texturenum;
+			SYS_Report( "Xash3D GameCube: raid card tex %s fr=%.0f tex=%d img=%s %dx%d px=%p native=%d cmpr=%d packed=%p aram=%u\n",
+				model->name, e->curstate.frame, frame->gl_texturenum, img ? img->name : "?",
+				img ? img->width : 0, img ? img->height : 0, img ? (void *)img->pixels[0] : NULL,
+				img ? img->gc_gx_native : -1, img ? img->gc_gx_cmpr : -1, img ? img->gc_packed : NULL,
+				img ? img->gc_packed_aram : 0 );
+		}
+	}
+#endif
 	GL_Bind( XASH_TEXTURE0, frame->gl_texturenum );
 	R_DrawSpriteQuad( frame, origin, v_right, v_up, scale );
 

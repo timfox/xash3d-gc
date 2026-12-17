@@ -117,6 +117,7 @@ typedef struct
 CVAR_DEFINE_AUTO( r_studio_sort_textures, "0", FCVAR_GLCONFIG, "change draw order for additive meshes" );
 static cvar_t *cl_righthand = NULL;
 static CVAR_DEFINE_AUTO( r_gc_aim_yaw_flip, "0", 0, "DoD aim grid: mirror the torso yaw row (test)" );
+static CVAR_DEFINE_AUTO( r_looks, "1", 0, "film actors and grunts wear their own uniform shade (rendercolor / 128); 0 = all alike" );
 static CVAR_DEFINE_AUTO( r_film_footslope, "1", 0, "film actors' feet stand on uneven ground (0 = one flat floor; -gcnofootslope also turns it off)" );
 
 static r_studio_interface_t *pStudioDraw;
@@ -150,6 +151,7 @@ void R_StudioInit( void )
 
 	gEngfuncs.Cvar_RegisterVariable( &r_gc_aim_yaw_flip );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_footslope );
+	gEngfuncs.Cvar_RegisterVariable( &r_looks );
 	g_studio.interpolate = true;
 	g_studio.framecount = 0;
 	m_fDoRemap = false;
@@ -2372,6 +2374,31 @@ R_StudioSetupLighting
 
 ===============
 */
+/* A film actor's or grunt's own shade (dod-gc dod_film.h DodFilm_ActorLook): rendercolor on an entity tagged
+ * GC_FILM_ACTOR_TAG with a normal rendermode multiplies his light colour by rendercolor / 128, so 128 128 128 is
+ * unchanged. Two men in the same uniform then read as sun-faded, dirty or new issue at no texture cost. Any other
+ * entity, and an actor whose rendercolor is 0 0 0, keeps the GoldSrc rule (rendercolor ignored in kRenderNormal).
+ * r_looks 0 turns it off. */
+static void R_StudioApplyLookTint( const cl_entity_t *e )
+{
+#if XASH_GAMECUBE
+	const color24 *c;
+
+	if( !e || e->curstate.iuser4 != GC_FILM_ACTOR_TAG || e->curstate.rendermode != kRenderNormal )
+		return;
+	c = &e->curstate.rendercolor;
+	if( !c->r && !c->g && !c->b )
+		return;
+	if( !r_looks.value )
+		return;
+	g_studio.lightcolor[0] *= c->r * ( 1.0f / 128.0f );
+	g_studio.lightcolor[1] *= c->g * ( 1.0f / 128.0f );
+	g_studio.lightcolor[2] *= c->b * ( 1.0f / 128.0f );
+#else
+	(void)e;
+#endif
+}
+
 static void R_StudioSetupLighting( alight_t *plight )
 {
 	float scale = 1.0f;
@@ -2399,6 +2426,7 @@ static void R_StudioSetupLighting( alight_t *plight )
 	if( gEngfuncs.Sys_CheckParm( "-gcstudiowhite" ))
 		VectorSet( g_studio.lightcolor, 1.0f, 1.0f, 1.0f );
 #endif
+	R_StudioApplyLookTint( RI.currententity );
 }
 
 /*

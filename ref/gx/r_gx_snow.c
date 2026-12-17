@@ -81,7 +81,7 @@ CVAR_DEFINE_AUTO( r_snow_color, "232 238 248", FCVAR_ARCHIVE, "snow colour r g b
 CVAR_DEFINE_AUTO( r_snow_res, "256", FCVAR_ARCHIVE, "snow line map resolution: 128 or 256 texels across the map" );
 CVAR_DEFINE_AUTO( r_snow_props, "1", FCVAR_ARCHIVE, "snow on studio props and brush entities too" );
 CVAR_DEFINE_AUTO( r_snow_peak, "1", FCVAR_ARCHIVE, "brightest the lit snow gets: 1, 0.875 or 0.75 (headroom for r_snowglint)" );
-CVAR_DEFINE_AUTO( r_snow_prop_normals, "0", 0, "experimental: up-facing faces of prop-pack props snow at any height (washed dod_kalt's Sherman pale in v12/v13)" );
+CVAR_DEFINE_AUTO( r_snow_prop_normals, "1", 0, "up-facing faces of prop-pack props (a tank's deck) snow at any height; 1 = faces within ~25 degrees of up, or the lowest up-component 0.55-0.95" );
 CVAR_DEFINE_AUTO( r_snow_debug, "0", 0, "1: log the snow line build and per-entity decisions" );
 CVAR_DEFINE_AUTO( r_snowfall, "0", 0, "falling snow where the sky is overhead: flakes around the camera (0 off, up to 768); needs r_snow" );
 CVAR_DEFINE_AUTO( r_snowfall_wind, "10 4", FCVAR_ARCHIVE, "falling snow drift x y, units a second" );
@@ -703,9 +703,14 @@ void R_GXSnowLoadMtx( Mtx model )
  * cap (one top per prop left the hull bare, dod_kalt v11). model: the
  * instance's model-to-world rotation. The model-space normal goes through
  * one 2x4 texture matrix (TEXMTX7, which the water pass loads afresh for
- * each draw): s = ( world n.z - 0.55 ) / 0.3 into the height ramp, clamped:
- * none at 57 degrees from up, full at 30. A post-transform (DTT) matrix was
- * tried first and washed the tank's sides pale (v12). NULL: off.
+ * each draw): s = ( world n.z - lo ) / ( hi - lo ) into the height ramp,
+ * clamped. A post-transform (DTT) matrix was tried first and washed the
+ * tank's sides pale (v12). With 0.55..0.85 (none at 57 degrees from up, full
+ * at 30) the sides still went pale in v13: MDL vertex normals are smoothed,
+ * so a side's top row shares the deck's corner normals (n.z about 0.7) and
+ * the cover ran down the whole side. r_snow_prop_normals N sets lo = N
+ * (1 = 0.80; 0.55..0.95 kept), hi = lo + 0.12: only faces within ~25 degrees
+ * of up take it, and a deck fades out at its smoothed edge. NULL: off.
  */
 void R_GXSnowSetNormalCover( Mtx model )
 {
@@ -716,9 +721,15 @@ void R_GXSnowSetNormalCover( Mtx model )
 	if( !snow_nrm_now )
 		return;
 	memset( d, 0, sizeof( d ));
-	for( c = 0; c < 3; c++ )
-		d[0][c] = model[2][c] / 0.3f;
-	d[0][3] = -0.55f / 0.3f;
+	{
+		const float lo = r_snow_prop_normals.value >= 0.999f ? 0.80f
+			: Q_min( 0.95f, Q_max( 0.55f, r_snow_prop_normals.value ));
+		const float span = Q_min( 0.12f, 1.0f - lo );
+
+		for( c = 0; c < 3; c++ )
+			d[0][c] = model[2][c] / span;
+		d[0][3] = -lo / span;
+	}
 	d[1][3] = 0.5f;
 	GX_LoadTexMtxImm( d, GX_TEXMTX7, GX_MTX2x4 );
 }

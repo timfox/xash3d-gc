@@ -4649,6 +4649,28 @@ static qboolean r_gx_sky_quiet;
 static const model_t *r_gx_sky_world;
 static qboolean r_gx_sky_world_has_sky;
 static char r_gx_sky_world_name[64];
+/* A mirrored map (scripts/mirror_bsp_goldsrc.py writes worldspawn "_mirror" "x" / "y" / "xy"): bit 0 x, bit 1 y.
+ * The box is drawn mirrored on those axes, so its sun stays over the mirrored level's light and shadows. */
+static int r_gx_sky_mirror;
+
+static int R_GXParseWorldspawnMirror( const char *ents )
+{
+	const char *end, *p;
+	int bits = 0;
+
+	if( !ents || !( end = Q_strchr( ents, '}' )))
+		return 0;
+	p = Q_stristr( ents, "\"_mirror\"" );
+	if( !p || p > end )
+		return 0;
+	p = Q_strchr( p + 9, '"' );
+	for( p = p ? p + 1 : NULL; p && *p && *p != '"' && p < end; p++ )
+	{
+		if( *p == 'x' || *p == 'X' ) bits |= 1;
+		if( *p == 'y' || *p == 'Y' ) bits |= 2;
+	}
+	return bits;
+}
 
 /* Worldspawn "skyname" — CapFaces sky-first runs mid-BSP, before CWorld::KeyValue. */
 static qboolean R_GXParseWorldspawnSkyname( const char *ents, char *out, size_t outsz )
@@ -4795,8 +4817,10 @@ static qboolean R_GXSkyVisible( void )
 				break;
 			}
 		}
-		gEngfuncs.Con_Reportf( "Xash3D GameCube: sky faces=%d on %s\n",
-			r_gx_sky_world_has_sky ? 1 : 0, world->name );
+		r_gx_sky_mirror = R_GXParseWorldspawnMirror( world->entities );
+		gEngfuncs.Con_Reportf( "Xash3D GameCube: sky faces=%d on %s%s%s\n",
+			r_gx_sky_world_has_sky ? 1 : 0, world->name, r_gx_sky_mirror ? ", mirrored " : "",
+			r_gx_sky_mirror == 3 ? "xy" : r_gx_sky_mirror == 2 ? "y" : r_gx_sky_mirror ? "x" : "" );
 	}
 	if( !r_gx_sky_world_has_sky )
 		return false;
@@ -4866,7 +4890,11 @@ static void R_GXDrawSkyBox( void )
 			{
 				const int k = st_to_vec[axis][j];
 
-				v[j] = RI.rvp.vieworigin[j] + (( k < 0 ) ? -b[-k - 1] : b[k - 1] );
+				float o = ( k < 0 ) ? -b[-k - 1] : b[k - 1];
+
+				if( j < 2 && ( r_gx_sky_mirror & ( 1 << j )))
+					o = -o;	/* a mirrored map's sky (worldspawn "_mirror") */
+				v[j] = RI.rvp.vieworigin[j] + o;
 			}
 			GX_Position3f32( v[0], v[1], v[2] );
 			GX_TexCoord2f32(( corner[c][0] + 1.0f ) * 0.5f, 1.0f - ( corner[c][1] + 1.0f ) * 0.5f );
@@ -4888,6 +4916,160 @@ static void R_GXDrawSkyBox( void )
 				r_gx_sky_name[0] ? r_gx_sky_name : "?" );
 		}
 	}
+}
+
+/* Pearl Harbor distant Oahu terrain. The map remains BSP/GoldSrc; this
+ * optional Flipper pass adds a camera-independent, low-LOD satellite horizon. */
+#define PH_VISTA_MAX_TRIANGLES 4096
+
+typedef struct
+{
+	s16 xyz[3];
+	u16 uv[2];
+} ph_vista_vertex_t;
+
+static ph_vista_vertex_t ph_vista_vertices[PH_VISTA_MAX_TRIANGLES * 3]
+	__attribute__(( aligned( 32 )));
+static byte ph_vista_fallback[128 * 128 / 2] __attribute__(( aligned( 32 )));
+static byte *ph_vista_dynamic;
+static unsigned ph_vista_count;
+static unsigned ph_vista_size;
+static qboolean ph_vista_attempted;
+static model_t *ph_vista_world;
+static GXTexObj ph_vista_object;
+extern size_t GC_MemBudgetFree( void );
+
+static unsigned R_GXHarborVistaTierOffset( unsigned size )
+{
+	size_t offset = 0;
+	unsigned lower;
+	for( lower = 128; lower < size; lower *= 2 )
+		offset += lower * lower / 2u;
+	return (unsigned)offset;
+}
+
+static unsigned R_GXHarborVistaTier( size_t free_bytes )
+{
+	const size_t reserve = 192u * 1024u;
+	size_t available = free_bytes > reserve ? free_bytes - reserve : 0;
+	unsigned side;
+	for( side = 1024; side > 128; side /= 2 )
+		if( side * side / 2u + 32u <= available ) return side;
+	return 128;
+}
+
+static void R_GXHarborVistaReset( void )
+{
+	if( ph_vista_dynamic )
+	{
+		GX_DrawDone();
+		free( ph_vista_dynamic );
+		ph_vista_dynamic = NULL;
+	}
+	ph_vista_count = 0;
+	ph_vista_size = 0;
+	ph_vista_attempted = false;
+	ph_vista_world = NULL;
+}
+
+static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_mv )
+{
+	static GXTexObj object;
+	byte *texture;
+	file_t *file;
+	u32 header[2];
+	unsigned size, triangles;
+	size_t vertex_bytes;
+	Mtx44 projection;
+	const float near = 4.0f;
+	float dx, dy;
+	unsigned i;
+
+	if( !rmode || !WORLDMODEL || !Q_stristr( WORLDMODEL->name, "ph_full_attack" ))
+		return;
+	if( ph_vista_world != WORLDMODEL )
+	{
+		R_GXHarborVistaReset();
+		ph_vista_world = WORLDMODEL;
+	}
+	if( !ph_vista_attempted )
+	{
+		ph_vista_attempted = true;
+		file = gEngfuncs.fsapi->Open( "media/ph_oahu_horizon.phv", "rb", false );
+		if( file )
+		{
+			if( gEngfuncs.fsapi->Read( file, header, sizeof( header )) == sizeof( header )
+				&& header[0] == 0x50487674u && ( header[1] >> 16 ) == 4 )
+			{
+				triangles = header[1] & 0xffffu;
+				vertex_bytes = triangles * 3u * sizeof( ph_vista_vertices[0] );
+				if( triangles && triangles <= PH_VISTA_MAX_TRIANGLES
+					&& gEngfuncs.fsapi->Read( file, ph_vista_vertices, vertex_bytes ) == (fs_offset_t)vertex_bytes )
+				{
+					size = R_GXHarborVistaTier( GC_MemBudgetFree() );
+					for( ;; )
+					{
+						size_t texture_bytes = size * size / 2u;
+						texture = size == 128 ? ph_vista_fallback : (byte *)memalign( 32, texture_bytes );
+						if( texture && gEngfuncs.fsapi->Seek( file,
+							(fs_offset_t)( sizeof( header ) + vertex_bytes + R_GXHarborVistaTierOffset( size )), SEEK_SET ) == 0
+							&& gEngfuncs.fsapi->Read( file, texture, texture_bytes ) == (fs_offset_t)texture_bytes )
+						{
+							if( size > 128 ) ph_vista_dynamic = texture;
+							ph_vista_size = size;
+							ph_vista_count = triangles * 3u;
+							DCFlushRange( texture, texture_bytes );
+							GX_InvalidateTexAll();
+							GX_InitTexObj( &object, texture, size, size, GX_TF_CMPR,
+								GX_CLAMP, GX_CLAMP, GX_FALSE );
+							GX_InitTexObjFilterMode( &object, GX_LINEAR, GX_LINEAR );
+							gEngfuncs.Con_Reportf( "Xash3D GameCube: Oahu horizon mesh %u triangles, %upx texture\n",
+								triangles, size );
+							break;
+						}
+						if( texture && size > 128 ) free( texture );
+						if( size == 128 ) break;
+						size /= 2;
+					}
+				}
+			}
+			gEngfuncs.fsapi->Close( file );
+		}
+		if( !ph_vista_count )
+			gEngfuncs.Con_Reportf( "Xash3D GameCube: Oahu horizon pack unavailable for %s\n", WORLDMODEL->name );
+	}
+	if( !ph_vista_count ) return;
+
+	dx = near / world_proj[0][0];
+	dy = near / world_proj[1][1];
+	guFrustum( projection, dy, -dy, -dx, dx, near, 65000.0f );
+	GX_LoadProjectionMtx( projection, GX_PERSPECTIVE );
+	GX_SetZMode( GX_TRUE, GX_LEQUAL, GX_TRUE );
+	GX_SetCullMode( GX_CULL_NONE );
+	GX_SetColorUpdate( GX_TRUE );
+	GX_SetNumChans( 1 );
+	GX_SetNumTexGens( 1 );
+	GX_SetNumTevStages( 1 );
+	GX_SetTexCoordGen( GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY );
+	GX_SetTevOrder( GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0 );
+	GX_SetTevOp( GX_TEVSTAGE0, GX_REPLACE );
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc( GX_VA_POS, GX_DIRECT );
+	GX_SetVtxDesc( GX_VA_TEX0, GX_DIRECT );
+	GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_S16, 0 );
+	GX_SetVtxAttrFmt( GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0 );
+	GX_LoadTexObj( &object, GX_TEXMAP0 );
+	GX_Begin( GX_TRIANGLES, GX_VTXFMT0, (u16)ph_vista_count );
+	for( i = 0; i < ph_vista_count; i++ )
+	{
+		const ph_vista_vertex_t *v = &ph_vista_vertices[i];
+		GX_Position3s16( v->xyz[0], v->xyz[1], v->xyz[2] );
+		GX_TexCoord2f32( v->uv[0] / 65535.0f, v->uv[1] / 65535.0f );
+	}
+	GX_End();
+
+	GX_LoadProjectionMtx( world_proj, GX_PERSPECTIVE );
+	GX_LoadPosMtxImm( world_mv, GX_PNMTX0 );
 }
 
 static void R_GXSetupWorld3DState( void )
@@ -10612,8 +10794,23 @@ static void R_GXDrawUnderwaterFog( void )
 	float half, eye_dot;
 	u32 veil;
 
+	/* A GoldSrc map has no packed water faces (its water is baked into the
+	 * world DL). Ask the listen server's world hull whether the eye is in water
+	 * instead (the lean client never fills in its water level and its own
+	 * trace has no world physent): eyes under water get a murky harbour veil. Without it, on Battleship Row a player who
+	 * fell off the quay sank to the seabed and saw the sky through the
+	 * stripped harbour bottom, which looked like the world turned over. */
 	if( water_n <= 0 )
-		return;
+	{
+		extern qboolean GC_EyeInWater( const float *org );
+
+		if( !GC_EyeInWater( tr.modelorg ))
+			return;
+		fog_rgb[0] = 38; fog_rgb[1] = 62; fog_rgb[2] = 66;
+		fog_start = 1.0f;
+		fog_end = 96.0f;
+		goto veil_draw;
+	}
 	for( wi = 0; wi < water_n; wi++ )
 	{
 		if( !GC_WaterFacePlane( wi, &upl, NULL ))
@@ -10633,6 +10830,7 @@ static void R_GXDrawUnderwaterFog( void )
 	GC_GetWaterFaceFogRange( under_wi, &fog_start, &fog_end, NULL, NULL );
 	if( fog_end < 8.0f )
 		fog_end = 8.0f;
+veil_draw:
 	AngleVectors( RI.rvp.viewangles, forward, right, up );
 	center[0] = tr.modelorg[0] + forward[0] * ( fog_end * 0.55f );
 	center[1] = tr.modelorg[1] + forward[1] * ( fog_end * 0.55f );
@@ -10706,6 +10904,11 @@ static byte *gc_mirror_tex;
 static qboolean gc_mirror_tried;
 static GXTexObj gc_mirror_obj;
 static qboolean gc_mirror_valid;	/* this frame's water may project it */
+static qboolean gc_mirror_have_image;	/* last mirror pass produced a usable texture */
+static unsigned int gc_mirror_frame;
+static unsigned int gc_mirror_slow_frames;
+static unsigned int gc_mirror_good_frames;
+static unsigned int gc_mirror_period = 2;
 static u64 gc_mirror_ticks[3];	/* flythrough timing: world, props, copy */
 
 /* Height of the harbor sheet: the first up-facing packed water face. */
@@ -10741,13 +10944,62 @@ static void R_GXWaterMirrorPass( void )
 	float wz;
 	static int off = -1;
 
-	gc_mirror_valid = false;
 	if( off < 0 )
 		off = gEngfuncs.Sys_CheckParm( "-gcnomirror" ) ? 1 : 0;
 	if( off || r_gx_cmpr_nslots <= 8 || !R_GXWaterPlaneZ( &wz ))
+	{
+		gc_mirror_valid = false;
 		return;
+	}
 	if( RI.rvp.vieworigin[2] <= wz + 2.0f )
+	{
+		gc_mirror_valid = false;
 		return;
+	}
+	/* The 256x192 mirror pass redraws hundreds of world batches. Start at 30 Hz;
+	 * if the previous rendered frames exceed the 30 fps budget for a full second,
+	 * lower the reflection cadence. This keeps the last complete image visible
+	 * while trading reflection motion detail for a stable real-time frame budget. */
+	if( gp_host )
+	{
+		if( gp_host->frametime > 1.0 / 30.0 )
+		{
+			gc_mirror_good_frames = 0;
+			if( ++gc_mirror_slow_frames >= 30 )
+			{
+				const unsigned int period = gp_host->frametime > 1.0 / 25.0 ? 16u : 8u;
+				gc_mirror_slow_frames = 0;
+				if( period != gc_mirror_period )
+				{
+					gc_mirror_period = period;
+					gEngfuncs.Con_Reportf( "Xash3D GameCube: adaptive water reflection every %u frames (%.1f ms frame)\n",
+						gc_mirror_period, gp_host->frametime * 1000.0 );
+				}
+			}
+		}
+		else
+		{
+			gc_mirror_slow_frames = 0;
+			if( gp_host->frametime < 1.0 / 34.0 )
+			{
+				if( ++gc_mirror_good_frames >= 600 && gc_mirror_period != 2 )
+				{
+					gc_mirror_period = 2;
+					gc_mirror_good_frames = 0;
+					gEngfuncs.Con_Reportf( "Xash3D GameCube: adaptive water reflection restored to every 2 frames\n" );
+				}
+			}
+			else gc_mirror_good_frames = 0;
+		}
+	}
+	if( gc_mirror_tex && gc_mirror_have_image && gc_mirror_period > 1
+		&& ( gc_mirror_frame++ % gc_mirror_period ))
+	{
+		gc_mirror_valid = true;
+		return;
+	}
+	++gc_mirror_frame;
+	gc_mirror_valid = false;
 	if( !gc_mirror_tex )
 	{
 		if( gc_mirror_tried || GC_MapLoadBufferTailPeak() <= 0 )
@@ -10848,6 +11100,7 @@ static void R_GXWaterMirrorPass( void )
 	VectorCopy( cr, RI.cull_vright );
 	VectorCopy( cu, RI.cull_vup );
 	gc_mirror_valid = true;
+	gc_mirror_have_image = true;
 }
 
 static int R_GXDrawWorldDLFrame( void )
@@ -10953,6 +11206,14 @@ static int R_GXDrawWorldDLFrame( void )
 		u64 a0 = st_on ? gettime() : 0, a1, a2, a3;
 
 		R_GXDrawPackedWater();
+		{
+			GXRModeObj *vista_mode = (GXRModeObj *)GC_GetGxVideoMode();
+			Mtx44 vista_proj;
+			Mtx vista_mv;
+			R_GXBuildWorldProjection( vista_proj );
+			R_GXBuildWorldModelview( vista_mv );
+			R_GXDrawHarborVista( vista_mode, vista_proj, vista_mv );
+		}
 		a1 = st_on ? gettime() : 0;
 		R_GXTrace( "ropes" );
 		R_GXRopeDraw();
@@ -13254,6 +13515,10 @@ qboolean R_GXDrawStretchPic( float x, float y, float w, float h,
 	color = R_GXGetTriColorRGBA();
 	color = ( color & 0xFFFFFF00u ) | (u32)(( alpha * 255 ) / 7 );
 
+	/* 2D pics never depth test: a 3D draw between two HUD pics of one
+	 * frame (the HUD 2D state is set up once a frame) left Z on, and the
+	 * Pearl Harbor M2 view card lost to the deck wherever the deck was. */
+	GX_SetZMode( GX_FALSE, GX_ALWAYS, GX_FALSE );
 	/* G184: SPR_DrawHoles / TransAlpha — punch RGB5A3 alpha==0 texels. */
 	holes = ( vid.rendermode == kRenderTransColor
 		|| vid.rendermode == kRenderTransAlpha );

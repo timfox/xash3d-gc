@@ -883,6 +883,8 @@ client_textmessage_t *CL_TextMessageGet( const char *pName );
 #if XASH_GAMECUBE
 void CL_GCHudTextShow( const char *name );
 void CL_GCHudTextDraw( void );
+void CL_GCHudTextEnsureFont( void );
+cl_font_t *CL_GCCenterPrintFont( void );
 void CL_GCHudTextClear( void );
 #endif
 void NetAPI_CancelAllRequests( void );
