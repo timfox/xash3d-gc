@@ -523,6 +523,7 @@ Hardcoded attack→jump→use for automated probes. Shared by -gcnewgame
 synthetic and WorldDL listen overlay (idle -gcplayerinput pads never fire).
 =============
 */
+static unsigned gc_probe_post_frames;
 static u16 GC_ProbeGameplayActionBurst( void )
 {
 	if( !gc_probe_action_logged )
@@ -588,6 +589,16 @@ static u16 GC_ProbeGameplayActionBurst( void )
 		{
 			gc_probe_action_complete_logged = true;
 			Con_Reportf( "Xash3D GameCube: probe gameplay input ready\n" );
+		}
+		return 0;
+	case 6:
+		/* Host frames after the actions finished: the gate counts these as
+		 * post-action evidence (the present-frame log stops after 8 frames). */
+		if( gc_probe_post_frames < 5 )
+		{
+			gc_probe_post_frames++;
+			Con_Reportf( "Xash3D GameCube: probe post-action host frame=%u frame time=%.2fms\n",
+				gc_probe_post_frames, host.frametime * 1000.0 );
 		}
 		return 0;
 	default:

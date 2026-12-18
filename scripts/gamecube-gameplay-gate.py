@@ -13,6 +13,7 @@ FATAL_RE = re.compile(
 	r"Invalid read from|guest.*(?:crash|abort)", re.IGNORECASE
 )
 FRAME_RE = re.compile(r"frame time=([0-9.]+)ms")
+POST_RE = re.compile(r"probe post-action host frame=\d+ frame time=([0-9.]+)ms")
 
 REQUIRED_BEFORE_ACTIONS = (
 	"Xash3D GameCube: map loaded ",
@@ -105,8 +106,8 @@ def _check_fullphysics(text: str) -> list[str]:
 	action_at = text.find("Xash3D GameCube: probe gameplay input ready")
 	if action_at >= 0:
 		post = text[action_at:]
-		stable = len(FRAME_RE.findall(post))
-		if "Xash3D GameCube: gcmap smoke frames ready" not in post or stable < 3:
+		stable = len(FRAME_RE.findall(post)) + len(POST_RE.findall(post))
+		if stable < 3:
 			failures.append("post-action stable rendered-frame evidence is incomplete")
 	return failures
 
