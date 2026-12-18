@@ -592,6 +592,32 @@ convar_t *Cvar_Get( const char *name, const char *value, uint32_t flags, const c
 	}
 
 	// allocate a new cvar
+#if XASH_GAMECUBE
+	{
+		extern size_t GC_MemHeapFreeBytes( void );
+		extern qboolean GC_BootArenaIsClosed( void );
+		static convar_t gc_unlisted[48];
+		static unsigned gc_unlisted_used;
+
+		/* c4a3 asked for a 28-byte cvar with 48 bytes of heap left and
+		 * stopped. Hand out an unlisted static cvar with the requested
+		 * value; lookups by name will not find it. */
+		if( GC_BootArenaIsClosed() && GC_MemHeapFreeBytes() < 128u
+			&& gc_unlisted_used < ARRAYSIZE( gc_unlisted ))
+		{
+			var = &gc_unlisted[gc_unlisted_used++];
+			var->name = FBitSet( flags, FCVAR_CLIENTDLL ) ? (char *)name : (char *)"unlisted";
+			var->string = (char *)"";
+			var->def_string = var->string;
+			var->desc = (char *)"";
+			var->value = Q_atof( value );
+			var->flags = flags;
+			Con_Reportf( S_WARN "Xash3D GameCube: cvar %s unlisted (heap free %s)\n",
+				name, Q_memprint( GC_MemHeapFreeBytes() ));
+			return var;
+		}
+	}
+#endif
 	var = Mem_Malloc( cvar_pool, sizeof( *var ));
 #if XASH_GAMECUBE
 	if( FBitSet( flags, FCVAR_CLIENTDLL ))
@@ -694,6 +720,23 @@ void Cvar_RegisterVariable( convar_t *var )
 	if( FBitSet( var->flags, FCVAR_EXTENDED ))
 		var->def_string = var->string; // just swap pointers
 
+#if XASH_GAMECUBE
+	{
+		extern size_t GC_MemHeapFreeBytes( void );
+		extern qboolean GC_BootArenaIsClosed( void );
+
+		/* c4a3 reached this copy with 32 bytes of heap left and died on a
+		 * 4-byte allocation. Leave the cvar out of the list at its default
+		 * value instead of stopping the game. */
+		if( GC_BootArenaIsClosed() && GC_MemHeapFreeBytes() < 128u )
+		{
+			var->value = Q_atof( var->string );
+			Con_Reportf( S_WARN "Xash3D GameCube: cvar %s not registered (heap free %s)\n",
+				var->name, Q_memprint( GC_MemHeapFreeBytes() ));
+			return;
+		}
+	}
+#endif
 	var->string = copystringpool( cvar_pool, var->string );
 	var->value = Q_atof( var->string );
 
