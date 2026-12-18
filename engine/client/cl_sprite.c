@@ -495,6 +495,22 @@ static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspritefr
 	}
 
 	// setup frame description
+#if XASH_GAMECUBE
+	/* c4a1: the 28-byte frame header hit _Mem_Alloc out of memory with the
+	 * heap tip nearly dry. Take it from the world array spill instead. */
+	pspriteframe = NULL;
+	if( GC_MemHeapFreeBytes() < sizeof( mspriteframe_t ) + 256u )
+	{
+		pspriteframe = (mspriteframe_t *)Mod_GCWorldArraySpillTryAlloc( sizeof( mspriteframe_t ), "sprite frame" );
+		if( !pspriteframe )
+		{
+			*ppframe = NULL;
+			return (const byte *)pin + sizeof( dspriteframe_t ) + pinframe.width * pinframe.height * bytes;
+		}
+		memset( pspriteframe, 0, sizeof( *pspriteframe ));
+	}
+	if( !pspriteframe )
+#endif
 	pspriteframe = Mem_Malloc( mod->mempool, sizeof( mspriteframe_t ));
 	pspriteframe->width = pinframe.width;
 	pspriteframe->height = pinframe.height;

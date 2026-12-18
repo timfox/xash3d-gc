@@ -271,6 +271,25 @@ static MALLOC_LIKE( FS_FreeImage, 1 ) rgbdata_t *ImagePack( const char *name )
 
 	rgbdata_t *pack = Mem_Calloc( host.imagepool, sizeof( *pack ));
 
+#if XASH_GAMECUBE
+	/* The ImageLib pool soft-fails to NULL on a dry heap: drop the decoded
+	 * image instead of writing through a NULL header. */
+	if( !pack )
+	{
+		byte *buf = image.cubemap ? image.cubemap : image.rgba;
+
+		if( buf && Image_GCIsTransient( buf ))
+			Image_GCReleaseTransient();
+		else if( buf && !Image_GCIsMdlDecode( buf ))
+			Mem_Free( buf );
+		Image_FreePalette( image.palette );
+		image.rgba = image.cubemap = NULL;
+		image.palette = NULL;
+		Image_GCPurgeDecodeScratch();
+		return NULL;
+	}
+#endif
+
 	if( image.cubemap )
 	{
 		image.flags |= IMAGE_CUBEMAP;
