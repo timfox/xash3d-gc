@@ -2297,6 +2297,28 @@ static model_t *CL_LoadSpriteModel( const char *filename, uint type, uint texFla
 
 	Q_strncpy( name, filename, sizeof( name ));
 	COM_FixSlashes( name );
+#if XASH_GAMECUBE
+	/* Older game code asks for lean 320 HUD sheets that no disc carries.
+	 * Use the retail 640 sheet the disc does carry. */
+	{
+		static const char *const lean[][2] = {
+			{ "sprites/gc_320hud2.spr", "sprites/640hud2.spr" },
+			{ "sprites/320_pain.spr", "sprites/640_pain.spr" },
+			{ "sprites/320_train.spr", "sprites/640_train.spr" },
+		};
+		int k;
+
+		for( k = 0; k < (int)( sizeof( lean ) / sizeof( lean[0] )); k++ )
+		{
+			if( !Q_stricmp( name, lean[k][0] ) && !FS_FileExists( name, false ) && FS_FileExists( lean[k][1], false ))
+			{
+				Con_Reportf( "Xash3D GameCube: HUD sheet %s -> %s\n", name, lean[k][1] );
+				Q_strncpy( name, lean[k][1], sizeof( name ));
+				break;
+			}
+		}
+	}
+#endif
 
 #if XASH_GAMECUBE
 	/* The client HUD asks for the same eight sprites every frame. Each ask
