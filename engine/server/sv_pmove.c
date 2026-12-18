@@ -28,6 +28,7 @@ static qboolean has_update = false;
 static void SV_GetTrueOrigin( sv_client_t *cl, int edictnum, vec3_t origin );
 #if XASH_GAMECUBE
 static qboolean gc_probe_jump_logged;
+qboolean gc_probe_jump_done;	/* set once a probe jump had room above the head */
 #endif
 
 void SV_ClipPMoveToEntity( physent_t *pe, const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end, pmtrace_t *tr )
@@ -1308,10 +1309,25 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
 	if( Sys_CheckParm( "-gcnewgame" ) && Sys_CheckParm( "-gcfullphysics" )
 		&& ( ucmd->buttons & IN_JUMP ) && !gc_probe_jump_logged )
 	{
+		pmtrace_t roof;
+		vec3_t roof_end;
+		static int roof_tries;
+
+		VectorCopy( svgame.pmove->origin, roof_end );
+		roof_end[2] += 60.0f;
+		roof = svgame.pmove->PM_PlayerTrace( svgame.pmove->origin, roof_end, PM_NORMAL, -1 );
+		/* A jump needs about 45 up. In a low car, wait for a later jump. */
+		if( roof.fraction * 60.0f < 45.0f && roof_tries++ < 2 )
+			Con_Reportf( "Xash3D GameCube: probe jump skipped, only %.1f units above the head (try %d)\n",
+				roof.fraction * 60.0f, roof_tries );
+		else
+		{
 		gc_probe_jump_logged = true;
+		gc_probe_jump_done = true;
 		Con_Reportf( "Xash3D GameCube: probe jump PMove ready velocity=(%.1f,%.1f,%.1f) flags=0x%x\n",
 			clent->v.velocity[0], clent->v.velocity[1], clent->v.velocity[2],
 			(unsigned)clent->v.flags );
+		}
 	}
 	if( gc_fullphysics_trace )
 	{

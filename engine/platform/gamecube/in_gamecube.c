@@ -91,6 +91,7 @@ static u32 gc_controller_type;
 static convar_t *gc_pad_port;
 static qboolean gc_bindings_applied;
 static int gc_probe_action_stage;
+extern qboolean gc_probe_jump_done;
 static double gc_probe_action_time;
 static uint gc_probe_action_frame;
 static double gc_probe_action_diag_time;
@@ -572,6 +573,16 @@ static u16 GC_ProbeGameplayActionBurst( void )
 		Con_Reportf( "Xash3D GameCube: probe gameplay action use\n" );
 		return PAD_BUTTON_B;
 	case 5:
+		/* Jump again every ~5 s until a jump had room above the head (the
+		 * intro tram car roof clips it); gives up after the probe window. */
+		if( !gc_probe_jump_done && host.framecount - gc_probe_action_frame >= 300 )
+		{
+			gc_probe_action_stage = 2;
+			gc_probe_action_frame = host.framecount - 8;
+			return 0;
+		}
+		if( !gc_probe_jump_done )
+			return 0;
 		gc_probe_action_stage = 6;
 		if( !gc_probe_action_complete_logged )
 		{
