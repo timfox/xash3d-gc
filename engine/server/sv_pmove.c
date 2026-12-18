@@ -1223,7 +1223,41 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
 #if XASH_DODGC_NETWORK
 		VectorCopy( clent->v.origin, gc_network_before );
 #endif
+#if XASH_GAMECUBE
+		if( Sys_CheckParm( "-gcnewgame" ) && ( ucmd->buttons & IN_JUMP ) )
+		{
+			static int jump_dbg;
+			if( jump_dbg < 3 )
+			{
+				jump_dbg++;
+				Con_Reportf( "Xash3D GameCube: jump cmd before PM_Move btn=0x%x old=0x%x ground=%d vel=(%.1f,%.1f,%.1f) movetype=%d dead=%d wl=%d msec=%d\n",
+					(unsigned)svgame.pmove->cmd.buttons, (unsigned)svgame.pmove->oldbuttons,
+					svgame.pmove->onground, svgame.pmove->velocity[0], svgame.pmove->velocity[1],
+					svgame.pmove->velocity[2], svgame.pmove->movetype, svgame.pmove->dead,
+					svgame.pmove->waterlevel, (int)svgame.pmove->cmd.msec );
+			}
+		}
+#endif
 		svgame.dllFuncs.pfnPM_Move( svgame.pmove, true );
+#if XASH_GAMECUBE
+		if( Sys_CheckParm( "-gcnewgame" ) && ( ucmd->buttons & IN_JUMP ) )
+		{
+			static int jump_dbg2;
+			if( jump_dbg2++ < 3 )
+			{
+				Con_Reportf( "Xash3D GameCube: jump cmd after PM_Move ground=%d vel=(%.1f,%.1f,%.1f) origin=(%.1f,%.1f,%.1f)\n",
+					svgame.pmove->onground, svgame.pmove->velocity[0], svgame.pmove->velocity[1],
+					svgame.pmove->velocity[2], svgame.pmove->origin[0], svgame.pmove->origin[1], svgame.pmove->origin[2] );
+				if( jump_dbg2 <= 3 )
+			{
+				pmtrace_t tr;
+				int hit = svgame.pmove->PM_TestPlayerPosition( svgame.pmove->origin, &tr );
+				Con_Reportf( "Xash3D GameCube: jump stuck test hit=%d startsolid=%d allsolid=%d usehull=%d numphys=%d\n",
+					hit, tr.startsolid, tr.allsolid, svgame.pmove->usehull, svgame.pmove->numphysent );
+				}
+			}
+		}
+#endif
 #if XASH_GAMECUBE
 		{ static int hw[4]; PM_NoteHighWater( "server", svgame.pmove, hw ); }
 #endif
