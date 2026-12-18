@@ -2714,6 +2714,12 @@ static void R_GXHotService( void )
 
 		if( !img->gc_packed )
 			continue;
+		if( img->gc_packed_hot )
+		{
+			/* Queued twice: already promoted earlier in this pass. */
+			img->gc_packed_queued = false;
+			continue;
+		}
 		if( r_gx_hot.frame - img->gc_packed_used > GC_HOT_KEEP_FRAMES )
 		{
 			img->gc_packed_queued = false;

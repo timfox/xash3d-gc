@@ -1994,20 +1994,28 @@ int R_GCPackedTexture( const char *name, int width, int height, int levels, qboo
 {
 	char    full[64];
 	image_t *tex;
+	qboolean same;
 
 	Q_snprintf( full, sizeof( full ), "#wt/%s", name );
 	if(( tex = GL_TextureForName( full )) == NULL )
 		tex = GL_AllocTexture( full, TF_NOMIPMAP );
+	same = tex->gc_packed == data && tex->gc_packed_aram == aram && tex->gc_packed_bytes == bytes
+		&& tex->gc_packed_gen == r_gc_pack_gen;
 	tex->width = tex->srcWidth = width;
 	tex->height = tex->srcHeight = height;
 	tex->gc_packed = data;
-	tex->gc_packed_hot = NULL;
+	/* Re-registering the same chain (the world draw does it each frame) keeps
+	 * its place in the hot window instead of streaming it in again. */
+	if( !same )
+	{
+		tex->gc_packed_hot = NULL;
+		tex->gc_packed_queued = false;
+	}
 	tex->gc_packed_aram = aram;
 	tex->gc_packed_bytes = bytes;
 	tex->gc_packed_low_shift = (byte)low_shift;
 	tex->gc_packed_levels = (byte)levels;
 	tex->gc_packed_alpha = (byte)alpha;
-	tex->gc_packed_queued = false;
 	tex->gc_packed_gen = r_gc_pack_gen;
 	return tex - r_images;
 }
