@@ -94,7 +94,13 @@ def _check_fullphysics(text: str) -> list[str]:
 		else:
 			failures.append("jump PMove did not produce positive vertical velocity")
 	if "Xash3D GameCube: world interaction " not in text or " done classname=" not in text:
-		failures.append("entity use/touch callback did not complete")
+		if "Xash3D GameCube: world interaction skip classname=" in text:
+			failures.append(
+				"entity use/touch callback was skipped on purpose on this map "
+				"(sv_phys.c only runs it on c0a0: it hung other maps); run the gate on c0a0 for this item"
+			)
+		else:
+			failures.append("entity use/touch callback did not complete")
 
 	action_at = text.find("Xash3D GameCube: probe gameplay input ready")
 	if action_at >= 0:
@@ -115,7 +121,13 @@ def _check_lean(text: str) -> list[str]:
 	if not any(marker in text for marker in LEAN_READY_MARKERS):
 		failures.append("lean New Game sustained-world / NEWGAME_READY marker missing")
 	if "Xash3D GameCube: world interaction " not in text or " done classname=" not in text:
-		failures.append("entity use/touch callback did not complete")
+		if "Xash3D GameCube: world interaction skip classname=" in text:
+			failures.append(
+				"entity use/touch callback was skipped on purpose on this map "
+				"(sv_phys.c only runs it on c0a0: it hung other maps); run the gate on c0a0 for this item"
+			)
+		else:
+			failures.append("entity use/touch callback did not complete")
 
 	action_at = text.find("Xash3D GameCube: probe gameplay input ready")
 	if action_at < 0:
