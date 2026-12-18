@@ -2592,15 +2592,19 @@ void SV_GCStepIntroTrain( void )
 		{
 			/* World-space cabin offset (trainstop1a dump). Path is mostly
 			 * yaw=180 early; rotate later if turns leave the cabin. */
-			float sy = 0.0f, cy = 1.0f;
+			/* Cabin position in the car's own frame: the map's player start
+			 * (-78,-32 from the tram origin, standing height +45; the car hull is free there).
+			 * The old (119,32,89) offset sat inside the car's solid hull, so
+			 * the player was stuck and could not jump. */
+			float sy = 0.0f, cy = -1.0f;	// yaw 180 until the elevator
 
 			// past the elevator the car no longer faces the way it started
 			if( gc_intro_lift_used || !Q_stricmp( sv.name, "c0a0c" )
 				|| !Q_stricmp( sv.name, "c0a0d" ) || !Q_stricmp( sv.name, "c0a0e" ))
-				SinCos( DEG2RAD( train->v.angles[YAW] - 180.0f ), &sy, &cy );
-			player->v.origin[0] = train->v.origin[0] - 119.0f * cy + 32.0f * sy;
-			player->v.origin[1] = train->v.origin[1] - 119.0f * sy - 32.0f * cy;
-			player->v.origin[2] = train->v.origin[2] + 89.0f;
+				SinCos( DEG2RAD( train->v.angles[YAW] ), &sy, &cy );
+			player->v.origin[0] = train->v.origin[0] + cy * -78.0f - sy * -32.0f;
+			player->v.origin[1] = train->v.origin[1] + sy * -78.0f + cy * -32.0f;
+			player->v.origin[2] = train->v.origin[2] + 45.0f;	// standing on the cabin floor (hull is free from +44)
 			/* The baked Flipper tram is also the authoritative ride floor.
 			 * Keep the normal player hull linked around that floor; merely
 			 * moving the origin leaves the server believing the player is in

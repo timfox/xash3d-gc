@@ -919,6 +919,9 @@ int PM_TestPlayerPosition( playermove_t *pmove, vec3_t pos, pmtrace_t *ptrace, p
 				pmtrace_t	trace;
 
 				PM_InitPMTrace( &trace, pos );
+				/* PM_InitPMTrace starts allsolid=true and the mesh sweep returns at once
+				 * on that, so every position read as stuck in the world. */
+				trace.allsolid = false;
 				PM_ClipToWorldMesh( pe->model, pos, host.player_mins[pmove->usehull], host.player_maxs[pmove->usehull], pos, &trace );
 				if( trace.allsolid )
 					return i;
