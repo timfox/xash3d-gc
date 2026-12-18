@@ -1285,6 +1285,7 @@ void CL_DrawHUD( int state )
 			 * a second line once it drew sprites (the HEV suit is on). */
 			if( drawn_logged == 0 || ( drawn_logged == 1 && gc_hud_spr_draws > 0 ))
 			{
+				CL_GCLogHudSheetsOnce(); /* sheets first, so the log reads loaded -> drawn */
 				Con_Reportf( "Xash3D GameCube: HUD sprites drawn n=%d screen=%dx%d\n",
 					gc_hud_spr_draws, clgame.scrInfo.iWidth, clgame.scrInfo.iHeight );
 				drawn_logged = gc_hud_spr_draws > 0 ? 2 : 1;
