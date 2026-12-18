@@ -3993,7 +3993,14 @@ void CL_GameCubeLeanEmitBrushEntities( void )
 				clgame.viewent.curstate.framerate = 1.0f;
 				clgame.viewent.curstate.sequence = 0;
 				clgame.viewent.curstate.rendermode = kRenderNormal;
-				Con_Reportf( "Xash3D GameCube: lean EmitBrush bind viewmodel %s\n", vpath );
+				/* this runs every frame; say it once per model */
+				static model_t *gc_last_bound_vm;
+
+				if( gc_last_bound_vm != vm )
+				{
+					gc_last_bound_vm = vm;
+					Con_Reportf( "Xash3D GameCube: lean EmitBrush bind viewmodel %s\n", vpath );
+				}
 			}
 		}
 
