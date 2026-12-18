@@ -1252,6 +1252,18 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
 			{
 				pmtrace_t tr;
 				int hit = svgame.pmove->PM_TestPlayerPosition( svgame.pmove->origin, &tr );
+				{
+					pmtrace_t up, dn;
+					vec3_t end;
+					VectorCopy( svgame.pmove->origin, end );
+					end[2] += 60.0f;
+					up = svgame.pmove->PM_PlayerTrace( svgame.pmove->origin, end, PM_NORMAL, -1 );
+					VectorCopy( svgame.pmove->origin, end );
+					end[2] -= 2.0f;
+					dn = svgame.pmove->PM_PlayerTrace( svgame.pmove->origin, end, PM_NORMAL, -1 );
+					Con_Reportf( "Xash3D GameCube: jump headroom up=%.1f ceiling_ent=%d floor_gap=%.1f (a jump needs about 45 up; below that the roof clips it to 0)\n",
+						up.fraction * 60.0f, up.ent, dn.fraction * 2.0f );
+				}
 				Con_Reportf( "Xash3D GameCube: jump stuck test hit=%d startsolid=%d allsolid=%d usehull=%d numphys=%d\n",
 					hit, tr.startsolid, tr.allsolid, svgame.pmove->usehull, svgame.pmove->numphysent );
 				}

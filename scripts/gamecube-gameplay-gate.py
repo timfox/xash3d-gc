@@ -85,7 +85,14 @@ def _check_fullphysics(text: str) -> list[str]:
 		r"Xash3D GameCube: probe jump PMove ready velocity=\([^,]+,[^,]+,([-.0-9]+)\)", text
 	)
 	if not jump or float(jump.group(1)) <= 0.0:
-		failures.append("jump PMove did not produce positive vertical velocity")
+		room = re.search(r"Xash3D GameCube: jump headroom up=([-.0-9]+)", text)
+		if room and float(room.group(1)) < 45.0:
+			failures.append(
+				"jump PMove did not produce positive vertical velocity "
+				"(the roof is %s units above the player origin, no room above the standing head: the roof clips the jump)" % room.group(1)
+			)
+		else:
+			failures.append("jump PMove did not produce positive vertical velocity")
 	if "Xash3D GameCube: world interaction " not in text or " done classname=" not in text:
 		failures.append("entity use/touch callback did not complete")
 
