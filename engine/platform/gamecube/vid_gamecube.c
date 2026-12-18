@@ -15402,6 +15402,9 @@ void GC_DrawFatalBreadcrumb( const char *message, const char *details )
 	const int panel_h = 120;
 	const int row_pairs = rmode ? ( rmode->fbWidth / 2 ) : 0;
 	/* Static panel (shared with the boot prompt) — never Mem_Alloc during fatal (MEM1 is already exhausted). */
+	/* The panel is not visible in headless probes: put the same text in the log. */
+	Con_Reportf( "Xash3D GameCube: fatal message=%s details=%s\n",
+		message ? message : "UNKNOWN ERROR", details ? details : "NO DETAILS" );
 
 	if( !gc.initialized )
 		return;

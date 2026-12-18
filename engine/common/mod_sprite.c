@@ -306,6 +306,24 @@ void Mod_LoadSpriteModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 
 		size_t size = sizeof( msprite_t ) + ( pinhl->numframes - 1 ) * sizeof( psprite->frames );
 
+#if XASH_GAMECUBE
+		/* c4a1: heap tip was 48 bytes and the 52-byte sprite header hit
+		 * _Mem_Alloc out of memory. Take it from the world array spill. */
+		psprite = NULL;
+		if( GC_MemHeapFreeBytes() < size + 256u )
+		{
+			psprite = (msprite_t *)Mod_GCWorldArraySpillTryAlloc( size, "sprite header" );
+			if( psprite )
+				memset( psprite, 0, size );
+			else
+			{
+				Con_Reportf( "Xash3D GameCube: sprite %s skipped, heap tip %s\n",
+					mod->name, Q_memprint( GC_MemHeapFreeBytes() ));
+				return;
+			}
+		}
+		if( !psprite )
+#endif
 		psprite = Mem_Calloc( mod->mempool, size );
 		mod->cache.data = psprite;	// make link to extradata
 
