@@ -90,7 +90,7 @@ def _check_fullphysics(text: str) -> list[str]:
 		if room and float(room.group(1)) < 45.0:
 			failures.append(
 				"jump PMove did not produce positive vertical velocity "
-				"(the roof is %s units above the player origin, no room above the standing head: the roof clips the jump)" % room.group(1)
+				"(only %s units of free space above the standing head; a jump needs about 45, so the car roof clips it. The intro tram car is that low on c0a0/c0a0b/c0a0e)" % room.group(1)
 			)
 		else:
 			failures.append("jump PMove did not produce positive vertical velocity")
