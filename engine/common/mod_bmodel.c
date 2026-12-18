@@ -6989,6 +6989,21 @@ static void Mod_LoadTextures( model_t *mod, dbspmodel_t *bmod )
 				lump->nummiptex, Q_memprint( tex_ptrs ), Q_memprint( tip ));
 	}
 #endif
+#if XASH_GAMECUBE
+	/* c1a0: heap tip was 48 bytes, the 656-byte pointer table hit
+	 * _Mem_Alloc out of memory. Take it from the world array spill instead. */
+	mod->textures = NULL;
+	{
+		const size_t tex_ptrs = (size_t)lump->nummiptex * sizeof( texture_t * );
+		if( bmod->isworld && GC_MemHeapFreeBytes() < tex_ptrs + 512u )
+		{
+			mod->textures = (texture_t **)Mod_GCWorldArraySpillTryAlloc( tex_ptrs, "texture-ptrs" );
+			if( mod->textures )
+				memset( mod->textures, 0, tex_ptrs );
+		}
+	}
+	if( !mod->textures )
+#endif
 	mod->textures = (texture_t **)Mem_Calloc( mod->mempool, lump->nummiptex * sizeof( texture_t * ));
 	mod->numtextures = lump->nummiptex;
 
