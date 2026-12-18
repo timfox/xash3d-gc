@@ -15676,6 +15676,7 @@ static void GC_TryDeferredHudSheets( void )
 	{
 		Con_Reportf( "Xash3D GameCube: G290 deferred HUD sheets skipped tip=%s present=%u\n",
 			Q_memprint( GC_MemHeapFreeBytes() ), gc_present_count );
+		CL_GCLogHudSheetsOnce(); /* the sheets may have loaded after VidInit */
 		return;
 	}
 	Con_Reportf( "Xash3D GameCube: G290 deferred HUD sheets present=%u\n",

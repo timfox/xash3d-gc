@@ -2448,9 +2448,40 @@ void CL_GCPreloadNewGameHudSprites( void )
 	CL_GCPreloadEffectSheets( "preload" );
 }
 
+/* Count the loaded HUD sheets and crosshairs; print the G172-G174 markers
+ * once, whenever the sheets are first found (VidInit or a later retry). */
+void CL_GCLogHudSheetsOnce( void )
+{
+	static qboolean sheets_logged;
+	int i, sheets = 0, cross = 0;
+
+	if( sheets_logged )
+		return;
+	for( i = 0; i < MAX_CLIENT_SPRITES; i++ )
+	{
+		const model_t *mod = &clgame.sprites[i];
+
+		if( mod->needload == NL_UNREFERENCED || !mod->name[0] )
+			continue;
+		if( !Q_strnicmp( mod->name, "sprites/640", 11 ) || !Q_strnicmp( mod->name, "sprites/320", 11 ))
+			sheets++;
+		else if( !Q_stricmp( mod->name, "sprites/crosshairs.spr" ))
+			cross++;
+	}
+	if( sheets <= 0 )
+		return;
+	sheets_logged = true;
+	/* Harness G172/G173/G174 (dolphin-probe-analyze.py, gates). */
+	Con_Reportf( "Xash3D GameCube: G172 HUD sheets loaded real=%d\n", sheets );
+	Con_Reportf( "Xash3D GameCube: G173 HUD 640 sheets real=%d\n", sheets );
+	if( cross )
+		Con_Reportf( "Xash3D GameCube: G174 HUD crosshairs real=%d\n", cross );
+}
+
 void CL_GCPreloadNewGameHudSpritesLate( void )
 {
 	CL_GCPreloadEffectSheets( "late" );
+	CL_GCLogHudSheetsOnce();
 }
 
 /*
@@ -2473,8 +2504,7 @@ void CL_GCHudVidInitReset( void )
 
 qboolean CL_GCEnsureHudVidInit( const char *why )
 {
-	static qboolean sheets_logged;
-	int i, sheets = 0, cross = 0;
+	int i, sheets = 0;
 	size_t heap_before;
 
 	if( gc_hud_vidinit_done )
@@ -2498,21 +2528,11 @@ qboolean CL_GCEnsureHudVidInit( const char *why )
 			continue;
 		if( !Q_strnicmp( mod->name, "sprites/640", 11 ) || !Q_strnicmp( mod->name, "sprites/320", 11 ))
 			sheets++;
-		else if( !Q_stricmp( mod->name, "sprites/crosshairs.spr" ))
-			cross++;
 	}
 	Con_Reportf( "Xash3D GameCube: HUD VidInit (%s) screen=%dx%d sheets=%d heap before=%s after=%s\n", why,
 		clgame.scrInfo.iWidth, clgame.scrInfo.iHeight, sheets, Q_memprint( heap_before ),
 		Q_memprint( GC_MemHeapFreeBytes( )));
-	if( !sheets_logged && sheets > 0 )
-	{
-		sheets_logged = true;
-		/* Harness G172/G173/G174 (dolphin-probe-analyze.py, gates). */
-		Con_Reportf( "Xash3D GameCube: G172 HUD sheets loaded real=%d\n", sheets );
-		Con_Reportf( "Xash3D GameCube: G173 HUD 640 sheets real=%d\n", sheets );
-		if( cross )
-			Con_Reportf( "Xash3D GameCube: G174 HUD crosshairs real=%d\n", cross );
-	}
+	CL_GCLogHudSheetsOnce();
 	return true;
 }
 #endif

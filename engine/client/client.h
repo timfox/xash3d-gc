@@ -898,6 +898,7 @@ model_t *CL_LoadModel( const char *modelname, int *index );
 #if XASH_GAMECUBE
 void CL_GCPreloadNewGameHudSprites( void );
 void CL_GCPreloadNewGameHudSpritesLate( void );
+void CL_GCLogHudSheetsOnce( void );
 qboolean CL_GCEnsureHudVidInit( const char *why );
 void CL_GCHudVidInitReset( void );
 #endif
