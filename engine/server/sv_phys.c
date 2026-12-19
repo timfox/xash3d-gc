@@ -1795,6 +1795,14 @@ G88: one bounded use/touch on the nearest button/trigger/door after G36.
 Avoids full player PostThink / use-trace; calls game DLL pfnUse or pfnTouch.
 =============
 */
+/* Maps where the Use press tries the nearest func_ door or button (trigger_ classes are skipped so a
+ * changelevel is never touched). */
+static qboolean SV_GCUseDoorMap( void )
+{
+	return !Q_stricmp( sv.name, "c1a1" ) || !Q_stricmp( sv.name, "c1a2" )
+		|| !Q_stricmp( sv.name, "c1a3" ) || !Q_stricmp( sv.name, "c2a1" );
+}
+
 static qboolean SV_IsNewGameInteractClass( const char *classname )
 {
 	if( !classname || !classname[0] )
@@ -1947,7 +1955,7 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 				survey_bd_dist = dist;
 		}
 		/* c1a2 tries buttons and doors only; a changelevel trigger would leave the map. */
-		if(( !Q_stricmp( sv.name, "c1a2" ) || !Q_stricmp( sv.name, "c1a3" )) && !Q_strnicmp( classname, "trigger_", 8 ))
+		if( SV_GCUseDoorMap() && !Q_strnicmp( classname, "trigger_", 8 ))
 			continue;
 		/* Prefer nearby interactables; still allow map-wide fallback for c0a0. */
 		if( dist >= best_dist )
@@ -1998,7 +2006,7 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 	/* G320: func_button Use hung Host_Frame on c3a2 (20260809-003742).
 	 * trigger_once→func_breakable Touch cascade hung post-changelevel
 	 * (c3a2→c3a2a, 20260809-123327). Keep c0a0 G88 proof only. */
-	if( Q_stricmp( sv.name, "c0a0" ) && !(( !Q_stricmp( sv.name, "c1a2" ) || !Q_stricmp( sv.name, "c1a3" )) && !Q_strnicmp( best_class, "func_", 5 )))
+	if( Q_stricmp( sv.name, "c0a0" ) && !( SV_GCUseDoorMap() && !Q_strnicmp( best_class, "func_", 5 )))
 	{
 		gc_interact_done = true;
 		Con_Reportf( "Xash3D GameCube: world interaction skip classname=%s map=%s kept=%d func=%d nearest_func=%.0f\n",
