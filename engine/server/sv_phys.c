@@ -1800,7 +1800,8 @@ Avoids full player PostThink / use-trace; calls game DLL pfnUse or pfnTouch.
 static qboolean SV_GCUseDoorMap( void )
 {
 	return !Q_stricmp( sv.name, "c1a1" ) || !Q_stricmp( sv.name, "c1a2" )
-		|| !Q_stricmp( sv.name, "c1a3" ) || !Q_stricmp( sv.name, "c2a1" );
+		|| !Q_stricmp( sv.name, "c1a3" ) || !Q_stricmp( sv.name, "c2a1" )
+		|| !Q_stricmp( sv.name, "c2a2" );
 }
 
 static qboolean SV_IsNewGameInteractClass( const char *classname )
