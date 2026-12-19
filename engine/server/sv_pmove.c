@@ -1307,6 +1307,19 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
 	}
 #if XASH_GAMECUBE
 	if( Sys_CheckParm( "-gcnewgame" ) && Sys_CheckParm( "-gcfullphysics" )
+		&& ( ucmd->buttons & ( IN_JUMP | IN_ATTACK | IN_USE )))
+	{
+		static int button_cmds_logged;
+
+		if( button_cmds_logged < 6 )
+		{
+			button_cmds_logged++;
+			Con_Reportf( "Xash3D GameCube: server usercmd buttons=0x%x origin=(%.0f,%.0f,%.0f) onground=%d\n",
+				(unsigned)ucmd->buttons, clent->v.origin[0], clent->v.origin[1], clent->v.origin[2],
+				( clent->v.flags & FL_ONGROUND ) != 0 );
+		}
+	}
+	if( Sys_CheckParm( "-gcnewgame" ) && Sys_CheckParm( "-gcfullphysics" )
 		&& ( ucmd->buttons & IN_JUMP ) && !gc_probe_jump_logged )
 	{
 		pmtrace_t roof;
