@@ -1908,6 +1908,8 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 	float best_dist = 99999.0f;
 	int i;
 	qboolean used_touch = false;
+	int survey_kept = 0, survey_button_door = 0;
+	float survey_bd_dist = 99999.0f;
 
 	if( !player || !SV_IsValidEdict( player ))
 		return;
@@ -1937,12 +1939,29 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 			VectorCopy( ent->v.origin, center );
 		VectorSubtract( center, player->v.origin, delta );
 		dist = VectorLength( delta );
+		survey_kept++;
+		if( !Q_strnicmp( classname, "func_", 5 ))
+		{
+			survey_button_door++;
+			if( dist < survey_bd_dist )
+				survey_bd_dist = dist;
+		}
 		/* Prefer nearby interactables; still allow map-wide fallback for c0a0. */
 		if( dist >= best_dist )
 			continue;
 		best = ent;
 		best_class = classname;
 		best_dist = dist;
+	}
+
+	{
+		static qboolean gc_survey_logged;
+		if( !gc_survey_logged )
+		{
+			Con_Reportf( "Xash3D GameCube: interact survey map=%s kept=%d func_button_door=%d nearest_func=%.0f\n",
+				sv.name, survey_kept, survey_button_door, survey_button_door ? survey_bd_dist : -1.0f );
+			gc_survey_logged = true;
+		}
 	}
 
 	if( !best || !best_class )
