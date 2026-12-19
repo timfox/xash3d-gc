@@ -1806,7 +1806,8 @@ static qboolean SV_GCUseDoorMap( void )
 		|| !Q_stricmp( sv.name, "c3a1" ) || !Q_stricmp( sv.name, "c3a2" )
 		|| !Q_stricmp( sv.name, "c3a2a" ) || !Q_stricmp( sv.name, "c3a2b" )
 		|| !Q_stricmp( sv.name, "c3a2c" ) || !Q_stricmp( sv.name, "c3a2d" )
-		|| !Q_stricmp( sv.name, "c3a2e" );
+		|| !Q_stricmp( sv.name, "c3a2e" )
+		|| !Q_stricmp( sv.name, "c3a2f" );
 }
 
 static qboolean SV_IsNewGameInteractClass( const char *classname )
