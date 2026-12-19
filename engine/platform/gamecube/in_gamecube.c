@@ -524,6 +524,11 @@ synthetic and WorldDL listen overlay (idle -gcplayerinput pads never fire).
 =============
 */
 static unsigned gc_probe_post_frames;
+static double gc_probe_press_time;
+/* Minimum real time a probe button stays held. On a cheap map the host runs
+ * ~2 ms frames, so a one-frame press fell between client packets and the
+ * server never saw it (c4a1). */
+#define GC_PROBE_PRESS_HOLD 0.2
 static u16 GC_ProbeGameplayActionBurst( void )
 {
 	if( !gc_probe_action_logged )
@@ -564,15 +569,24 @@ static u16 GC_ProbeGameplayActionBurst( void )
 		if( host.framecount - gc_probe_action_frame < 8 )
 			return 0;
 		gc_probe_action_stage = 3;
+		gc_probe_press_time = host.realtime;
 		Con_Reportf( "Xash3D GameCube: probe gameplay action jump\n" );
 		return PAD_BUTTON_A;
 	case 3:
+		if( host.realtime - gc_probe_press_time < GC_PROBE_PRESS_HOLD )
+			return PAD_BUTTON_A;
 		gc_probe_action_stage = 4;
 		return 0;
 	case 4:
-		gc_probe_action_stage = 5;
+		gc_probe_action_stage = 7;
+		gc_probe_press_time = host.realtime;
 		Con_Reportf( "Xash3D GameCube: probe gameplay action use\n" );
 		return PAD_BUTTON_B;
+	case 7:
+		if( host.realtime - gc_probe_press_time < GC_PROBE_PRESS_HOLD )
+			return PAD_BUTTON_B;
+		gc_probe_action_stage = 5;
+		return 0;
 	case 5:
 		/* Jump again every ~5 s until a jump had room above the head (the
 		 * intro tram car roof clips it); gives up after the probe window. */

@@ -651,6 +651,14 @@ void Cmd_TokenizeString( const char *text )
 	}
 }
 
+#if XASH_GAMECUBE
+static cmd_t gc_spare_cmds[48];
+static int gc_spare_used;
+#define GC_CMD_IS_SPARE( c ) ( (c) >= gc_spare_cmds && (c) < gc_spare_cmds + ARRAYSIZE( gc_spare_cmds ))
+#else
+#define GC_CMD_IS_SPARE( c ) false
+#endif
+
 /*
 ============
 Cmd_AddCommandEx
@@ -718,6 +726,20 @@ int Cmd_AddCommandEx( const char *cmd_name, xcommand_t function, const char *cmd
 #if XASH_GAMECUBE
 	/* Soft-fail Console Commands under tip (New Game InitInput) — never Sys_Error
 	 * on a 19-byte BaseCmd/cmd name when HUD slabs still owned the heap. */
+	if( !cmd && FBitSet( iFlags, CMD_CLIENTDLL ))
+	{
+		/* Client commands like +jump/+attack/+use must exist or the pad can
+		 * not drive the game (c4a1 lost 29 of them with 48 bytes of heap
+		 * free). Take the record from a small static spare array. */
+		for( gc_spare_used = 0; gc_spare_used < (int)ARRAYSIZE( gc_spare_cmds ); gc_spare_used++ )
+		{
+			if( !gc_spare_cmds[gc_spare_used].name )
+			{
+				cmd = &gc_spare_cmds[gc_spare_used];
+				break;
+			}
+		}
+	}
 	if( !cmd )
 	{
 		Con_Reportf( "Xash3D GameCube: Cmd_AddCommand OOM name=%s (skipped)\n", cmd_name );
@@ -735,7 +757,7 @@ int Cmd_AddCommandEx( const char *cmd_name, xcommand_t function, const char *cmd
 #if XASH_GAMECUBE
 	if( !cmd->name )
 	{
-		Mem_Free( cmd );
+		if( GC_CMD_IS_SPARE( cmd )) memset( cmd, 0, sizeof( *cmd )); else Mem_Free( cmd );
 		Con_Reportf( "Xash3D GameCube: Cmd_AddCommand name OOM name=%s (skipped)\n", cmd_name );
 		return 0;
 	}
@@ -793,7 +815,10 @@ void GAME_EXPORT Cmd_RemoveCommand( const char *cmd_name )
 #endif
 				Mem_Free( cmd->name );
 
-			Mem_Free( cmd );
+			if( GC_CMD_IS_SPARE( cmd ))
+				memset( cmd, 0, sizeof( *cmd ));
+			else
+				Mem_Free( cmd );
 			return;
 		}
 		back = &cmd->next;
@@ -1167,7 +1192,10 @@ void Cmd_Unlink( int group )
 		if( cmd->name ) Mem_Free( cmd->name );
 #endif
 
-		Mem_Free( cmd );
+		if( GC_CMD_IS_SPARE( cmd ))
+			memset( cmd, 0, sizeof( *cmd ));
+		else
+			Mem_Free( cmd );
 		count++;
 	}
 

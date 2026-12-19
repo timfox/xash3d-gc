@@ -3861,7 +3861,18 @@ static void SV_ParseClientMove( sv_client_t *cl, sizebuf_t *msg )
 	}
 
 	if( cl->state != cs_spawned )
+	{
+#if XASH_GAMECUBE
+		static int gc_move_drop_logged;
+
+		if( gc_move_drop_logged < 3 && Sys_CheckParm( "-gcnewgame" ))
+		{
+			gc_move_drop_logged++;
+			Con_Reportf( "Xash3D GameCube: server dropped client move: state=%d (not spawned)\n", (int)cl->state );
+		}
+#endif
 		return;
+	}
 
 	if( !Host_IsLocalClient( ))
 	{
@@ -3885,6 +3896,16 @@ static void SV_ParseClientMove( sv_client_t *cl, sizebuf_t *msg )
 	// check for pause or frozen
 	if( sv.paused || !CL_IsInGame() || SV_PlayerIsFrozen( player ))
 	{
+#if XASH_GAMECUBE
+		static int gc_move_zero_logged;
+
+		if( gc_move_zero_logged < 3 && Sys_CheckParm( "-gcnewgame" ))
+		{
+			gc_move_zero_logged++;
+			Con_Reportf( "Xash3D GameCube: server zeroed client move: paused=%d ingame=%d frozen=%d\n",
+				sv.paused, CL_IsInGame(), SV_PlayerIsFrozen( player ));
+		}
+#endif
 		for( i = 0; i < numcmds; i++ )
 		{
 			cmds[i].msec = 0;
@@ -3907,6 +3928,21 @@ static void SV_ParseClientMove( sv_client_t *cl, sizebuf_t *msg )
 	}
 
 	SV_EstablishTimeBase( cl, cmds, net_drop, numbackup, numcmds );
+
+#if XASH_GAMECUBE
+	if( Sys_CheckParm( "-gcnewgame" ) && Sys_CheckParm( "-gcfullphysics" ))
+	{
+		static int gc_move_calls, gc_move_logged;
+
+		gc_move_calls++;
+		if( gc_move_logged < 8 && ( gc_move_calls % 30 ) == 1 )
+		{
+			gc_move_logged++;
+			Con_Reportf( "Xash3D GameCube: server client move #%d numcmds=%d backup=%d buttons=0x%x msec=%d\n",
+				gc_move_calls, numcmds, numbackup, (unsigned)cmds[0].buttons, (int)cmds[0].msec );
+		}
+	}
+#endif
 
 #if XASH_GAMECUBE
 	/* WorldDL lean: one authentic HL1 RunCmd/PM_Move per message. Draining
