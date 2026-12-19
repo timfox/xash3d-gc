@@ -2492,11 +2492,17 @@ def build_prop_packs(
 				failed.append(stem)
 				for stale in (gcp, gct):
 					stale.unlink(missing_ok=True)
+			if stem not in failed and stats is None:
+				# no static props to draw at all (dod-gc's Pearl Harbor maps): there is nothing to pack
+				stamp.with_suffix(".empty").write_text(key)
 			# A bake that could not find a model file is tried again next
 			# build, when the file may be there.
 			if stats is None or not stats["missing"]:
 				stamp.write_text(key)
 		if not (gcp.is_file() and gct.is_file()):
+			empty = stamp.with_suffix(".empty")
+			if empty.is_file() and empty.read_text() == key:
+				continue	# a map without props needs no pack
 			missing_pack.append(stem)
 			continue
 		for name, src in ((f"gp_{stem}.gcp", gcp), (f"pt_{stem}.gct", gct)):

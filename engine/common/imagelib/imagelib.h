@@ -157,6 +157,7 @@ int Image_ComparePalette( const byte *pal );
 void Image_FreeImage( rgbdata_t *pack );
 void Image_CopyPalette24bit( void );
 void Image_CopyPalette32bit( void );
+void Image_FreePalette( void *palette );
 void Image_SetPixelFormat( void );
 void Image_GetPaletteQ1( void );
 void Image_GetPaletteHL( void );

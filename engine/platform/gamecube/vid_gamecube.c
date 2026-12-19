@@ -18984,14 +18984,22 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 								48, 40, 28, 245 );
 							GC_CapFacesDrawText( list_x, panel_y + 28, "SELECT A CLASS",
 								title_scale, 175, 127, 1, 255 );
+							/* The team panel's list origin and pitch fit three rows. Five
+							 * classes at that pitch run under the footer and out of the
+							 * panel at 240 lines, so fit them between title and footer. */
+							const int class_top = panel_y + 50;
+							int class_pitch = ( panel_y + panel_h - 26 - class_top ) / nclass;
+
+							if( class_pitch > row_h + 4 )
+								class_pitch = row_h + 4;
 							for( ci = 0; ci < nclass; ci++ )
 							{
-								const int row_y = list_y + ci * ( row_h + 4 );
+								const int row_y = class_top + ci * class_pitch;
 								const qboolean sel = ( ci == gc_capfaces_class_sel );
 
 								if( sel )
 									ref.dllFuncs.FillRGBA( kRenderTransTexture,
-										list_x - 4, row_y - 2, list_w + 8, row_h,
+										list_x - 4, row_y - 2, list_w + 8, class_pitch - 2,
 										175, 127, 1, 180 );
 								GC_CapFacesDrawText( list_x, row_y, classes[ci],
 									text_scale,
