@@ -14,6 +14,17 @@ GNU General Public License for more details.
 */
 
 #include "common.h"
+
+#if XASH_GAMECUBE && !( defined( XASH_GAMECUBE_HAVE_LIBBBA ) && XASH_GAMECUBE_HAVE_LIBBBA )
+/* A GameCube DOL linked without the broadband adapter has no sockets, so the
+ * remote console can never accept a client: keep the API and drop its 24 KiB
+ * of packet buffers (.bss) from MEM1. */
+void XRcon_Init( void ) { }
+void XRcon_Shutdown( void ) { }
+void XRcon_Frame( void ) { }
+void XRcon_Print( const char *msg ) { (void)msg; }
+qboolean XRcon_IsActive( void ) { return false; }
+#else
 #include "net_ws.h"
 #include "net_ws_private.h"
 #include "net_buffer.h"
@@ -594,3 +605,4 @@ qboolean XRcon_IsActive( void )
 {
 	return xrcon.state == XRCON_STATE_CONNECTED;
 }
+#endif /* XASH_GAMECUBE without BBA */
