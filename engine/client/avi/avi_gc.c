@@ -1692,6 +1692,7 @@ static void AVI_THPRelease( movie_state_t *Avi )
 	AVI_THPFree( t->tex );
 	AVI_THPFree( t->scratch );
 	AVI_THPFree( t->chunk_mem );
+	gc_thp_jpeg_free();
 	memset( t, 0, sizeof( *t ));
 	Avi->thp = false;
 }

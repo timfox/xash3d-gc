@@ -5,6 +5,7 @@ THP files too as long as their pictures are 4:2:0 without restart markers.
 */
 #include "gc_thp.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static uint32_t rd32( const uint8_t *p )
@@ -397,13 +398,26 @@ static int decode_block( bits_t *b, jpeg_t *j, int c, int32_t *pred, uint8_t *ou
 	return 0;
 }
 
+/* ~6.4 KiB of Huffman/quant tables, off the thread stacks (they are small on the GameCube) and out of .bss: taken
+ * from the heap at a movie's first picture and given back by gc_thp_jpeg_free when the movie closes, so a disc
+ * that plays no THP never pays for them. Not reentrant. */
+static jpeg_t *gc_thp_jpeg_tables;
+
+void gc_thp_jpeg_free( void )
+{
+	free( gc_thp_jpeg_tables );
+	gc_thp_jpeg_tables = NULL;
+}
+
 int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t *y, uint8_t *cb, uint8_t *cr )
 {
-	static jpeg_t j;	/* ~6 KiB of tables: static so the GameCube's small thread stacks are safe; not reentrant */
+	jpeg_t *const jt = gc_thp_jpeg_tables ? gc_thp_jpeg_tables : ( gc_thp_jpeg_tables = (jpeg_t *)malloc( sizeof( jpeg_t )));
 	size_t pos = 2;
 	int have_sof = 0;
 
-	memset( &j, 0, sizeof( j ));
+	if( !jt )
+		return -6;	/* no heap for the tables: the caller skips this picture */
+	memset( jt, 0, sizeof( *jt ));
 	if( len < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8 )
 		return -1;
 	while( pos + 4 <= len )
@@ -430,7 +444,7 @@ int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t 
 
 				if( d[i] >> 4 || (d[i] & 15) > 3 ) return -3;	/* 16-bit tables: not baseline */
 				for( k = 0; k < 64; k++ )
-					j.q[d[i] & 15][k] = d[i + 1 + k];
+					jt->q[d[i] & 15][k] = d[i + 1 + k];
 				i += 65;
 			}
 		}
@@ -447,7 +461,7 @@ int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t 
 					n += d[i + 1 + k];
 				if( th > 1 || tc > 1 || n > 256 || i + 17 + (uint32_t)n > seg )
 					return -3;
-				h = tc ? &j.ac[th] : &j.dc[th];
+				h = tc ? &jt->ac[th] : &jt->dc[th];
 				if( build_huff( h, d + i + 1, d + i + 17, n ))
 					return -2;
 				i += 17 + (uint32_t)n;
@@ -463,10 +477,10 @@ int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t 
 				return -4;
 			for( c = 0; c < 3; c++ )
 			{
-				j.comp_id[c] = d[6 + c * 3];
+				jt->comp_id[c] = d[6 + c * 3];
 				if( d[7 + c * 3] != (c ? 0x11 : 0x22) )
 					return -3;	/* only 4:2:0 */
-				j.comp_q[c] = d[8 + c * 3] & 3;
+				jt->comp_q[c] = d[8 + c * 3] & 3;
 			}
 			have_sof = 1;
 		}
@@ -489,13 +503,13 @@ int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t 
 			{
 				int id = d[1 + c * 2], k;
 
-				for( k = 0; k < 3 && j.comp_id[k] != id; k++ )
+				for( k = 0; k < 3 && jt->comp_id[k] != id; k++ )
 					;
 				if( k != c )
 					return -3;	/* scan order must match the frame's */
-				j.comp_dc[c] = d[2 + c * 2] >> 4 & 1;
-				j.comp_ac[c] = d[2 + c * 2] & 1;
-				if( !j.dc[j.comp_dc[c]].present || !j.ac[j.comp_ac[c]].present )
+				jt->comp_dc[c] = d[2 + c * 2] >> 4 & 1;
+				jt->comp_ac[c] = d[2 + c * 2] & 1;
+				if( !jt->dc[jt->comp_dc[c]].present || !jt->ac[jt->comp_ac[c]].present )
 					return -3;
 			}
 			b.p = jpg + pos + 2 + seg + 2;
@@ -508,12 +522,12 @@ int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t 
 				{
 					uint8_t *yo = y + (size_t)my * 16 * width + mx * 16;
 
-					if( decode_block( &b, &j, 0, &pred[0], yo, width )
-						|| decode_block( &b, &j, 0, &pred[0], yo + 8, width )
-						|| decode_block( &b, &j, 0, &pred[0], yo + 8 * width, width )
-						|| decode_block( &b, &j, 0, &pred[0], yo + 8 * width + 8, width )
-						|| decode_block( &b, &j, 1, &pred[1], cb + (size_t)my * 8 * (width / 2) + mx * 8, width / 2 )
-						|| decode_block( &b, &j, 2, &pred[2], cr + (size_t)my * 8 * (width / 2) + mx * 8, width / 2 ))
+					if( decode_block( &b, jt, 0, &pred[0], yo, width )
+						|| decode_block( &b, jt, 0, &pred[0], yo + 8, width )
+						|| decode_block( &b, jt, 0, &pred[0], yo + 8 * width, width )
+						|| decode_block( &b, jt, 0, &pred[0], yo + 8 * width + 8, width )
+						|| decode_block( &b, jt, 1, &pred[1], cb + (size_t)my * 8 * (width / 2) + mx * 8, width / 2 )
+						|| decode_block( &b, jt, 2, &pred[2], cr + (size_t)my * 8 * (width / 2) + mx * 8, width / 2 ))
 						return -5;
 				}
 			}

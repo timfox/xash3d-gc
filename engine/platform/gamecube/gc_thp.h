@@ -76,6 +76,8 @@ uint32_t gc_thp_audio( const uint8_t *block, size_t len, int16_t *out, uint32_t 
  * restart interval. 0 on success, negative on an unsupported or corrupt picture
  * (a truncated scan decodes as far as it goes and returns 0). */
 int gc_thp_jpeg( const uint8_t *jpg, size_t len, int width, int height, uint8_t *y, uint8_t *cb, uint8_t *cr );
+/* Gives back the decoder tables gc_thp_jpeg takes from the heap; call when a movie closes. */
+void gc_thp_jpeg_free( void );
 
 /* JFIF YCbCr -> RGB565, nearest chroma, written as a GX_TF_RGB565 texture
  * (4x4 texel tiles, tiles left to right then top to bottom, native-endian
