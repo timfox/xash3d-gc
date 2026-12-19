@@ -41,7 +41,8 @@ GNU General Public License for more details.
 #include "sound.h"		// SND_STOP_LOOPING
 #include "platform/platform.h"
 
-#if XASH_GAMECUBE
+#if XASH_GAMECUBE && defined( XASH_MOHAA_GAMECUBE ) && XASH_MOHAA_GAMECUBE
+/* MOHAA DOL only: the compact tip font is a 4.4 KiB copy of a cl_font_t. */
 static convar_t *gc_mohaa_hint_draw;
 static cl_font_t gc_mohaa_hint_font;
 
@@ -65,6 +66,14 @@ static cl_font_t *CL_GetConsoleDrawFont( void )
 		gc_mohaa_hint_font.charWidths[i] = width > 0 ? width : ( font->charWidths[i] ? 1 : 0 );
 	}
 	return &gc_mohaa_hint_font;
+}
+#elif XASH_GAMECUBE
+static cl_font_t *CL_GetConsoleDrawFont( void )
+{
+	cl_font_t *font = Con_GetFont( con_fontsize.value );
+	if( !font || !font->valid )
+		font = &cls.creditsFont;
+	return font;
 }
 #endif
 
