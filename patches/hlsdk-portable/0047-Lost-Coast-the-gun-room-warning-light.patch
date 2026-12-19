@@ -1,0 +1,115 @@
+From c57ae78109b977532b670d03d0b82c89f1391dcb Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Sat, 19 Dec 2026 12:37:25 -0800
+Subject: [PATCH] Lost Coast: the gun room's warning light pulses red
+
+A switchable light (light_warning) becomes lc_fx kind light: a dynamic
+light of the map's colour, brightness, reach and style pattern, sent every
+0.1 s while the map's I/O has it on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 65 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 62 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index e6c8b41d..1d3367aa 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -4210,14 +4210,27 @@ void CLCCarry::CarryThink( void )
+ class CLCFx : public CBaseEntity
+ {
+ public:
+-	void Spawn( void ) { Precache( ); pev->solid = SOLID_NOT; pev->movetype = MOVETYPE_NONE; pev->effects |= EF_NODRAW; }
++	void Spawn( void )
++	{
++		Precache( );
++		pev->solid = SOLID_NOT;
++		pev->movetype = MOVETYPE_NONE;
++		pev->effects |= EF_NODRAW;
++		if( m_iKind == LCFX_LIGHT && m_bGlobal )
++		{
++			SetThink( &CLCFx::LightThink );
++			pev->nextthink = gpGlobals->time + 1.0f;
++		}
++	}
+ 	void Precache( void ) { if( m_iKind == LCFX_SOUND && m_szWav[0] ) PRECACHE_SOUND( m_szWav ); }
+ 	void EXPORT SparkThink( void );
+ 	void KeyValue( KeyValueData *pkvd );
+ 	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+ 	BOOL Input( const char *in, const char *par );
+ private:
+-	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND };
++	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND, LCFX_LIGHT };
++	void EXPORT LightThink( void );
++	char	m_szStyle[64];
+ 	int	m_iKind;
+ 	BOOL	m_bGlobal;
+ 	float	m_flAmp, m_flFreq, m_flDur, m_flRadius;
+@@ -4230,7 +4243,12 @@ void CLCFx::KeyValue( KeyValueData *pkvd )
+ 	if( FStrEq( pkvd->szKeyName, "lc_kind" ))
+ 		m_iKind = !strcmp( pkvd->szValue, "shake" ) ? LCFX_SHAKE : !strcmp( pkvd->szValue, "spark" ) ? LCFX_SPARK
+ 			: !strcmp( pkvd->szValue, "sound" ) ? LCFX_SOUND : !strcmp( pkvd->szValue, "fade" ) ? LCFX_FADE
+-			: !strcmp( pkvd->szValue, "command" ) ? LCFX_COMMAND : LCFX_EXPLODE;
++			: !strcmp( pkvd->szValue, "command" ) ? LCFX_COMMAND : !strcmp( pkvd->szValue, "light" ) ? LCFX_LIGHT : LCFX_EXPLODE;
++	else if( FStrEq( pkvd->szKeyName, "lc_style" ))
++	{
++		strncpy( m_szStyle, pkvd->szValue, sizeof( m_szStyle ) - 1 );
++		m_szStyle[sizeof( m_szStyle ) - 1] = 0;
++	}
+ 	else if( FStrEq( pkvd->szKeyName, "lc_wav" ))
+ 	{
+ 		strncpy( m_szWav, pkvd->szValue, sizeof( m_szWav ) - 1 );
+@@ -4262,8 +4280,49 @@ void CLCFx::SparkThink( void )
+ 	pev->nextthink = gpGlobals->time + ( m_flFreq > 0 ? RANDOM_FLOAT( 0.1f, m_flFreq ) : RANDOM_FLOAT( 0.1f, 1.0f ));
+ }
+ 
++// A switchable light as a dynamic light: the map's colour and brightness
++// (_light r g b i), reach (_distance) and style pattern at Source's 10
++// letters a second ('a' dark, 'm' normal, 'z' double), sent every 0.1 s
++void CLCFx::LightThink( void )
++{
++	int r = 255, g = 255, b = 255, i = 200, n = (int)strlen( m_szStyle );
++	float v = 1.0f;
++
++	sscanf( m_szWav, "%d %d %d %d", &r, &g, &b, &i );
++	if( n > 0 )
++		v = ( m_szStyle[(int)( gpGlobals->time * 10.0f ) % n] - 'a' ) / 12.0f;
++	pev->nextthink = gpGlobals->time + 0.1f;
++	if( v <= 0.0f )
++		return;
++	float k = v * i / 255.0f;
++	MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, pev->origin );
++		WRITE_BYTE( TE_DLIGHT );
++		WRITE_COORD( pev->origin.x );
++		WRITE_COORD( pev->origin.y );
++		WRITE_COORD( pev->origin.z );
++		WRITE_BYTE( (int)Q_min( 255.0f, m_flRadius / 10.0f ));
++		WRITE_BYTE( (int)Q_min( 255.0f, r * k ));
++		WRITE_BYTE( (int)Q_min( 255.0f, g * k ));
++		WRITE_BYTE( (int)Q_min( 255.0f, b * k ));
++		WRITE_BYTE( 2 );	// life in 0.1 s
++		WRITE_BYTE( 0 );	// decay
++	MESSAGE_END();
++}
++
+ BOOL CLCFx::Input( const char *in, const char *par )
+ {
++	if( m_iKind == LCFX_LIGHT )
++	{
++		BOOL on = !strcmp( in, "turnon" ) || ( !strcmp( in, "toggle" ) && !m_bGlobal );
++
++		if( strcmp( in, "turnon" ) && strcmp( in, "turnoff" ) && strcmp( in, "toggle" ))
++			return FALSE;
++		m_bGlobal = on;
++		SetThink( on ? &CLCFx::LightThink : NULL );
++		pev->nextthink = gpGlobals->time + 0.05f;
++		ALERT( at_console, "Lost Coast: %s turns %s\n", STRING( pev->targetname ), on ? "on" : "off" );
++		return TRUE;
++	}
+ 	if( m_iKind == LCFX_SPARK )
+ 	{
+ 		if( !strcmp( in, "sparkonce" ))
+-- 
+2.53.0
+
