@@ -625,6 +625,12 @@ static file_t *FS_OpenFile_ZIP( searchpath_t *search, const char *filename, cons
 		SetBits( f->flags, FILE_DEFLATED );
 
 		ztk = Mem_Calloc( fs_mempool, sizeof( *ztk ));
+		if( !ztk )
+		{
+			Con_Printf( S_ERROR "%s: out of memory for inflate state file=%s\n", __func__, filename );
+			FS_Close( f );
+			return NULL;
+		}
 		ztk->comp_length = pfile->compressed_size;
 		ztk->zstream.next_in = ztk->input;
 		ztk->zstream.avail_in = 0;

@@ -1947,7 +1947,7 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 				survey_bd_dist = dist;
 		}
 		/* c1a2 tries buttons and doors only; a changelevel trigger would leave the map. */
-		if( !Q_stricmp( sv.name, "c1a2" ) && !Q_strnicmp( classname, "trigger_", 8 ))
+		if(( !Q_stricmp( sv.name, "c1a2" ) || !Q_stricmp( sv.name, "c1a3" )) && !Q_strnicmp( classname, "trigger_", 8 ))
 			continue;
 		/* Prefer nearby interactables; still allow map-wide fallback for c0a0. */
 		if( dist >= best_dist )
@@ -1998,7 +1998,7 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 	/* G320: func_button Use hung Host_Frame on c3a2 (20260809-003742).
 	 * trigger_once→func_breakable Touch cascade hung post-changelevel
 	 * (c3a2→c3a2a, 20260809-123327). Keep c0a0 G88 proof only. */
-	if( Q_stricmp( sv.name, "c0a0" ) && !( !Q_stricmp( sv.name, "c1a2" ) && !Q_strnicmp( best_class, "func_", 5 )))
+	if( Q_stricmp( sv.name, "c0a0" ) && !(( !Q_stricmp( sv.name, "c1a2" ) || !Q_stricmp( sv.name, "c1a3" )) && !Q_strnicmp( best_class, "func_", 5 )))
 	{
 		gc_interact_done = true;
 		Con_Reportf( "Xash3D GameCube: world interaction skip classname=%s map=%s kept=%d func=%d nearest_func=%.0f\n",
@@ -2018,6 +2018,8 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 		vec3_t before;
 
 		VectorCopy( best->v.origin, before );
+		Con_Reportf( "Xash3D GameCube: pfnUse call classname=%s target=%s model=%s\n", best_class,
+			best->v.targetname ? SV_GetString( best->v.targetname ) : "", best->v.model ? SV_GetString( best->v.model ) : "" );
 		svgame.dllFuncs.pfnUse( best, player );
 		Con_Reportf( "Xash3D GameCube: door state before=(%.0f %.0f %.0f) after=(%.0f %.0f %.0f) vel=(%.0f %.0f %.0f) nextthink=%.2f\n",
 			before[0], before[1], before[2], best->v.origin[0], best->v.origin[1], best->v.origin[2],
