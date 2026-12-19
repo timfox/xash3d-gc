@@ -1,0 +1,517 @@
+From ed1364a4edf2c340cba4f6507ae04456616dbd57 Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Sat, 19 Dec 2026 12:32:08 -0800
+Subject: [PATCH] Lost Coast: poison headcrabs from the rear canisters, church
+ doors swing shut
+
+lc_canister lets its poison headcrabs out on the map's SpawnHeadcrabs.
+monster_lc_headcrab runs at the player over the node graph, rattles,
+telegraphs and leaps; a bite takes him to 1 health as poison that comes
+back 10 a second after 3 s. lc_door turns the church doors shut on the
+map's Close and blocks the doorway. Probe switch lchctest.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/lostcoast_npcs.cpp | 465 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 465 insertions(+)
+
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index eaa38445..e6c8b41d 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -284,6 +284,7 @@ void CLCSeagull::GullThink( void )
+ }
+ 
+ static void LC_IOFire( const char *name, const char *output, int nth = 0, CBaseEntity *act = NULL );
++static void LC_PoisonTick( void );
+ 
+ //=========================================================
+ // monster_lc_fisherman: npc_fisherman. The map's own logic,
+@@ -3409,6 +3410,30 @@ void CLCIO::IOThink( void )
+ 				Input( i, "enable", "" );
+ 		}
+ 	}
++	LC_PoisonTick();
++	// the headcrab probe (boot switch lchctest): the player in the
++	// courtyard, the rear canisters' relay fired as plug_pull fires it
++	if( LC_BootSwitch( "lchctest" ))
++	{
++		static BOOL s_done;
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++		if( pl && !s_done && gpGlobals->time >= 15.0f )
++		{
++			s_done = TRUE;
++			pl->pev->velocity = g_vecZero;
++			UTIL_SetOrigin( pl->pev, Vector( 1650, 3700, 2740 ));
++			Input( Find( "relay_canisters_rear" ), "trigger", "" );
++			ALERT( at_console, "Lost Coast: headcrab probe opens the rear canisters\n" );
++		}
++		static BOOL s_doors;
++		if( s_done && !s_doors && gpGlobals->time >= 40.0f )
++		{
++			s_doors = TRUE;
++			Input( Find( "doors_monastery" ), "close", "" );
++			Input( Find( "doors_monastery_left" ), "close", "" );
++		}
++	}
+ 	// the ending probe (boot switch lcoutrotest): the player taken through
+ 	// the map's own triggers of the end in turn: the one that takes the
+ 	// fisherman from the gate, trigger_rear (his maker by the gate), the
+@@ -4812,6 +4837,442 @@ void CLCGunship::FlyThink( void )
+ 	}
+ }
+ 
++//=========================================================
++// monster_lc_headcrab: npc_headcrab_black, the poison headcrabs the rear
++// canisters let out (lc_canister). Cut down from CBlackHeadcrab: out of
++// the canister (cannisterDeploy), then it runs at the player over the
++// node graph, rattles when it sees him, and from close enough telegraphs
++// (a scream) and leaps (Tele_Attack_a). A bite takes the player down to 1
++// health with poison, which comes back over the next seconds (CHL2_Player
++// restores poison damage the same way). sk_headcrab_poison_health 35.
++// Its sounds play on the voice channel, streamed from the disc.
++//=========================================================
++#define LC_HC_ROUTE	32
++#define LC_HC_TELEGRAPH	"npc/headcrab_poison/ph_scream1.wav"
++#define LC_HC_JUMP	"npc/headcrab_poison/ph_jump1.wav"
++#define LC_HC_BITE	"npc/headcrab_poison/ph_poisonbite1.wav"
++#define LC_HC_ALERT	"npc/headcrab_poison/ph_rattle1.wav"
++#define LC_HC_PAIN	"npc/headcrab_poison/ph_pain1.wav"
++
++static void LC_HeadcrabSounds( void )
++{
++	PRECACHE_SOUND( LC_HC_TELEGRAPH );
++	PRECACHE_SOUND( LC_HC_JUMP );
++	PRECACHE_SOUND( LC_HC_BITE );
++	PRECACHE_SOUND( LC_HC_ALERT );
++	PRECACHE_SOUND( LC_HC_PAIN );
++}
++
++// Poison the player has taken, given back a little at a time
++static float g_lcPoison, g_lcPoisonNext;
++
++static void LC_PoisonTick( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++	if( g_lcPoison <= 0 || gpGlobals->time < g_lcPoisonNext )
++		return;
++	g_lcPoisonNext = gpGlobals->time + 1.0f;
++	if( !pl || !pl->IsAlive())
++	{
++		g_lcPoison = 0;
++		return;
++	}
++	float give = g_lcPoison < 10.0f ? g_lcPoison : 10.0f;	// (sk_poison... HL2 gives 10 a step)
++	g_lcPoison -= give;
++	pl->TakeHealth( give, DMG_GENERIC );
++}
++
++class CLCHeadcrab : public CBaseAnimating
++{
++public:
++	void Spawn( void );
++	void Precache( void ) { PRECACHE_MODEL( STRING( pev->model )); LC_HeadcrabSounds(); }
++	void EXPORT CrabThink( void );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	int Classify( void ) { return CLASS_ALIEN_PREY; }
++	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
++	void Killed( entvars_t *pevAttacker, int iGib );
++private:
++	enum { HC_DEPLOY, HC_HUNT, HC_TELEGRAPH, HC_LEAP, HC_REST };
++	void Seq( const char *label );
++	void Say( const char *wav ) { EMIT_SOUND_DYN( ENT( pev ), CHAN_VOICE, wav, 1.0f, ATTN_NORM, 0, PITCH_NORM ); }
++	float Ground( const Vector &at );
++	int		m_iState;
++	BOOL		m_bAlert;
++	float		m_flLast, m_flStateEnd, m_flNextRoute, m_flRouteUntil;
++	Vector		m_vLeapFrom, m_vLeapTo;
++	Vector		m_route[LC_HC_ROUTE];
++	int		m_nRoute, m_iRoute;
++};
++LINK_ENTITY_TO_CLASS( monster_lc_headcrab, CLCHeadcrab )
++
++void CLCHeadcrab::Spawn( void )
++{
++	Precache();
++	SET_MODEL( ENT( pev ), STRING( pev->model ));
++	UTIL_SetSize( pev, Vector( -12, -12, 0 ), Vector( 12, 12, 24 ));
++	pev->solid = SOLID_SLIDEBOX;
++	pev->movetype = MOVETYPE_NONE;	// it moves itself on the node graph
++	pev->takedamage = DAMAGE_YES;
++	pev->health = 35;		// sk_headcrab_poison_health
++	pev->flags |= FL_MONSTER;
++	pev->yaw_speed = 360;
++	m_iState = HC_DEPLOY;
++	Seq( "deploy" );
++	m_flStateEnd = gpGlobals->time + ( m_flFrameRate > 0 ? 256.0f / m_flFrameRate : 1.5f );
++	m_flLast = gpGlobals->time;
++	SetThink( &CLCHeadcrab::CrabThink );
++	pev->nextthink = gpGlobals->time + 0.1f;
++}
++
++void CLCHeadcrab::Seq( const char *label )
++{
++	int seq = LookupSequence( label );
++
++	if( seq < 0 || seq == pev->sequence )
++		return;
++	pev->sequence = seq;
++	pev->frame = 0;
++	pev->framerate = 1.0f;
++	ResetSequenceInfo();
++}
++
++// Where the floor is under a point: the stub's collision is the map grown
++// by the player's box, so a hull 1 trace ends 36 above the feet
++float CLCHeadcrab::Ground( const Vector &at )
++{
++	TraceResult tr;
++
++	UTIL_TraceHull( at + Vector( 0, 0, 48 ), at - Vector( 0, 0, 256 ), ignore_monsters, human_hull, ENT( pev ), &tr );
++	return tr.fStartSolid || tr.flFraction >= 1.0f ? at.z : tr.vecEndPos.z - 36.0f;
++}
++
++void CLCHeadcrab::CrabThink( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++	float now = gpGlobals->time, interval = now - m_flLast;
++
++	m_flLast = now;
++	pev->nextthink = now + 0.05f;
++	StudioFrameAdvance();
++	if( pev->deadflag != DEAD_NO )
++	{
++		if( m_fSequenceFinished )
++			pev->framerate = 0;
++		pev->nextthink = now + 0.5f;
++		return;
++	}
++	if( interval > 0.25f )
++		interval = 0.25f;
++	if( m_iState == HC_DEPLOY )
++	{
++		// it crawls forward out of the canister
++		UTIL_MakeVectors( Vector( 0, pev->angles.y, 0 ));
++		Vector at = pev->origin + gpGlobals->v_forward * ( 40.0f * interval );
++		at.z = Ground( at );
++		UTIL_SetOrigin( pev, at );
++		if( now >= m_flStateEnd )
++		{
++			m_iState = HC_HUNT;
++			m_flNextRoute = 0;
++		}
++		return;
++	}
++	if( !pl || !pl->IsAlive())
++	{
++		Seq( "idle" );
++		return;
++	}
++	Vector feet = pl->pev->origin - Vector( 0, 0, 36 );
++	Vector to = feet - pev->origin;
++	float dist = to.Length2D();
++	BOOL sees = dist < 1500.0f && LC_SightClear( pev->origin, pl, ENT( pev ));
++
++	if( sees && !m_bAlert )
++	{
++		m_bAlert = TRUE;
++		Say( LC_HC_ALERT );
++		ALERT( at_console, "Lost Coast: headcrab at %.0f %.0f %.0f sees the player (%.0f units)\n", pev->origin.x, pev->origin.y, pev->origin.z, dist );
++	}
++	{
++		static float s_log[8];
++		int k = entindex() & 7;
++		if( LC_BootSwitch( "lchctest" ) && now >= s_log[k] )
++		{
++			s_log[k] = now + 2.0f;
++			ALERT( at_console, "Lost Coast: headcrab %d at %.0f %.0f %.0f state %d, %.0f from the player (dz %.0f), sees %d, route %d/%d\n",
++				entindex(), pev->origin.x, pev->origin.y, pev->origin.z, m_iState, dist, to.z, sees, m_iRoute, m_nRoute );
++		}
++	}
++	switch( m_iState )
++	{
++	case HC_HUNT:
++		// (close in, the box-swept sight line from its low feet starts in
++		// the grown floor: there it goes by distance)
++		if(( sees || dist < 110.0f ) && dist < 180.0f && fabs( to.z ) < 64.0f )
++		{
++			// the telegraph: it rears and screams, then jumps
++			m_iState = HC_TELEGRAPH;
++			m_flStateEnd = now + 0.6f;
++			pev->angles.y = UTIL_VecToYaw( to );
++			Seq( "idle" );
++			Say( LC_HC_TELEGRAPH );
++			break;
++		}
++		Seq( "run" );
++		{
++			float step = ( m_flGroundSpeed > 20.0f ? m_flGroundSpeed : 150.0f ) * interval;
++			Vector goal = feet;
++
++			if( !sees || dist > 400.0f || now < m_flRouteUntil )
++			{
++				if( now >= m_flNextRoute )
++				{
++					m_nRoute = LC_Route( pev->origin, feet, m_route, LC_HC_ROUTE );
++					m_iRoute = 0;
++					m_flNextRoute = now + 1.0f;
++				}
++				while( m_iRoute < m_nRoute && ( m_route[m_iRoute] - pev->origin ).Length2D() < 12.0f )
++					m_iRoute++;
++				if( m_iRoute < m_nRoute )
++					goal = m_route[m_iRoute];
++			}
++			Vector d = goal - pev->origin;
++			float l = d.Length2D();
++
++			if( l < 1.0f )
++				break;
++			if( step > l )
++				step = l;
++			pev->angles.y = UTIL_ApproachAngle( UTIL_VecToYaw( d ), pev->angles.y, pev->yaw_speed * interval );
++			Vector at = pev->origin + Vector( d.x / l * step, d.y / l * step, 0 );
++			at.z = Ground( at );
++			// (no climbing a wall: a step up of more than 24 is one)
++			if( at.z - pev->origin.z <= 24.0f )
++				UTIL_SetOrigin( pev, at );
++			else
++			{
++				// blocked on the straight line: the node graph for a while
++				m_flNextRoute = 0;
++				m_flRouteUntil = now + 2.0f;
++			}
++		}
++		break;
++	case HC_TELEGRAPH:
++		pev->angles.y = UTIL_ApproachAngle( UTIL_VecToYaw( to ), pev->angles.y, pev->yaw_speed * interval );
++		if( now >= m_flStateEnd )
++		{
++			m_iState = HC_LEAP;
++			m_vLeapFrom = pev->origin;
++			// (at him, landing short of his box: it bounces off him)
++			Vector fl = feet - pev->origin;
++			fl.z = 0;
++			float fd = fl.Length();
++			m_vLeapTo = feet - ( fd > 1.0f ? fl * ( 28.0f / fd ) : Vector( 0, 0, 0 )) + Vector( 0, 0, 16 );
++			m_flStateEnd = now + 0.5f;
++			Seq( "leap" );
++			Say( LC_HC_JUMP );
++		}
++		break;
++	case HC_LEAP:
++	{
++		// a 0.5 s arc at where the player was when it jumped
++		float f = 1.0f - ( m_flStateEnd - now ) / 0.5f;
++
++		if( f > 1.0f )
++			f = 1.0f;
++		Vector at = m_vLeapFrom + ( m_vLeapTo - m_vLeapFrom ) * f;
++		at.z += 64.0f * 4.0f * f * ( 1.0f - f );
++		UTIL_SetOrigin( pev, at );
++		if(( pl->pev->origin - Vector( 0, 0, 20 ) - at ).Length() < 52.0f )
++		{
++			// the poison bite: down to 1 health, given back over time
++			float dmg = pl->pev->health - 1.0f;
++
++			if( dmg > 0 )
++			{
++				Say( LC_HC_BITE );
++				g_lcPoison += dmg;
++				g_lcPoisonNext = now + 3.0f;
++				pl->TakeDamage( pev, pev, dmg, DMG_SLASH );
++				ALERT( at_console, "Lost Coast: a headcrab bites the player (poison %.0f)\n", dmg );
++			}
++			f = 1.0f;
++		}
++		if( f >= 1.0f )
++		{
++			UTIL_SetOrigin( pev, Vector( at.x, at.y, Ground( at )));
++			m_iState = HC_REST;
++			m_flStateEnd = now + RANDOM_FLOAT( 1.0f, 2.0f );
++			Seq( "idle" );
++		}
++		break;
++	}
++	case HC_REST:
++		if( now >= m_flStateEnd )
++			m_iState = HC_HUNT;
++		break;
++	}
++}
++
++int CLCHeadcrab::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
++{
++	if( pev->deadflag != DEAD_NO )
++		return 0;
++	m_bAlert = TRUE;
++	if( pev->health - flDamage > 0 )
++		Say( LC_HC_PAIN );
++	return CBaseEntity::TakeDamage( pevInflictor, pevAttacker, flDamage, bitsDamageType );
++}
++
++void CLCHeadcrab::Killed( entvars_t *pevAttacker, int iGib )
++{
++	pev->deadflag = DEAD_DEAD;
++	pev->takedamage = DAMAGE_NO;
++	pev->solid = SOLID_NOT;
++	pev->sequence = -1;
++	Seq( "die" );
++	ALERT( at_console, "Lost Coast: headcrab at %.0f %.0f %.0f is dead\n", pev->origin.x, pev->origin.y, pev->origin.z );
++}
++
++//=========================================================
++// lc_door: a prop_door_rotating the map spawned ajar (the church doors).
++// The prop is the renderer's: Close turns it shut at its speed through
++// GC_PropPose, and the master (lc_box: the doorway between the hinges)
++// then blocks the doorway, as Source's locked doors do. Lock and Unlock
++// are taken; Open turns it back.
++//=========================================================
++class CLCDoor : public CBaseEntity
++{
++public:
++	void Spawn( void );
++	void KeyValue( KeyValueData *pkvd );
++	void EXPORT DoorThink( void );
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par );
++private:
++	Vector	m_vecAt, m_vecOpen, m_vecShut, m_vecCur, m_vecGoal;
++	float	m_flSpeed, m_box[6];
++	BOOL	m_bBox;
++};
++LINK_ENTITY_TO_CLASS( lc_door, CLCDoor )
++
++void CLCDoor::KeyValue( KeyValueData *pkvd )
++{
++	if( FStrEq( pkvd->szKeyName, "lc_open" ))
++		UTIL_StringToVector( m_vecOpen, pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_shut" ))
++		UTIL_StringToVector( m_vecShut, pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_speed" ))
++		m_flSpeed = atof( pkvd->szValue );
++	else if( FStrEq( pkvd->szKeyName, "lc_box" ))
++		m_bBox = sscanf( pkvd->szValue, "%f %f %f %f %f %f", &m_box[0], &m_box[1], &m_box[2], &m_box[3], &m_box[4], &m_box[5] ) == 6;
++	else
++	{
++		CBaseEntity::KeyValue( pkvd );
++		return;
++	}
++	pkvd->fHandled = TRUE;
++}
++
++void CLCDoor::Spawn( void )
++{
++	pev->solid = SOLID_NOT;
++	pev->movetype = MOVETYPE_NONE;
++	pev->effects |= EF_NODRAW;
++	m_vecAt = pev->origin;
++	m_vecCur = m_vecGoal = m_vecOpen;
++	if( m_flSpeed <= 0 )
++		m_flSpeed = 100;
++}
++
++void CLCDoor::DoorThink( void )
++{
++	float step = m_flSpeed * 0.05f;
++	float d = UTIL_AngleDiff( m_vecGoal.y, m_vecCur.y );
++
++	m_vecCur.y = fabs( d ) <= step ? m_vecGoal.y : m_vecCur.y + ( d > 0 ? step : -step );
++	float at[3] = { m_vecAt.x, m_vecAt.y, m_vecAt.z }, a[3] = { m_vecCur.x, m_vecCur.y, m_vecCur.z };
++	if( GC_PropPose )
++		GC_PropPose( at, at, a );
++	if( m_vecCur.y != m_vecGoal.y )
++		pev->nextthink = gpGlobals->time + 0.05f;
++}
++
++BOOL CLCDoor::Input( const char *in, const char *par )
++{
++	BOOL shut = !strcmp( in, "close" );
++
++	if( !strcmp( in, "lock" ) || !strcmp( in, "unlock" ))
++		return TRUE;
++	if( !shut && strcmp( in, "open" ))
++		return FALSE;
++	m_vecGoal = shut ? m_vecShut : m_vecOpen;
++	SetThink( &CLCDoor::DoorThink );
++	pev->nextthink = gpGlobals->time + 0.05f;
++	if( m_bBox )
++	{
++		// the shut doorway: the player's box stops at it
++		pev->solid = shut ? SOLID_BBOX : SOLID_NOT;
++		UTIL_SetOrigin( pev, Vector( 0, 0, 0 ));
++		UTIL_SetSize( pev, Vector( m_box[0], m_box[1], m_box[2] ), Vector( m_box[3], m_box[4], m_box[5] ));
++	}
++	ALERT( at_console, "Lost Coast: %s swings %s (yaw %.0f to %.0f)\n", STRING( pev->targetname ), shut ? "shut" : "open", m_vecCur.y, m_vecGoal.y );
++	return TRUE;
++}
++
++//=========================================================
++// lc_canister: an env_headcrabcanister that is already down (the rear
++// canisters in the gun, HeadcrabType 2). OpenCanister opens it;
++// SpawnHeadcrabs lets its lc_count poison headcrabs out.
++//=========================================================
++class CLCCanister : public CBaseEntity
++{
++public:
++	void Spawn( void ) { Precache(); pev->solid = SOLID_NOT; pev->movetype = MOVETYPE_NONE; pev->effects |= EF_NODRAW; }
++	void Precache( void ) { PRECACHE_MODEL( STRING( pev->model )); LC_HeadcrabSounds(); }
++	void KeyValue( KeyValueData *pkvd )
++	{
++		if( FStrEq( pkvd->szKeyName, "lc_count" ))
++		{
++			m_nCount = atoi( pkvd->szValue );
++			pkvd->fHandled = TRUE;
++		}
++		else
++			CBaseEntity::KeyValue( pkvd );
++	}
++	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
++	BOOL Input( const char *in, const char *par )
++	{
++		if( !strcmp( in, "opencanister" ))
++		{
++			m_bOpen = TRUE;
++			return TRUE;
++		}
++		if( strcmp( in, "spawnheadcrabs" ))
++			return FALSE;
++		for( int i = 0; i < m_nCount && m_nCount < 8; i++ )
++		{
++			edict_t *e = CREATE_NAMED_ENTITY( MAKE_STRING( "monster_lc_headcrab" ));
++
++			if( FNullEnt( e ))
++				break;
++			e->v.model = pev->model;
++			e->v.origin = pev->origin + Vector( i * 16.0f, 0, 0 );
++			e->v.angles = Vector( 0, pev->angles.y, 0 );
++			DispatchSpawn( e );
++		}
++		ALERT( at_console, "Lost Coast: %s lets %d poison headcrab(s) out\n", STRING( pev->targetname ), m_nCount );
++		m_nCount = 0;
++		return TRUE;
++	}
++private:
++	int	m_nCount;
++	BOOL	m_bOpen;
++};
++LINK_ENTITY_TO_CLASS( lc_canister, CLCCanister )
++
+ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ {
+ 	const char *cls = STRING( ent->pev->classname );
+@@ -4829,6 +5290,10 @@ static BOOL LC_GameInput( CBaseEntity *ent, const char *in, const char *par )
+ 		return ((CLCGunBolt *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "lc_fx" ))
+ 		return ((CLCFx *)ent )->Input( in, par );
++	if( !strcmp( cls, "lc_door" ))
++		return ((CLCDoor *)ent )->Input( in, par );
++	if( !strcmp( cls, "lc_canister" ))
++		return ((CLCCanister *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "lc_scene" ))
+ 		return ((CLCScene *)ent )->Input( in, par );
+ 	if( !strcmp( cls, "monster_lc_fisherman" ))
+-- 
+2.53.0
+

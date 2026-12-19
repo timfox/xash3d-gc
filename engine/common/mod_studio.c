@@ -3472,6 +3472,7 @@ void Mod_GCUploadDeferredStudioSkins( void )
 		"models/lc/combine_soldier.mdl",
 		"models/lc/combine_super_soldier.mdl",
 		"models/lc/seagull.mdl",
+		"models/lc/headcrabblack.mdl",
 		"models/v_crowbar.mdl",
 		"models/v_9mmhandgun.mdl",
 		"models/v_colt.mdl",
