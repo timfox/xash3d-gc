@@ -2001,8 +2001,9 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 	if( Q_stricmp( sv.name, "c0a0" ) && !( !Q_stricmp( sv.name, "c1a2" ) && !Q_strnicmp( best_class, "func_", 5 )))
 	{
 		gc_interact_done = true;
-		Con_Reportf( "Xash3D GameCube: world interaction skip classname=%s map=%s\n",
-			best_class, sv.name[0] ? sv.name : "?" );
+		Con_Reportf( "Xash3D GameCube: world interaction skip classname=%s map=%s kept=%d func=%d nearest_func=%.0f\n",
+			best_class, sv.name[0] ? sv.name : "?", survey_kept, survey_button_door,
+			survey_button_door ? survey_bd_dist : -1.0f );
 		return;
 	}
 
