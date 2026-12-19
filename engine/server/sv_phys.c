@@ -2029,9 +2029,10 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 		Con_Reportf( "Xash3D GameCube: pfnUse call classname=%s target=%s model=%s\n", best_class,
 			best->v.targetname ? SV_GetString( best->v.targetname ) : "", best->v.model ? SV_GetString( best->v.model ) : "" );
 		svgame.dllFuncs.pfnUse( best, player );
-		Con_Reportf( "Xash3D GameCube: door state before=(%.0f %.0f %.0f) after=(%.0f %.0f %.0f) vel=(%.0f %.0f %.0f) nextthink=%.2f\n",
+		Con_Reportf( "Xash3D GameCube: door state before=(%.0f %.0f %.0f) after=(%.0f %.0f %.0f) vel=(%.0f %.0f %.0f) avel=(%.0f %.0f %.0f) nextthink=%.2f\n",
 			before[0], before[1], before[2], best->v.origin[0], best->v.origin[1], best->v.origin[2],
-			best->v.velocity[0], best->v.velocity[1], best->v.velocity[2], best->v.nextthink );
+			best->v.velocity[0], best->v.velocity[1], best->v.velocity[2],
+			best->v.avelocity[0], best->v.avelocity[1], best->v.avelocity[2], best->v.nextthink );
 	}
 
 	gc_interact_done = true;
