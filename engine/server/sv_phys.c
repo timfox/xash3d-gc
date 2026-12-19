@@ -2013,7 +2013,15 @@ static void SV_TryNewGameWorldInteraction( edict_t *player )
 		used_touch = true;
 	}
 	else
+	{
+		vec3_t before;
+
+		VectorCopy( best->v.origin, before );
 		svgame.dllFuncs.pfnUse( best, player );
+		Con_Reportf( "Xash3D GameCube: door state before=(%.0f %.0f %.0f) after=(%.0f %.0f %.0f) vel=(%.0f %.0f %.0f) nextthink=%.2f\n",
+			before[0], before[1], before[2], best->v.origin[0], best->v.origin[1], best->v.origin[2],
+			best->v.velocity[0], best->v.velocity[1], best->v.velocity[2], best->v.nextthink );
+	}
 
 	gc_interact_done = true;
 	Con_Reportf( "Xash3D GameCube: world interaction %s done classname=%s map=%s\n",
