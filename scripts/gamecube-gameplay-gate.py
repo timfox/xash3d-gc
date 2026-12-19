@@ -116,7 +116,8 @@ def _check_fullphysics(text: str) -> list[str]:
 def _fell_note(text: str) -> list[str]:
 	"""Name the cause when the player free-falls out of the world (no floor at the spawn)."""
 	fell = [float(z) for z in re.findall(r"world draw frame=\d+ capfaces=\d+ view=\([-.0-9]+ [-.0-9]+ ([-.0-9]+)\)", text)]
-	if fell and min(fell) < -1000.0:
+	# A fall is a drop from the first sampled view, not a low absolute z (c5a1 spawns at z -3484).
+	if fell and fell[0] - min(fell) > 300.0:
 		m = re.search(r"Xash3D GameCube: map loaded ([A-Za-z0-9_]+)", text)
 		name = m.group(1) if m else "?"
 		if name == "c4a3":
