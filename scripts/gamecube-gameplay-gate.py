@@ -117,10 +117,18 @@ def _fell_note(text: str) -> list[str]:
 	"""Name the cause when the player free-falls out of the world (no floor at the spawn)."""
 	fell = [float(z) for z in re.findall(r"world draw frame=\d+ capfaces=\d+ view=\([-.0-9]+ [-.0-9]+ ([-.0-9]+)\)", text)]
 	if fell and min(fell) < -1000.0:
+		m = re.search(r"Xash3D GameCube: map loaded ([A-Za-z0-9_]+)", text)
+		name = m.group(1) if m else "?"
+		if name == "c4a3":
+			return [
+				"the player fell out of the world (camera z reached %.0f): c4a3 has no "
+				"info_player_start (transition map), so the New Game spawn has no floor "
+				"and the jump never reaches the server. Not a collision or load bug" % min(fell)
+			]
 		return [
-			"the player fell out of the world (camera z reached %.0f): the map has no "
-			"info_player_start (c4a3 is a transition map), so the New Game spawn has no floor "
-			"and the jump never reaches the server. Not a collision or load bug" % min(fell)
+			"the player fell out of the world on %s (camera z reached %.0f): cause not "
+			"identified (not verified to be a missing info_player_start); the jump never "
+			"reaches the server" % (name, min(fell))
 		]
 	return []
 
