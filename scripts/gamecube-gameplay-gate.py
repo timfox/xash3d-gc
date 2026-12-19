@@ -78,6 +78,7 @@ def _check_fullphysics(text: str) -> list[str]:
 
 	# These markers are emitted only after the server/client path processed the
 	# action; input injection alone cannot satisfy them.
+	failures.extend(_fell_note(text))
 	if "Xash3D GameCube: G120 attack usercmd" not in text:
 		failures.append("attack usercmd was not processed by the server")
 	if "Xash3D GameCube: G121 PlaybackEvent deliver" not in text:
@@ -112,6 +113,18 @@ def _check_fullphysics(text: str) -> list[str]:
 	return failures
 
 
+def _fell_note(text: str) -> list[str]:
+	"""Name the cause when the player free-falls out of the world (no floor at the spawn)."""
+	fell = [float(z) for z in re.findall(r"world draw frame=\d+ capfaces=\d+ view=\([-.0-9]+ [-.0-9]+ ([-.0-9]+)\)", text)]
+	if fell and min(fell) < -1000.0:
+		return [
+			"the player fell out of the world (camera z reached %.0f): the map has no "
+			"info_player_start (c4a3 is a transition map), so the New Game spawn has no floor "
+			"and the jump never reaches the server. Not a collision or load bug" % min(fell)
+		]
+	return []
+
+
 def _check_lean(text: str) -> list[str]:
 	"""Lean Pure Flipper path: G45 actions + G506 presentation + sustained world."""
 	failures: list[str] = []
@@ -132,6 +145,7 @@ def _check_lean(text: str) -> list[str]:
 
 	action_at = text.find("Xash3D GameCube: probe gameplay input ready")
 	if action_at < 0:
+		failures.extend(_fell_note(text))
 		failures.append("missing probe gameplay input ready")
 	else:
 		post = text[action_at:]
