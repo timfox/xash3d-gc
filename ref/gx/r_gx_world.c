@@ -5087,7 +5087,10 @@ static void R_GXDrawSkyBox( void )
 }
 
 /* Pearl Harbor distant Oahu terrain. The map remains BSP/GoldSrc; this
- * optional Flipper pass adds a camera-independent, low-LOD satellite horizon. */
+ * optional Flipper pass adds a camera-independent, low-LOD satellite horizon.
+ * DoD-family DOLs only (Pearl Harbor is a dod-gc map): its 8 KiB fallback
+ * texture stays out of the HL1 image. */
+#if defined( XASH_DODGC_NETWORK ) && XASH_DODGC_NETWORK
 #define PH_VISTA_MAX_TRIANGLES 4096
 
 typedef struct
@@ -5251,6 +5254,7 @@ static void R_GXDrawHarborVista( GXRModeObj *rmode, Mtx44 world_proj, Mtx world_
 	GX_LoadProjectionMtx( world_proj, GX_PERSPECTIVE );
 	GX_LoadPosMtxImm( world_mv, GX_PNMTX0 );
 }
+#endif /* XASH_DODGC_NETWORK */
 
 static void R_GXSetupWorld3DState( void )
 {
@@ -11386,6 +11390,7 @@ static int R_GXDrawWorldDLFrame( void )
 		u64 a0 = st_on ? gettime() : 0, a1, a2, a3;
 
 		R_GXDrawPackedWater();
+#if defined( XASH_DODGC_NETWORK ) && XASH_DODGC_NETWORK
 		{
 			GXRModeObj *vista_mode = (GXRModeObj *)GC_GetGxVideoMode();
 			Mtx44 vista_proj;
@@ -11394,6 +11399,7 @@ static int R_GXDrawWorldDLFrame( void )
 			R_GXBuildWorldModelview( vista_mv );
 			R_GXDrawHarborVista( vista_mode, vista_proj, vista_mv );
 		}
+#endif
 		a1 = st_on ? gettime() : 0;
 		R_GXTrace( "ropes" );
 		R_GXRopeDraw();

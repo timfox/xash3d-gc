@@ -2207,6 +2207,9 @@ extern byte sv_gc_muzzleflash[MAX_CLIENTS + 1];
  * from edicts and only knows brush and studio entities, so the raid's aircraft cards (ph_strafer, sprite models)
  * and any film_imposter cards are submitted here from the client sprite cache, like the film's lean sprites. */
 #include <ogc/system.h>
+#if defined( XASH_DODGC_NETWORK ) && XASH_DODGC_NETWORK
+/* DoD-family DOLs only: the raid runs on dod-gc maps, and its 28-entity pool (46 KiB of .bss) is MEM1 the HL1 DOL
+ * cannot spare (with it, HL1 New Game reached the client with 320 bytes of heap and hung before c0a0). */
 void CL_GameCubeEmitRaidSprites( void )
 {
 	/* 6 aircraft, up to 6 AA guns and Wheeler's flight line of parked fighters */
@@ -2284,6 +2287,7 @@ void CL_GameCubeEmitRaidSprites( void )
 		previous_seen = seen;
 	}
 }
+#endif /* XASH_DODGC_NETWORK */
 
 void CL_GameCubeLeanEmitBrushEntities( void )
 {

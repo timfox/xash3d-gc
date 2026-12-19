@@ -10698,8 +10698,14 @@ static unsigned short GC_RGB8To565( int r, int g, int b )
 	return (unsigned short)((( r >> 3 ) << 11 ) | (( g >> 2 ) << 5 ) | ( b >> 3 ));
 }
 
-/* One 160x120 RGB565 panel shared by the fatal breadcrumb and the boot prompt (38 KiB of .bss that already existed). */
-static unsigned short gc_text_panel[160 * 120];
+/* One 160x120 RGB565 panel shared by the fatal breadcrumb, the boot prompt and the HL1 loading plaque: 38 KiB of
+ * .bss, held once. The prompt runs at video init, before the plaque is first baked, and a fatal breadcrumb is the
+ * last thing drawn; both mark the plaque stale so a later load screen bakes it again. */
+#define GC_LOADING_BG_W		160
+#define GC_LOADING_BG_H		120
+static unsigned short gc_loading_bg[GC_LOADING_BG_W * GC_LOADING_BG_H];
+static qboolean gc_loading_bg_ready;
+#define gc_text_panel gc_loading_bg
 
 /*
  * Progressive scan prompt, drawn on the boot splash before the video mode is final. Shown only when a component cable is
@@ -10741,6 +10747,7 @@ static qboolean GC_BootProgressivePrompt( void )
 		if( sec != last_sec )
 		{
 			last_sec = sec;
+			gc_loading_bg_ready = false;	/* the panel is the plaque's buffer */
 			/* retail palette, 1 px border on the 5% safe area (x 8..151, y 6..113 of the 160x120 panel) */
 			for( row = 0; row < 120; row++ )
 				for( col = 0; col < 160; col++ )
@@ -10770,11 +10777,7 @@ static qboolean GC_BootProgressivePrompt( void )
 
 
 #if XASH_GAMECUBE
-/* HL1-themed loading plaque (baked at disc build). Keep tiny for MEM1. */
-#define GC_LOADING_BG_W		160
-#define GC_LOADING_BG_H		120
-static unsigned short gc_loading_bg[GC_LOADING_BG_W * GC_LOADING_BG_H];
-static qboolean gc_loading_bg_ready;
+/* HL1-themed loading plaque (baked at disc build) in the shared 160x120 panel (gc_text_panel above). */
 static float gc_loading_progress;
 #define GC_EARLY_XFB_STAGE_W	320
 #define GC_EARLY_XFB_STAGE_H	240
@@ -13664,6 +13667,7 @@ void GC_DrawFatalBreadcrumb( const char *message, const char *details )
 	/* Retail palette (ViewportBG 55 43 29, ClassMenuLight 175 127 1, gold title) and a 1 px border on the 5% title-safe
 	 * area of the 160x120 panel (x 8..151, y 6..113): nothing is drawn nearer the screen edge than that. */
 	panel = gc_text_panel;
+	gc_loading_bg_ready = false;	/* the panel is the plaque's buffer */
 	for( row = 0; row < panel_h; row++ )
 	{
 		unsigned short *rowdst = panel + row * panel_w;
@@ -18597,11 +18601,13 @@ qboolean GC_RenderNewGameWorldFrames( int count )
 		if( ( Sys_CheckParm( "-gcnewgame" ) || Sys_CheckParm( "-gcworldrender" ))
 			&& GC_UseGxWorldDraw() )
 			CL_GameCubeLeanEmitBrushEntities();
+#if defined( XASH_DODGC_NETWORK ) && XASH_DODGC_NETWORK
 		{
 			/* Pearl Harbor air raid aircraft cards (cl_frame.c): sprite edicts no list above carries */
 			extern void CL_GameCubeEmitRaidSprites( void );
 			CL_GameCubeEmitRaidSprites();
 		}
+#endif
 		GC_ProfMark( "render: lean entity emit" );
 		ref.dllFuncs.GL_RenderFrame( &rvp );
 		GC_ProfMark( "render: GL_RenderFrame after world" );
