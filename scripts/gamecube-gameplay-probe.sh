@@ -30,7 +30,7 @@ fi
 grep -h "interact survey" "$log_dir"/* 2>/dev/null | head -1 | sed "s/^/GAMEPLAY_SURVEY: /"
 grep -h "world interaction\|pfnUse call" "$log_dir"/* 2>/dev/null | head -4 | sed "s/^/GAMEPLAY_INTERACT: /"
 grep -h "interaction skip" "$log_dir"/* 2>/dev/null | head -1 | sed "s/^/GAMEPLAY_SKIP: /"
-grep -h "door state" "$log_dir"/* 2>/dev/null | head -1 | sed "s/^/GAMEPLAY_DOOR: /"
+grep -h "door state" "$log_dir"/* 2>/dev/null | head -2 | sed "s/^/GAMEPLAY_DOOR: /"
 python3 "$repo_dir/scripts/gamecube-gameplay-gate.py" --log-dir "$log_dir"
 gate_code=$?
 if (( probe_code != 0 || gate_code != 0 )); then
