@@ -568,6 +568,11 @@ static u16 GC_ProbeGameplayActionBurst( void )
 		 * falling velocity instead of a jump transition. */
 		if( host.framecount - gc_probe_action_frame < 8 )
 			return 0;
+		/* Wait until the client reports the player on the ground (c4a2
+		 * spawns 30 units up and was still falling at frame 8). Give up
+		 * after 600 frames so a map with no floor still moves on. */
+		if( cl.local.onground == -1 && host.framecount - gc_probe_action_frame < 600 )
+			return 0;
 		gc_probe_action_stage = 3;
 		gc_probe_press_time = host.realtime;
 		Con_Reportf( "Xash3D GameCube: probe gameplay action jump\n" );
