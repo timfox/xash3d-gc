@@ -1799,15 +1799,24 @@ Avoids full player PostThink / use-trace; calls game DLL pfnUse or pfnTouch.
  * changelevel is never touched). */
 static qboolean SV_GCUseDoorMap( void )
 {
-	return !Q_stricmp( sv.name, "c1a1" ) || !Q_stricmp( sv.name, "c1a2" )
-		|| !Q_stricmp( sv.name, "c1a3" ) || !Q_stricmp( sv.name, "c1a4" ) || !Q_stricmp( sv.name, "c2a1" )
-		|| !Q_stricmp( sv.name, "c2a2" ) || !Q_stricmp( sv.name, "c2a3" )
-		|| !Q_stricmp( sv.name, "c2a4" ) || !Q_stricmp( sv.name, "c2a4a" ) || !Q_stricmp( sv.name, "c2a4b" ) || !Q_stricmp( sv.name, "c2a4c" ) || !Q_stricmp( sv.name, "c2a4d" ) || !Q_stricmp( sv.name, "c2a4e" ) || !Q_stricmp( sv.name, "c2a5" )
-		|| !Q_stricmp( sv.name, "c3a1" ) || !Q_stricmp( sv.name, "c3a1a" ) || !Q_stricmp( sv.name, "c3a1b" ) || !Q_stricmp( sv.name, "c3a2" )
-		|| !Q_stricmp( sv.name, "c3a2a" ) || !Q_stricmp( sv.name, "c3a2b" )
-		|| !Q_stricmp( sv.name, "c3a2c" ) || !Q_stricmp( sv.name, "c3a2d" )
-		|| !Q_stricmp( sv.name, "c3a2e" )
-		|| !Q_stricmp( sv.name, "c3a2f" ) || !Q_stricmp( sv.name, "c1a0" ) || !Q_stricmp( sv.name, "c1a0a" ) || !Q_stricmp( sv.name, "c1a0b" ) || !Q_stricmp( sv.name, "c1a0c" ) || !Q_stricmp( sv.name, "c1a0d" ) || !Q_stricmp( sv.name, "c1a0e" ) || !Q_stricmp( sv.name, "c1a1c" ) || !Q_stricmp( sv.name, "c1a1d" ) || !Q_stricmp( sv.name, "c1a1f" ) || !Q_stricmp( sv.name, "c1a2b" ) || !Q_stricmp( sv.name, "c1a2c" ) || !Q_stricmp( sv.name, "c1a3c" ) || !Q_stricmp( sv.name, "c1a2d" ) || !Q_stricmp( sv.name, "c1a3d" ) || !Q_stricmp( sv.name, "c1a4b" ) || !Q_stricmp( sv.name, "c1a4d" ) || !Q_stricmp( sv.name, "c2a1" ) || !Q_stricmp( sv.name, "c2a2" ) || !Q_stricmp( sv.name, "c2a3" ) || !Q_stricmp( sv.name, "c2a4" ) || !Q_stricmp( sv.name, "c1a4e" ) || !Q_stricmp( sv.name, "c1a4f" ) || !Q_stricmp( sv.name, "c1a4i" ) || !Q_stricmp( sv.name, "c1a2a" ) || !Q_stricmp( sv.name, "c1a3a" ) || !Q_stricmp( sv.name, "c2a2a" ) || !Q_stricmp( sv.name, "c2a2b1" ) || !Q_stricmp( sv.name, "c2a2d" ) || !Q_stricmp( sv.name, "c2a3a" ) || !Q_stricmp( sv.name, "c2a3b" ) || !Q_stricmp( sv.name, "c2a1a" ) || !Q_stricmp( sv.name, "c2a2b2" ) || !Q_stricmp( sv.name, "c2a2e" ) || !Q_stricmp( sv.name, "c2a2f" ) || !Q_stricmp( sv.name, "c2a2g" ) || !Q_stricmp( sv.name, "c2a2h" ) || !Q_stricmp( sv.name, "c2a4a" ) || !Q_stricmp( sv.name, "c2a4b" );
+	static const char *const maps[] =
+	{
+		"c1a1", "c1a2", "c1a3", "c1a4", "c2a1", "c2a2", "c2a3", "c2a4", "c2a4a", "c2a4b", "c2a4c",
+		"c2a4d", "c2a4e", "c2a5", "c3a1", "c3a1a", "c3a1b", "c3a2", "c3a2a", "c3a2b", "c3a2c",
+		"c3a2d", "c3a2e", "c3a2f", "c1a0", "c1a0a", "c1a0b", "c1a0c", "c1a0d", "c1a0e", "c1a1c",
+		"c1a1d", "c1a1f", "c1a2b", "c1a2c", "c1a3c", "c1a2d", "c1a3d", "c1a4b", "c1a4d", "c1a4e",
+		"c1a4f", "c1a4i", "c1a2a", "c1a3a", "c2a2a", "c2a2b1", "c2a2d", "c2a3a", "c2a3b", "c2a1a",
+		"c2a2b2", "c2a2e", "c2a2f", "c2a2g", "c2a2h",
+	};
+	int i;
+
+	for( i = 0; i < (int)( sizeof( maps ) / sizeof( maps[0] )); i++ )
+	{
+		if( !Q_stricmp( sv.name, maps[i] ))
+			return true;
+	}
+
+	return false;
 }
 
 static qboolean SV_IsNewGameInteractClass( const char *classname )
