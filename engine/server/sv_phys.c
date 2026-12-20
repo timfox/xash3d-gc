@@ -1807,7 +1807,7 @@ static qboolean SV_GCUseDoorMap( void )
 		|| !Q_stricmp( sv.name, "c3a2a" ) || !Q_stricmp( sv.name, "c3a2b" )
 		|| !Q_stricmp( sv.name, "c3a2c" ) || !Q_stricmp( sv.name, "c3a2d" )
 		|| !Q_stricmp( sv.name, "c3a2e" )
-		|| !Q_stricmp( sv.name, "c3a2f" ) || !Q_stricmp( sv.name, "c1a0" ) || !Q_stricmp( sv.name, "c1a0a" ) || !Q_stricmp( sv.name, "c1a0b" ) || !Q_stricmp( sv.name, "c1a0c" ) || !Q_stricmp( sv.name, "c1a0d" ) || !Q_stricmp( sv.name, "c1a0e" ) || !Q_stricmp( sv.name, "c1a1c" ) || !Q_stricmp( sv.name, "c1a1d" ) || !Q_stricmp( sv.name, "c1a1f" ) || !Q_stricmp( sv.name, "c1a2b" ) || !Q_stricmp( sv.name, "c1a2c" ) || !Q_stricmp( sv.name, "c1a3c" ) || !Q_stricmp( sv.name, "c1a2d" ) || !Q_stricmp( sv.name, "c1a3d" );
+		|| !Q_stricmp( sv.name, "c3a2f" ) || !Q_stricmp( sv.name, "c1a0" ) || !Q_stricmp( sv.name, "c1a0a" ) || !Q_stricmp( sv.name, "c1a0b" ) || !Q_stricmp( sv.name, "c1a0c" ) || !Q_stricmp( sv.name, "c1a0d" ) || !Q_stricmp( sv.name, "c1a0e" ) || !Q_stricmp( sv.name, "c1a1c" ) || !Q_stricmp( sv.name, "c1a1d" ) || !Q_stricmp( sv.name, "c1a1f" ) || !Q_stricmp( sv.name, "c1a2b" ) || !Q_stricmp( sv.name, "c1a2c" ) || !Q_stricmp( sv.name, "c1a3c" ) || !Q_stricmp( sv.name, "c1a2d" ) || !Q_stricmp( sv.name, "c1a3d" ) || !Q_stricmp( sv.name, "c1a4b" );
 }
 
 static qboolean SV_IsNewGameInteractClass( const char *classname )
