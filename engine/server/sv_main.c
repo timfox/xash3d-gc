@@ -779,12 +779,15 @@ void Host_ServerFrame( void )
 		}
 		return;
 	}
-	/* WorldDL DoD listen once spawned: real HL1 player move via ReadPackets
+	/* WorldDL listen once spawned: real HL1 player move via ReadPackets
 	 * → SV_RunCmd → PM_Move. Bound entity thinks for MEM1. Before spawn,
-	 * fall through to the normal connect/spawn ServerFrame below. */
+	 * fall through to the normal connect/spawn ServerFrame below.
+	 * DoD is excluded: its rules, bots, captures and grenades all run from
+	 * StartFrame and entity thinks, so it needs the whole game frame. */
 	if( Sys_CheckParm( "-gcworldrender" ) && Sys_CheckParm( "-gcplayerinput" )
 		&& GC_UseGxWorldDraw() && !Sys_CheckParm( "-gcnewgame" )
 		&& !Sys_CheckParm( "-gcfullphysics" )
+		&& Q_stricmp( GI->gamefolder, "dod" )
 		&& svs.initialized && svs.clients
 		&& svs.clients[0].state == cs_spawned
 		&& svs.clients[0].edict
