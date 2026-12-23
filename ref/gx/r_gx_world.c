@@ -10360,11 +10360,70 @@ typedef struct
 	gc_fire_layer_t	layer[2];
 	struct { u8 first, count; u16 life; } seq[8];
 	float		org[8][3];
+	/* (v2) each fire's state: on at load, or lit by the map's StartFire
+	 * (GC_FireStart) at 'lit'; it grows to full size over 'attack' s, burns
+	 * 'dur' s (0: for ever), then dies down over 'attack' s */
+	u8		at_load[8];
+	float		attack[8], dur[8], lit[8];
 	GXTexObj	obj;
 } gc_fire_t;
 
 static gc_fire_t *gc_fire;
 static s8 gc_fire_state;	/* 0 untried, 1 ready, -1 none */
+static void R_GXFireLoad( void );
+
+/* v1: f32 origin[3] a fire, all on at load; v2 adds u8 on at load, u8
+ * attack (1/10 s), u16 duration (s). */
+static qboolean R_GXFireReadFires( file_t *f, gc_fire_t *fi )
+{
+	int i;
+
+	for( i = 0; i < fi->n; i++ )
+	{
+		byte st[4] = { 1, 0, 0, 0 };
+
+		if( gEngfuncs.fsapi->Read( f, fi->org[i], 12 ) != 12 )
+			return false;
+		if( fi->ver == 2 && gEngfuncs.fsapi->Read( f, st, 4 ) != 4 )
+			return false;
+		fi->at_load[i] = st[0];
+		fi->attack[i] = (float)st[1] * 0.1f;
+		fi->dur[i] = (float)( st[2] << 8 | st[3] );
+		fi->lit[i] = st[0] ? 0.0f : -1.0f;
+	}
+	return true;
+}
+
+/* The map's StartFire (on) or Extinguish (off) of the fire nearest 'org'
+ * (within 48 units): from now it grows, burns its time and dies down. */
+void GC_FireStart( const float *org, int on )
+{
+	const float now = gp_cl ? (float)gp_cl->time : 0.0f;
+	float best = 48.0f * 48.0f;
+	int i, pick = -1;
+
+	if( !gc_fire_state )
+		R_GXFireLoad();
+	if( gc_fire_state <= 0 || !org )
+		return;
+	for( i = 0; i < gc_fire->n; i++ )
+	{
+		const float dx = gc_fire->org[i][0] - org[0], dy = gc_fire->org[i][1] - org[1], dz = gc_fire->org[i][2] - org[2];
+
+		if( dx * dx + dy * dy + dz * dz < best )
+		{
+			best = dx * dx + dy * dy + dz * dz;
+			pick = i;
+		}
+	}
+	if( pick < 0 )
+		return;
+	if( on && ( gc_fire->lit[pick] < 0.0f || ( gc_fire->dur[pick] > 0.0f && now > gc_fire->lit[pick] + gc_fire->dur[pick] )))
+		gc_fire->lit[pick] = now;
+	else if( !on && gc_fire->lit[pick] >= 0.0f )
+		gc_fire->dur[pick] = Q_max( 0.001f, now - gc_fire->lit[pick] );
+	gEngfuncs.Con_Reportf( "Xash3D GameCube: fire %d %s\n", pick, on ? "lit" : "out" );
+}
 
 static void R_GXFireLoad( void )
 {
@@ -10381,13 +10440,13 @@ static void R_GXFireLoad( void )
 	fi = (gc_fire_t *)GC_MapLoadBufferTailAlloc(
 		Q_max( GC_MapLoadBufferTailHighwater(), GC_MapLoadBufferTailPeak()), 512u + 256u * 256u / 2u );
 	if( fi && gEngfuncs.fsapi->Read( f, &magic, 4 ) == 4 && magic == 0x47436669u
-		&& gEngfuncs.fsapi->Read( f, fi, 12 ) == 12 && fi->ver == 1 && fi->n <= 8 && fi->layers <= 2
+		&& gEngfuncs.fsapi->Read( f, fi, 12 ) == 12 && ( fi->ver == 1 || fi->ver == 2 ) && fi->n <= 8 && fi->layers <= 2
 		&& fi->nseq <= 8 && fi->side == 256 && fi->cell
 		&& gEngfuncs.fsapi->Read( f, fi->layer, fi->layers * 40 ) == (fs_offset_t)( fi->layers * 40 )
 		&& gEngfuncs.fsapi->Read( f, fi->seq, fi->nseq * 4 ) == (fs_offset_t)( fi->nseq * 4 )
-		&& gEngfuncs.fsapi->Read( f, fi->org, fi->n * 12 ) == (fs_offset_t)( fi->n * 12 ))
+		&& R_GXFireReadFires( f, fi ))
 	{
-		at = 16u + fi->layers * 40u + fi->nseq * 4u + fi->n * 12u;
+		at = 16u + fi->layers * 40u + fi->nseq * 4u + fi->n * ( fi->ver == 2 ? 16u : 12u );
 		bytes = (u32)fi->side * fi->side / 2u;
 		gEngfuncs.fsapi->Seek( f, (fs_offset_t)(( at + 31u ) & ~31u ), SEEK_SET );
 		if( gEngfuncs.fsapi->Read( f, (byte *)fi + 512, bytes ) == (fs_offset_t)bytes )
@@ -10455,9 +10514,29 @@ static void R_GXFireDraw( void )
 		const float dx = org[0] - eye[0], dy = org[1] - eye[1], dz = org[2] - eye[2];
 		const float along = dx * forward[0] + dy * forward[1] + dz * forward[2];
 
+		float grow = 1.0f;
+
 		/* Behind the eye, or under about two pixels across. */
 		if( along < -200.0f || along > 12000.0f )
 			continue;
+		/* Not lit yet, or grown, burnt and died down. */
+		if( fi->lit[fn] < 0.0f )
+			continue;
+		{
+			const float age = now - fi->lit[fn], att = fi->attack[fn] > 0.0f ? fi->attack[fn] : 0.001f;
+
+			if( !fi->at_load[fn] || fi->dur[fn] > 0.0f )
+			{
+				if( age < att && !fi->at_load[fn] )
+					grow = age / att;
+				if( fi->dur[fn] > 0.0f && age > fi->dur[fn] )
+					grow = 1.0f - ( age - fi->dur[fn] ) / att;
+			}
+			if( grow <= 0.0f )
+				continue;
+			if( grow > 1.0f )
+				grow = 1.0f;
+		}
 		for( ln = 0; ln < fi->layers; ln++ )
 		{
 			const gc_fire_layer_t *l = &fi->layer[ln];
@@ -10486,7 +10565,7 @@ static void R_GXFireDraw( void )
 					/* A new particle each cycle. */
 					h += (u32)cyc * 2654435761u;
 					h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-					rad = (float)l->rmin + (float)( l->rmax - l->rmin ) * (float)( h & 255u ) * ( 1.0f / 255.0f );
+					rad = ( (float)l->rmin + (float)( l->rmax - l->rmin ) * (float)( h & 255u ) * ( 1.0f / 255.0f )) * grow;
 					ang = (float)(( h >> 8 ) & 1023u ) * ( 6.2831853f / 1024.0f );
 					d = (float)l->spread * (float)(( h >> 18 ) & 63u ) * ( 1.0f / 63.0f );
 					px = org[0] + cosf( ang ) * d;
