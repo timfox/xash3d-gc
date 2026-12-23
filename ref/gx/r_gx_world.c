@@ -12668,6 +12668,19 @@ static void R_GXStudioNoteNdcVert( float x, float y, float z )
  * R_GXPrepareStudioState). */
 #define GC_GX_VIEWMODEL_DEPTH_FAR 0.004f
 
+/* Whether a vertex layout change must first drain the GP: only while a
+ * CapFaces face layout may still be in flight (see R_GXPrepareStudioState),
+ * or always under -gcstudiosync. Also used by the studio display-list path
+ * (r_gx_studiodl.c). */
+qboolean R_GXLayoutDrainNeeded( void )
+{
+	static int always_sync = -1;
+
+	if( always_sync < 0 )
+		always_sync = gEngfuncs.Sys_CheckParm( "-gcstudiosync" ) ? 1 : 0;
+	return always_sync || r_gx_face_mode != GC_GX_FACE_MODE_NONE;
+}
+
 static void R_GXPrepareStudioState( qboolean viewmodel )
 {
 	GXRModeObj *rmode = (GXRModeObj *)GC_GetGxVideoMode();
@@ -12793,14 +12806,8 @@ static void R_GXPrepareStudioState( qboolean viewmodel )
 	 * held the CPU idle while Flipper finished (on hardware, several times
 	 * a frame; Dolphin shows it as ~0 ms). -gcstudiosync drains every time,
 	 * as before, for comparison. */
-	{
-		static int always_sync = -1;
-
-		if( always_sync < 0 )
-			always_sync = gEngfuncs.Sys_CheckParm( "-gcstudiosync" ) ? 1 : 0;
-		if( always_sync || r_gx_face_mode != GC_GX_FACE_MODE_NONE )
-			GX_DrawDone();
-	}
+	if( R_GXLayoutDrainNeeded( ))
+		GX_DrawDone();
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc( GX_VA_POS, GX_DIRECT );
 	GX_SetVtxDesc( GX_VA_CLR0, GX_DIRECT );

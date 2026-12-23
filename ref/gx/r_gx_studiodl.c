@@ -73,6 +73,14 @@ static gc_sd_dir_t gc_sd_dir[GC_SD_MAX_ENTRIES];
 static u32 gc_sd_aram;
 static byte *gc_sd_bounce;
 static u32 gc_sd_bounce_size;
+/* Directory entry the bounce holds now (-1: none), and whether display lists
+ * read from it may still be queued for the GP. The GP reads a list and its
+ * position array from RAM when it reaches the call in the FIFO, after the CPU
+ * has moved on, so the bounce may only be refilled once those draws are done.
+ * The same model drawn again (a row of identical props, a squad of one
+ * class) reuses it with no fetch and no wait. */
+static int gc_sd_bounce_entry = -1;
+static qboolean gc_sd_bounce_queued;
 static size_t gc_sd_spill_mark;
 static unsigned gc_sd_spill_gen;
 static int gc_sd_draws;
@@ -157,6 +165,8 @@ static void R_GXStudioDLLoad( const char *map )
 	gc_sd_aram = 0;
 	gc_sd_bounce = NULL;
 	gc_sd_bounce_size = 0;
+	gc_sd_bounce_entry = -1;
+	gc_sd_bounce_queued = false;
 	gc_sd_draws = 0;
 	gc_sd_misses = 0;
 	memset( &gc_sd_hdr, 0, sizeof( gc_sd_hdr ));
@@ -287,9 +297,15 @@ static int R_GXStudioDLFind( unsigned name_hash, int body, int skin )
 	return soft;
 }
 
+qboolean R_GXLayoutDrainNeeded( void );
+
 static void R_GXStudioDLSetupVtx( void )
 {
-	GX_DrawDone();
+	/* The descriptor writes below go through the FIFO behind earlier draws;
+	 * the bounce is protected where it is refilled (R_GXStudioDLTryDraw).
+	 * Drain only behind a CapFaces layout, as R_GXPrepareStudioState does. */
+	if( R_GXLayoutDrainNeeded( ))
+		GX_DrawDone();
 	GX_ClearVtxDesc();
 	GX_SetVtxDesc( GX_VA_POS, GX_INDEX16 );
 	GX_SetVtxDesc( GX_VA_CLR0, GX_DIRECT );
@@ -361,8 +377,20 @@ qboolean R_GXStudioDLTryDraw( cl_entity_t *e, model_t *mod )
 	bytes = gc_sd_dir[idx].bytes;
 	if( bytes == 0 || bytes > gc_sd_bounce_size )
 		return false;
-	if( !R_GXStudioDLFetch( gc_sd_dir[idx].ofs, gc_sd_bounce, bytes ))
-		return false;
+	if( idx != gc_sd_bounce_entry )
+	{
+		/* Refilling the bounce under lists still in the FIFO drew another
+		 * model's batches with this one's positions (or the reverse). */
+		if( gc_sd_bounce_queued )
+		{
+			GX_DrawDone();
+			gc_sd_bounce_queued = false;
+		}
+		gc_sd_bounce_entry = -1;
+		if( !R_GXStudioDLFetch( gc_sd_dir[idx].ofs, gc_sd_bounce, bytes ))
+			return false;
+		gc_sd_bounce_entry = idx;
+	}
 	entry = gc_sd_bounce;
 	n_pos = *(const u16 *)( entry + 0 );
 	n_batches = *(const u16 *)( entry + 2 );
@@ -419,6 +447,7 @@ qboolean R_GXStudioDLTryDraw( cl_entity_t *e, model_t *mod )
 		R_GXStudioDLAlphaTest( ( batch->flags & STUDIO_NF_MASKED_SD ) != 0 );
 		R_GXStudioBindTexnum( (unsigned)texnum );
 		GX_CallDispList( entry + batch->dl_ofs, batch->dl_bytes );
+		gc_sd_bounce_queued = true;
 	}
 
 	R_GXStudioEnd();
