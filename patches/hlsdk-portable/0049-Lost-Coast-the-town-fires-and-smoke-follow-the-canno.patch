@@ -1,0 +1,202 @@
+From dba7cab1aae6813a90173748846076325327eccd Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Wed, 23 Dec 2026 12:59:22 -0800
+Subject: [PATCH] Lost Coast: the town fires and smoke follow the cannon's
+ shots
+
+Each cannon shot fires its point_template's OnEntitySpawned, as the
+map's ForceSpawn does: the canister's smoke stack turns on and, 5 s
+later, its env_fire starts. env_fire is an lc_fx of kind fire; StartFire
+and Extinguish call the renderer (GC_FireStart), which draws the retail
+flames and knows each fire's attack and burn time.
+
+Smoke fixes: stack origins go as whole units (WRITE_COORD stops at 4096,
+and the town's stacks are near y 9000, so they drew far off), and the
+puff alpha is C_SmokeStack's (a cosine in and out, squared past half its
+life). Probe switches: lcfiretest (every cannon shot at 15 s),
+lcsmokewhite (white stacks, to find them in a shot).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cl_dll/lc_smoke.cpp     | 19 +++++++-----
+ dlls/lostcoast_npcs.cpp | 68 +++++++++++++++++++++++++++++++++++++----
+ 2 files changed, 74 insertions(+), 13 deletions(-)
+
+diff --git a/cl_dll/lc_smoke.cpp b/cl_dll/lc_smoke.cpp
+index a0206ca5..7f699093 100644
+--- a/cl_dll/lc_smoke.cpp
++++ b/cl_dll/lc_smoke.cpp
+@@ -6,8 +6,9 @@ LCSmoke) when it starts or stops emitting. The puffs are not kept: puff k
+ of a stack is born at k / Rate seconds and lives JetLength / Speed, so the
+ ones alive are worked out each frame, and where each one is follows from a
+ hash of k (its start in the BaseSpread disc, its drift of SpreadSpeed).
+-They grow from StartSize to EndSize, fade in and out, are tinted by the
+-stack's rendercolor and renderamt, turn about the stack's axis at twist
++They grow from StartSize to EndSize, fade in and out as C_SmokeStack does,
++are the stack's rendercolor (the map gives these stacks no
++env_particlelight, so that is their whole colour) at renderamt, turn about the stack's axis at twist
+ degrees a second, and are drawn with the stack's own material (its DX7
+ fallback, baked as sprites/lc_smokestack.spr).
+ */
+@@ -58,9 +59,9 @@ static int __MsgFunc_LCSmoke( const char *pszName, int iSize, void *pbuf )
+ 	int id = READ_BYTE();
+ 	int on = READ_BYTE();
+ 	float org[3];
+-	org[0] = READ_COORD();
+-	org[1] = READ_COORD();
+-	org[2] = READ_COORD();
++	org[0] = READ_SHORT();	// (whole units: the town's stacks are past WRITE_COORD's 4096)
++	org[1] = READ_SHORT();
++	org[2] = READ_SHORT();
+ 	float rate = READ_SHORT() / 10.0f;
+ 	float speed = READ_SHORT(), sspeed = READ_SHORT(), bspread = READ_SHORT();
+ 	float ssize = READ_SHORT(), esize = READ_SHORT(), jet = READ_SHORT();
+@@ -172,8 +173,12 @@ void LC_SmokeDraw( void )
+ 			float z = s->speed * age;
+ 			float o[3] = { s->org[0] + x, s->org[1] + y, s->org[2] + z };
+ 			float half = 0.5f * ( s->startsize + ( s->endsize - s->startsize ) * f );
+-			// in over the first tenth, out over the rest
+-			float alpha = s->col[3] * ( f < 0.1f ? f / 0.1f : ( 1.0f - f ) / 0.9f );
++			// C_SmokeStack::RenderParticles: a cosine in and out, squared
++			// past half its life so it thins out for longer
++			float alpha = cosf( -3.14159265f + f * 6.2831853f ) * 0.5f + 0.5f;
++			if( f > 0.5f )
++				alpha *= alpha;
++			alpha *= s->col[3];
+ 			if( lc_drawn >= LC_SMOKE_FRAMEPUFFS )
+ 				break;
+ 			lc_drawn++;
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 4ea7d9ec..4d9eab77 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -286,6 +286,8 @@ void CLCSeagull::GullThink( void )
+ static void LC_IOFire( const char *name, const char *output, int nth = 0, CBaseEntity *act = NULL );
+ static void LC_PoisonTick( void );
+ extern int gmsgLCSmoke;	// (player.cpp: Lost Coast env_smokestack)
++// the renderer's env_fire flames (ref/gx r_gx_world.c)
++extern "C" void GC_FireStart( const float *org, int on ) __attribute__(( weak ));
+ 
+ //=========================================================
+ // monster_lc_fisherman: npc_fisherman. The map's own logic,
+@@ -1972,6 +1974,11 @@ void CLCCannon::Fire( int shot )
+ 		GC_CanisterLaunch( &m_shot[shot][0], &m_shot[shot][3], m_shot[shot][6], m_shot[shot][7], m_shot[shot][8], m_shot[shot][9] );
+ #endif
+ 	ALERT( at_console, "Lost Coast: cannon fires canister %d\n", shot + 1 );
++	// the shot's point_template spawned: its OnEntitySpawned turns on the
++	// canister's smoke stack and, 5 s later, starts its fire in the town
++	char tmpl[32];
++	sprintf( tmpl, "cannister_%d_template", shot + 1 );
++	LC_IOFire( tmpl, "onentityspawned" );
+ }
+ 
+ void CLCCannon::CannonThink( void )
+@@ -3435,6 +3442,35 @@ void CLCIO::IOThink( void )
+ 			Input( Find( "doors_monastery_left" ), "close", "" );
+ 		}
+ 	}
++	// the town fire probe (boot switch lcfiretest): every cannon shot at
++	// 15 s; each canister template's
++	// OnEntitySpawned turns its smoke on and, 5 s later, StartFire
++	if( LC_BootSwitch( "lcfiretest" ))
++	{
++		static BOOL s_fired, s_placed;
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++		if( pl && !s_placed && gpGlobals->time >= 2.0f )
++		{
++			s_placed = TRUE;
++			pl->pev->velocity = g_vecZero;
++			UTIL_SetOrigin( pl->pev, Vector( 1650, 3700, 2740 ));
++			pl->pev->angles = pl->pev->v_angle = Vector( 15, 113, 0 );
++			pl->pev->fixangle = 1;
++		}
++		if( !s_fired && gpGlobals->time >= 15.0f )
++		{
++			char name[32];
++
++			CBaseEntity *gun = UTIL_FindEntityByClassname( NULL, "lc_cannon" );
++
++			s_fired = TRUE;
++			(void)name;
++			for( int i = 0; gun && i < LC_CANNON_SHOTS; i++ )
++				( (CLCCannon *)gun )->Fire( i );
++			ALERT( at_console, "Lost Coast: fire probe fires every cannon shot\n" );
++		}
++	}
+ 	// the smoke probe (boot switch lcsmoketest): the gun's bolt smoke and
+ 	// the town's canister columns on at 15 s
+ 	if( LC_BootSwitch( "lcsmoketest" ))
+@@ -3473,7 +3509,7 @@ void CLCIO::IOThink( void )
+ 			{
+ 				MESSAGE_BEGIN( MSG_ALL, gmsgLCSmoke );
+ 					WRITE_BYTE( 250 ); WRITE_BYTE( 1 );
+-					WRITE_COORD( 1594 ); WRITE_COORD( 3783 ); WRITE_COORD( 2760 );
++					WRITE_SHORT( 1594 ); WRITE_SHORT( 3783 ); WRITE_SHORT( 2760 );
+ 					WRITE_SHORT( 200 ); WRITE_SHORT( 30 ); WRITE_SHORT( 15 ); WRITE_SHORT( 20 );	// rate x10, speed, spreadspeed, basespread
+ 					WRITE_SHORT( 20 ); WRITE_SHORT( 30 ); WRITE_SHORT( 180 );
+ 					WRITE_BYTE( 0 ); WRITE_BYTE( 0 ); WRITE_BYTE( 0 ); WRITE_BYTE( 80 );	// (smoke_gunbolt's own)
+@@ -4282,7 +4318,7 @@ public:
+ 	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+ 	BOOL Input( const char *in, const char *par );
+ private:
+-	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND, LCFX_LIGHT, LCFX_SMOKE };
++	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND, LCFX_LIGHT, LCFX_SMOKE, LCFX_FIRE };
+ 	void EXPORT LightThink( void );
+ 	void EXPORT SmokeThink( void );
+ 	char	m_szStyle[64];
+@@ -4299,7 +4335,8 @@ void CLCFx::KeyValue( KeyValueData *pkvd )
+ 		m_iKind = !strcmp( pkvd->szValue, "shake" ) ? LCFX_SHAKE : !strcmp( pkvd->szValue, "spark" ) ? LCFX_SPARK
+ 			: !strcmp( pkvd->szValue, "sound" ) ? LCFX_SOUND : !strcmp( pkvd->szValue, "fade" ) ? LCFX_FADE
+ 			: !strcmp( pkvd->szValue, "command" ) ? LCFX_COMMAND : !strcmp( pkvd->szValue, "light" ) ? LCFX_LIGHT
+-			: !strcmp( pkvd->szValue, "smoke" ) ? LCFX_SMOKE : LCFX_EXPLODE;
++			: !strcmp( pkvd->szValue, "smoke" ) ? LCFX_SMOKE
++			: !strcmp( pkvd->szValue, "fire" ) ? LCFX_FIRE : LCFX_EXPLODE;
+ 	else if( FStrEq( pkvd->szKeyName, "lc_style" ))
+ 	{
+ 		strncpy( m_szStyle, pkvd->szValue, sizeof( m_szStyle ) - 1 );
+@@ -4379,12 +4416,17 @@ void CLCFx::SmokeThink( void )
+ 		return;
+ 	}
+ 	sscanf( m_szStyle, "%f %f %f %f %f %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11] );
++	// (probe switch lcsmokewhite: white stacks, to find them in a shot)
++	if( LC_BootSwitch( "lcsmokewhite" ))
++		v[7] = v[8] = v[9] = v[10] = 255;
+ 	MESSAGE_BEGIN( MSG_ALL, gmsgLCSmoke );
+ 		WRITE_BYTE( entindex() & 0xff );
+ 		WRITE_BYTE( m_bGlobal ? 1 : 0 );
+-		WRITE_COORD( pev->origin.x );
+-		WRITE_COORD( pev->origin.y );
+-		WRITE_COORD( pev->origin.z );
++		// (whole units: WRITE_COORD stops at 4096, and the town's stacks
++		// are near y 9000)
++		WRITE_SHORT( (int)pev->origin.x );
++		WRITE_SHORT( (int)pev->origin.y );
++		WRITE_SHORT( (int)pev->origin.z );
+ 		WRITE_SHORT( (int)( v[0] * 10.0f ));	// rate, tenths a second
+ 		for( int i = 1; i < 7; i++ )
+ 			WRITE_SHORT( (int)v[i] );	// speed spreadspeed basespread startsize endsize jetlength
+@@ -4398,6 +4440,20 @@ void CLCFx::SmokeThink( void )
+ 
+ BOOL CLCFx::Input( const char *in, const char *par )
+ {
++	if( m_iKind == LCFX_FIRE )
++	{
++		// env_fire: the renderer draws the flames (media/fi_<map>.gcf) and
++		// knows each one's attack and burn time; the map's StartFire lights
++		// it, Extinguish puts it out
++		BOOL on = !strcmp( in, "startfire" ) || !strcmp( in, "enable" );
++
++		if( !on && strcmp( in, "extinguish" ) && strcmp( in, "extinguishtemporary" ) && strcmp( in, "disable" ))
++			return FALSE;
++		if( GC_FireStart )
++			GC_FireStart( pev->origin, on );
++		ALERT( at_console, "Lost Coast: %s %s\n", STRING( pev->targetname ), on ? "starts burning" : "goes out" );
++		return TRUE;
++	}
+ 	if( m_iKind == LCFX_SMOKE )
+ 	{
+ 		if( !strcmp( in, "turnon" ))
+-- 
+2.53.0
+

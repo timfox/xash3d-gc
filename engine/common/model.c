@@ -989,6 +989,8 @@ static qboolean Mod_GCStudioNameAllowed( const char *name, qboolean *is_viewmode
 		"jp-inf",
 		/* Lost Coast characters baked to studio v10 (models/lc/, monster_generic). */
 		"fisherman", "combine_soldier", "combine_super_soldier", "seagull",
+		/* Lost Coast poison headcrabs (the rear canisters). */
+		"headcrabblack",
 		NULL
 	};
 	static const char *views[] = {
