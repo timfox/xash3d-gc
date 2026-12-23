@@ -1,0 +1,454 @@
+From 276a3947a13912cb14864039674399ec900717b8 Mon Sep 17 00:00:00 2001
+From: timfox <timfox@outlook.com>
+Date: Wed, 23 Dec 2026 12:28:18 -0800
+Subject: [PATCH] Lost Coast: env_smokestack smoke, drawn by the client
+
+The map's smoke stacks (the gun bolt's black smoke when the cannon jams,
+the six canister columns in town) become lc_fx smoke: the server sends a
+stack's numbers when it turns on or off (message LCSmoke) and the client
+works out the live puffs each frame from Rate, Speed, SpreadSpeed,
+BaseSpread, StartSize, EndSize, JetLength, rendercolor, renderamt and
+twist, with no temp entities. Each puff is a soft disc (vertex alpha
+falloff: GameCube textures carry only a mask), drawn with the stack's
+material sprite. Probe switch lcsmoketest turns them on at 15 s;
+lcsmokeeye adds a copy of the gun bolt's stack in the courtyard view.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cl_dll/hud.cpp          |   5 +
+ cl_dll/lc_smoke.cpp     | 205 ++++++++++++++++++++++++++++++++++++++++
+ cl_dll/tri.cpp          |   3 +
+ dlls/lostcoast_npcs.cpp | 105 +++++++++++++++++++-
+ dlls/player.cpp         |   2 +
+ 5 files changed, 318 insertions(+), 2 deletions(-)
+ create mode 100644 cl_dll/lc_smoke.cpp
+
+diff --git a/cl_dll/hud.cpp b/cl_dll/hud.cpp
+index 5b116f73..a70db632 100644
+--- a/cl_dll/hud.cpp
++++ b/cl_dll/hud.cpp
+@@ -387,8 +387,12 @@ int __MsgFunc_AllowSpec( const char *pszName, int iSize, void *pbuf )
+ }
+  
+ // This is called every time the DLL is loaded
++void LC_SmokeInit( void );
++void LC_SmokeReset( void );
++
+ void CHud::Init( void )
+ {
++	LC_SmokeInit();	// Lost Coast env_smokestack (lc_smoke.cpp)
+ #ifdef __GAMECUBE__
+ 	// Check for emergency -nohud mode or low visual quality
+ 	const int quality = GC_HudQuality();
+@@ -665,6 +669,7 @@ int CHud::GetSpriteIndex( const char *SpriteName )
+ 
+ void CHud::VidInit( void )
+ {
++	LC_SmokeReset();	// (a new map: no stacks yet)
+ #ifdef __GAMECUBE__
+ 	if( GC_HudQuality() == 0 )
+ 	{
+diff --git a/cl_dll/lc_smoke.cpp b/cl_dll/lc_smoke.cpp
+new file mode 100644
+index 00000000..a0206ca5
+--- /dev/null
++++ b/cl_dll/lc_smoke.cpp
+@@ -0,0 +1,205 @@
++/*
++lc_smoke.cpp - Lost Coast env_smokestack puffs, drawn by the client
++
++The server sends a stack's numbers (dlls/lostcoast_npcs.cpp, message
++LCSmoke) when it starts or stops emitting. The puffs are not kept: puff k
++of a stack is born at k / Rate seconds and lives JetLength / Speed, so the
++ones alive are worked out each frame, and where each one is follows from a
++hash of k (its start in the BaseSpread disc, its drift of SpreadSpeed).
++They grow from StartSize to EndSize, fade in and out, are tinted by the
++stack's rendercolor and renderamt, turn about the stack's axis at twist
++degrees a second, and are drawn with the stack's own material (its DX7
++fallback, baked as sprites/lc_smokestack.spr).
++*/
++#include "hud.h"
++#include "cl_util.h"
++#include "parsemsg.h"
++#include "const.h"
++#include "com_model.h"
++#include "triangleapi.h"
++#include "r_efx.h"
++#include <math.h>
++#include <string.h>
++
++#define LC_SMOKE_STACKS	16
++#define LC_SMOKE_MAXPUFFS	160	// a stack's live puffs at most (Rate * life)
++#define LC_SMOKE_FRAMEPUFFS	240	// all stacks' puffs drawn in a frame at most
++#define LC_SMOKE_RIM	6	// a puff is a disc of this many triangles
++
++static float lc_rim[LC_SMOKE_RIM][2];
++
++typedef struct
++{
++	int	id;
++	float	org[3];
++	float	rate, speed, spreadspeed, basespread, startsize, endsize, life;
++	float	col[4];
++	float	twist;
++	float	on, off;	// emitting from on until off (off < 0: still on)
++} lc_stack_t;
++
++static lc_stack_t lc_stacks[LC_SMOKE_STACKS];
++static int lc_nstacks;
++static HSPRITE lc_smoke_spr;
++
++static float LC_Hash( int k, int salt )
++{
++	unsigned h = (unsigned)k * 2654435761u ^ (unsigned)salt * 40503u;
++
++	h ^= h >> 13;
++	h *= 0x5bd1e995u;
++	h ^= h >> 15;
++	return ( h & 0xffffu ) / 65535.0f;	// 0..1
++}
++
++static int __MsgFunc_LCSmoke( const char *pszName, int iSize, void *pbuf )
++{
++	BEGIN_READ( pbuf, iSize );
++	int id = READ_BYTE();
++	int on = READ_BYTE();
++	float org[3];
++	org[0] = READ_COORD();
++	org[1] = READ_COORD();
++	org[2] = READ_COORD();
++	float rate = READ_SHORT() / 10.0f;
++	float speed = READ_SHORT(), sspeed = READ_SHORT(), bspread = READ_SHORT();
++	float ssize = READ_SHORT(), esize = READ_SHORT(), jet = READ_SHORT();
++	float col[4];
++	for( int i = 0; i < 4; i++ )
++		col[i] = READ_BYTE() / 255.0f;
++	float twist = READ_SHORT();
++	float now = gEngfuncs.GetClientTime();
++	lc_stack_t *s = NULL;
++
++	for( int i = 0; i < lc_nstacks; i++ )
++		if( lc_stacks[i].id == id )
++			s = &lc_stacks[i];
++	if( !s )
++	{
++		if( lc_nstacks >= LC_SMOKE_STACKS || !on )
++			return 1;
++		s = &lc_stacks[lc_nstacks++];
++		memset( s, 0, sizeof( *s ));
++		s->id = id;
++		s->off = 0;
++	}
++	memcpy( s->org, org, sizeof( org ));
++	s->rate = rate > 0.01f ? rate : 0.01f;
++	s->speed = speed > 1.0f ? speed : 1.0f;
++	s->spreadspeed = sspeed;
++	s->basespread = bspread;
++	s->startsize = ssize;
++	s->endsize = esize;
++	s->life = jet / s->speed;
++	// (the client draws a stack's puffs alive at once: keep it to the cap)
++	if( s->life * s->rate > LC_SMOKE_MAXPUFFS )
++		s->life = LC_SMOKE_MAXPUFFS / s->rate;
++	memcpy( s->col, col, sizeof( col ));
++	s->twist = twist;
++	if( on && s->off >= 0 )
++	{
++		// (a stack that was on carries on; one that stopped starts again)
++		if( s->off <= now || s->on == 0 )
++			s->on = now;
++		s->off = -1.0f;
++	}
++	else if( !on && s->off < 0 )
++		s->off = now;
++	gEngfuncs.Con_DPrintf( "Lost Coast: smoke stack %d %s (%g a second, %g s life)\n", id, on ? "on" : "off", s->rate, s->life );
++	return 1;
++}
++
++void LC_SmokeReset( void )
++{
++	lc_nstacks = 0;
++	lc_smoke_spr = 0;	// (sprites are loaded again with each map)
++}
++
++void LC_SmokeInit( void )
++{
++	LC_SmokeReset();
++	HOOK_MESSAGE( LCSmoke );
++}
++
++void LC_SmokeDraw( void )
++{
++	float now = gEngfuncs.GetClientTime();
++	vec3_t fwd, right, up, view;
++	struct model_s *spr;
++
++	if( !lc_nstacks )
++		return;
++	if( !lc_smoke_spr )
++		lc_smoke_spr = SPR_Load( "sprites/lc_smokestack.spr" );
++	spr = lc_smoke_spr ? (struct model_s *)gEngfuncs.GetSpritePointer( lc_smoke_spr ) : NULL;
++	if( !spr || !gEngfuncs.pTriAPI->SpriteTexture( spr, 0 ))
++		return;
++	gEngfuncs.GetViewAngles( (float *)view );
++	if( lc_rim[0][0] == 0.0f )
++		for( int e = 0; e < LC_SMOKE_RIM; e++ )
++		{
++			lc_rim[e][0] = cosf( e * 6.2832f / LC_SMOKE_RIM );
++			lc_rim[e][1] = sinf( e * 6.2832f / LC_SMOKE_RIM );
++		}
++	AngleVectors( view, fwd, right, up );
++	gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
++	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
++	int lc_drawn = 0;
++	gEngfuncs.pTriAPI->Begin( TRI_TRIANGLES );
++	for( int i = 0; i < lc_nstacks; i++ )
++	{
++		lc_stack_t *s = &lc_stacks[i];
++		float end = s->off < 0 ? now : s->off;
++		float from = now - s->life > s->on ? now - s->life : s->on;
++		int k0 = (int)ceilf( from * s->rate ), k1 = (int)floorf( end * s->rate );
++
++		if( k1 < k0 )
++			continue;
++		if( k1 - k0 >= LC_SMOKE_MAXPUFFS )
++			k0 = k1 - LC_SMOKE_MAXPUFFS + 1;
++		for( int k = k0; k <= k1; k++ )
++		{
++			float age = now - k / s->rate, f = age / s->life;
++
++			if( f < 0.0f || f > 1.0f )
++				continue;
++			// where: a start in the base disc, the rise, a drift
++			float a0 = LC_Hash( k, 1 ) * 6.2832f, r0 = sqrtf( LC_Hash( k, 2 )) * s->basespread;
++			float a1 = LC_Hash( k, 3 ) * 6.2832f, d1 = LC_Hash( k, 4 ) * s->spreadspeed;
++			float tw = s->twist * age * 0.01745f;
++			float x = cosf( a0 + tw ) * r0 + cosf( a1 ) * d1 * age;
++			float y = sinf( a0 + tw ) * r0 + sinf( a1 ) * d1 * age;
++			float z = s->speed * age;
++			float o[3] = { s->org[0] + x, s->org[1] + y, s->org[2] + z };
++			float half = 0.5f * ( s->startsize + ( s->endsize - s->startsize ) * f );
++			// in over the first tenth, out over the rest
++			float alpha = s->col[3] * ( f < 0.1f ? f / 0.1f : ( 1.0f - f ) / 0.9f );
++			if( lc_drawn >= LC_SMOKE_FRAMEPUFFS )
++				break;
++			lc_drawn++;
++			// A soft disc: full at the middle, none at the rim. The GameCube
++			// textures carry no alpha ramp (only a mask), so the puff's falloff
++			// rides in the vertex alpha; the colour is the material's
++			// (sprite grey) times the stack's rendercolor.
++			for( int e = 0; e < LC_SMOKE_RIM; e++ )
++			{
++				const float *c0 = lc_rim[e], *c1 = lc_rim[( e + 1 ) % LC_SMOKE_RIM];
++
++				gEngfuncs.pTriAPI->Color4f( s->col[0], s->col[1], s->col[2], alpha );
++				gEngfuncs.pTriAPI->TexCoord2f( 0.5f, 0.5f );
++				gEngfuncs.pTriAPI->Vertex3f( o[0], o[1], o[2] );
++				gEngfuncs.pTriAPI->Color4f( s->col[0], s->col[1], s->col[2], 0.0f );
++				gEngfuncs.pTriAPI->TexCoord2f( 0.5f + 0.5f * c0[0], 0.5f - 0.5f * c0[1] );
++				gEngfuncs.pTriAPI->Vertex3f( o[0] + ( right[0] * c0[0] + up[0] * c0[1] ) * half,
++					o[1] + ( right[1] * c0[0] + up[1] * c0[1] ) * half,
++					o[2] + ( right[2] * c0[0] + up[2] * c0[1] ) * half );
++				gEngfuncs.pTriAPI->TexCoord2f( 0.5f + 0.5f * c1[0], 0.5f - 0.5f * c1[1] );
++				gEngfuncs.pTriAPI->Vertex3f( o[0] + ( right[0] * c1[0] + up[0] * c1[1] ) * half,
++					o[1] + ( right[1] * c1[0] + up[1] * c1[1] ) * half,
++					o[2] + ( right[2] * c1[0] + up[2] * c1[1] ) * half );
++			}
++		}
++	}
++	gEngfuncs.pTriAPI->End();
++	gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
++}
+diff --git a/cl_dll/tri.cpp b/cl_dll/tri.cpp
+index 0088daf3..7e3e2954 100644
+--- a/cl_dll/tri.cpp
++++ b/cl_dll/tri.cpp
+@@ -108,8 +108,11 @@ HUD_DrawTransparentTriangles
+ Render any triangles with transparent rendermode needs here
+ =================
+ */
++void LC_SmokeDraw( void );
++
+ void DLLEXPORT HUD_DrawTransparentTriangles( void )
+ {
++	LC_SmokeDraw();	// Lost Coast env_smokestack (lc_smoke.cpp)
+ #if TEST_IT
+ //	Draw_Triangles();
+ #endif
+diff --git a/dlls/lostcoast_npcs.cpp b/dlls/lostcoast_npcs.cpp
+index 1d3367aa..4ea7d9ec 100644
+--- a/dlls/lostcoast_npcs.cpp
++++ b/dlls/lostcoast_npcs.cpp
+@@ -285,6 +285,7 @@ void CLCSeagull::GullThink( void )
+ 
+ static void LC_IOFire( const char *name, const char *output, int nth = 0, CBaseEntity *act = NULL );
+ static void LC_PoisonTick( void );
++extern int gmsgLCSmoke;	// (player.cpp: Lost Coast env_smokestack)
+ 
+ //=========================================================
+ // monster_lc_fisherman: npc_fisherman. The map's own logic,
+@@ -3434,6 +3435,53 @@ void CLCIO::IOThink( void )
+ 			Input( Find( "doors_monastery_left" ), "close", "" );
+ 		}
+ 	}
++	// the smoke probe (boot switch lcsmoketest): the gun's bolt smoke and
++	// the town's canister columns on at 15 s
++	if( LC_BootSwitch( "lcsmoketest" ))
++	{
++		static BOOL s_smoke, s_placed;
++		CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++
++		// (the player put in the courtyard first: the boot spawn falls into
++		// the death trigger before the stacks are on)
++		if( pl && !s_placed && gpGlobals->time >= 2.0f )
++		{
++			s_placed = TRUE;
++			pl->pev->velocity = g_vecZero;
++			UTIL_SetOrigin( pl->pev, Vector( 1650, 3700, 2740 ));
++			// (looking toward the gun room, as the probe's camera does: the
++			// puffs face the player's view)
++			pl->pev->angles = pl->pev->v_angle = Vector( 0, 180, 0 );
++			pl->pev->fixangle = 1;
++		}
++		if( !s_smoke && gpGlobals->time >= 15.0f )
++		{
++			static const char *names[] = { "smoke_gunbolt", "smoke_canister1", "smoke_canister2", "smoke_canister3",
++				"smoke_canister4", "smoke_canister5", "smoke_canister6" };
++			s_smoke = TRUE;
++			for( int i = 0; i < 7; i++ )
++			{
++				CBaseEntity *e = UTIL_FindEntityByTargetname( NULL, names[i] );
++
++				if( e )
++					LC_GameInput( e, "turnon", "" );
++			}
++			ALERT( at_console, "Lost Coast: smoke probe turns the stacks on\n" );
++			// and a copy of smoke_gunbolt (its numbers) in view of the
++			// courtyard camera: the gun room has no open spot for a camera
++			if( LC_BootSwitch( "lcsmokeeye" ))
++			{
++				MESSAGE_BEGIN( MSG_ALL, gmsgLCSmoke );
++					WRITE_BYTE( 250 ); WRITE_BYTE( 1 );
++					WRITE_COORD( 1594 ); WRITE_COORD( 3783 ); WRITE_COORD( 2760 );
++					WRITE_SHORT( 200 ); WRITE_SHORT( 30 ); WRITE_SHORT( 15 ); WRITE_SHORT( 20 );	// rate x10, speed, spreadspeed, basespread
++					WRITE_SHORT( 20 ); WRITE_SHORT( 30 ); WRITE_SHORT( 180 );
++					WRITE_BYTE( 0 ); WRITE_BYTE( 0 ); WRITE_BYTE( 0 ); WRITE_BYTE( 80 );	// (smoke_gunbolt's own)
++					WRITE_SHORT( 0 );
++				MESSAGE_END();
++			}
++		}
++	}
+ 	// the ending probe (boot switch lcoutrotest): the player taken through
+ 	// the map's own triggers of the end in turn: the one that takes the
+ 	// fisherman from the gate, trigger_rear (his maker by the gate), the
+@@ -4221,6 +4269,12 @@ public:
+ 			SetThink( &CLCFx::LightThink );
+ 			pev->nextthink = gpGlobals->time + 1.0f;
+ 		}
++		if( m_iKind == LCFX_SMOKE && m_bGlobal )
++		{
++			// (InitialState on: the client hears of it once it is in)
++			SetThink( &CLCFx::SmokeThink );
++			pev->nextthink = gpGlobals->time + 1.0f;
++		}
+ 	}
+ 	void Precache( void ) { if( m_iKind == LCFX_SOUND && m_szWav[0] ) PRECACHE_SOUND( m_szWav ); }
+ 	void EXPORT SparkThink( void );
+@@ -4228,8 +4282,9 @@ public:
+ 	int ObjectCaps( void ) { return FCAP_DONT_SAVE; }
+ 	BOOL Input( const char *in, const char *par );
+ private:
+-	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND, LCFX_LIGHT };
++	enum { LCFX_EXPLODE, LCFX_SHAKE, LCFX_SPARK, LCFX_SOUND, LCFX_FADE, LCFX_COMMAND, LCFX_LIGHT, LCFX_SMOKE };
+ 	void EXPORT LightThink( void );
++	void EXPORT SmokeThink( void );
+ 	char	m_szStyle[64];
+ 	int	m_iKind;
+ 	BOOL	m_bGlobal;
+@@ -4243,7 +4298,8 @@ void CLCFx::KeyValue( KeyValueData *pkvd )
+ 	if( FStrEq( pkvd->szKeyName, "lc_kind" ))
+ 		m_iKind = !strcmp( pkvd->szValue, "shake" ) ? LCFX_SHAKE : !strcmp( pkvd->szValue, "spark" ) ? LCFX_SPARK
+ 			: !strcmp( pkvd->szValue, "sound" ) ? LCFX_SOUND : !strcmp( pkvd->szValue, "fade" ) ? LCFX_FADE
+-			: !strcmp( pkvd->szValue, "command" ) ? LCFX_COMMAND : !strcmp( pkvd->szValue, "light" ) ? LCFX_LIGHT : LCFX_EXPLODE;
++			: !strcmp( pkvd->szValue, "command" ) ? LCFX_COMMAND : !strcmp( pkvd->szValue, "light" ) ? LCFX_LIGHT
++			: !strcmp( pkvd->szValue, "smoke" ) ? LCFX_SMOKE : LCFX_EXPLODE;
+ 	else if( FStrEq( pkvd->szKeyName, "lc_style" ))
+ 	{
+ 		strncpy( m_szStyle, pkvd->szValue, sizeof( m_szStyle ) - 1 );
+@@ -4309,8 +4365,53 @@ void CLCFx::LightThink( void )
+ 	MESSAGE_END();
+ }
+ 
++// env_smokestack: the client draws the puffs (cl_dll lc_smoke.cpp); the
++// server tells it the stack's numbers and whether it emits, once a player
++// is in to hear it
++void CLCFx::SmokeThink( void )
++{
++	CBaseEntity *pl = UTIL_PlayerByIndex( 1 );
++	float v[12] = { 20, 30, 15, 20, 20, 30, 180, 255, 255, 255, 255, 0 };
++
++	if( !pl || !gmsgLCSmoke )
++	{
++		pev->nextthink = gpGlobals->time + 0.5f;
++		return;
++	}
++	sscanf( m_szStyle, "%f %f %f %f %f %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11] );
++	MESSAGE_BEGIN( MSG_ALL, gmsgLCSmoke );
++		WRITE_BYTE( entindex() & 0xff );
++		WRITE_BYTE( m_bGlobal ? 1 : 0 );
++		WRITE_COORD( pev->origin.x );
++		WRITE_COORD( pev->origin.y );
++		WRITE_COORD( pev->origin.z );
++		WRITE_SHORT( (int)( v[0] * 10.0f ));	// rate, tenths a second
++		for( int i = 1; i < 7; i++ )
++			WRITE_SHORT( (int)v[i] );	// speed spreadspeed basespread startsize endsize jetlength
++		for( int i = 7; i < 11; i++ )
++			WRITE_BYTE( (int)v[i] );	// r g b alpha
++		WRITE_SHORT( (int)v[11] );	// twist, degrees a second
++	MESSAGE_END();
++	ALERT( at_console, "Lost Coast: %s smoke %s\n", STRING( pev->targetname ), m_bGlobal ? "on" : "off" );
++	SetThink( NULL );
++}
++
+ BOOL CLCFx::Input( const char *in, const char *par )
+ {
++	if( m_iKind == LCFX_SMOKE )
++	{
++		if( !strcmp( in, "turnon" ))
++			m_bGlobal = TRUE;
++		else if( !strcmp( in, "turnoff" ))
++			m_bGlobal = FALSE;
++		else if( !strcmp( in, "toggle" ))
++			m_bGlobal = !m_bGlobal;
++		else
++			return FALSE;
++		SetThink( &CLCFx::SmokeThink );
++		pev->nextthink = gpGlobals->time + 0.01f;
++		return TRUE;
++	}
+ 	if( m_iKind == LCFX_LIGHT )
+ 	{
+ 		BOOL on = !strcmp( in, "turnon" ) || ( !strcmp( in, "toggle" ) && !m_bGlobal );
+diff --git a/dlls/player.cpp b/dlls/player.cpp
+index ff981bbd..f609bcad 100644
+--- a/dlls/player.cpp
++++ b/dlls/player.cpp
+@@ -184,6 +184,7 @@ int gmsgTeamNames = 0;
+ 
+ int gmsgStatusText = 0;
+ int gmsgStatusValue = 0;
++int gmsgLCSmoke = 0;
+ 
+ void LinkUserMessages( void )
+ {
+@@ -230,6 +231,7 @@ void LinkUserMessages( void )
+ 
+ 	gmsgStatusText = REG_USER_MSG( "StatusText", -1 );
+ 	gmsgStatusValue = REG_USER_MSG( "StatusValue", 3 );
++	gmsgLCSmoke = REG_USER_MSG( "LCSmoke", -1 );	// Lost Coast env_smokestack
+ }
+ 
+ LINK_ENTITY_TO_CLASS( player, CBasePlayer )
+-- 
+2.53.0
+
