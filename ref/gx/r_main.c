@@ -939,6 +939,19 @@ static qboolean R_GCTraceFirstEntityFrame( void )
 #if XASH_GAMECUBE
 static qboolean R_GXBrushEntityVisible( cl_entity_t *e );
 #endif
+#if XASH_GAMECUBE
+/* Lost Coast (-gccapfacessmoke) draws its client triangles after the
+ * effects rather than after the studio pass. */
+static qboolean R_GXClientTrisLate( void )
+{
+	static int late = -1;
+
+	if( late < 0 )
+		late = gEngfuncs.Sys_CheckParm( "-gccapfacessmoke" ) ? 1 : 0;
+	return late;
+}
+#endif
+
 static void R_DrawEntitiesOnList( void )
 {
 #if XASH_GAMECUBE
@@ -1324,7 +1337,8 @@ static void R_DrawEntitiesOnList( void )
 		/* After lean world studio: transparent client tris (null-safe). */
 		if( lean_ents )
 		{
-			if( lean_studios > 0 )
+			/* (Lost Coast draws them after the effects, below) */
+			if( lean_studios > 0 && !R_GXClientTrisLate( ))
 			{
 				static qboolean lean_client_trans_logged;
 
@@ -1434,6 +1448,14 @@ static void R_DrawEntitiesOnList( void )
 					R_GXSnowfallDraw();
 				}
 				gEngfuncs.CL_DrawEFX( tr.frametime, true );
+				/* Lost Coast's smoke stacks (cl_dll lc_smoke.cpp) are client
+				 * triangles: drawn here with the particles, where the effects
+				 * pipe has the world view, every frame. */
+				if( R_GXClientTrisLate( ))
+				{
+					gEngfuncs.pfnDrawTransparentTriangles();
+					R_GXEffectsTriEnd();
+				}
 				R_AllowFog( true );
 				if( !lean_efx_draw_logged )
 				{
