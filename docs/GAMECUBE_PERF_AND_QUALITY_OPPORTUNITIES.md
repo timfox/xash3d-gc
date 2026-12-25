@@ -248,3 +248,20 @@ is now timed by file:line, and each 64-frame block adds lines like these:
 hardware ride, the sites that fire every frame show where CPU/GPU overlap is
 lost; the studio relayout sync in `R_GXPrepareStudioState` is the first
 suspect. Without `-gcprofile`, the cost is one cached flag test per call.
+
+### Studio display lists: refill the bounce only after the GP is done with it
+
+DoD props and NPCs drawn from studio display lists (`r_gx_studiodl.c`) share one
+MEM1 bounce buffer: each draw DMAs its entry from ARAM into it, then queues
+`GX_CallDispList` on lists and a position array inside it. The GP reads both
+from RAM when it reaches the call in the FIFO, after the CPU has moved on. The
+old code drained the GP after refilling the buffer, so on hardware the next
+model's DMA could overwrite lists the GP had not read yet (wrong or broken
+geometry, or a GP hang). Dolphin runs the GP ahead and hid this.
+
+Now the drain comes before the refill, and only when lists from the buffer are
+still queued. A model drawn again with the same entry (a row of identical
+props, several soldiers of one class) reuses the buffer with no DMA and no
+drain. The drain in the vertex setup now follows the same CapFaces-only rule
+as `R_GXPrepareStudioState` (`R_GXLayoutDrainNeeded`; `-gcstudiosync` drains
+every time). Not yet run in Dolphin or on hardware.
